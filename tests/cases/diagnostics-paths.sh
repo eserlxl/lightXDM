@@ -3687,7 +3687,8 @@ if [[ $doc_rc -ne 1 || "$doc_out" != *"Session template: FAIL"* ||
   doc_user_tmpl_report+=" self-linked-user-tmpl rc=$doc_rc out=[$doc_out];"
 fi
 
-# 7) Custom Wayland install without its user template resolves as Wayland (no shadow FAIL, no chmod -x advice, hint has --wayland)
+# 7) Custom Wayland install without its user template resolves as Wayland (no shadow FAIL, no chmod -x advice, the hint copies the
+# user's own ~/.wayland-session back)
 reset_doctor_gnome_fixture
 rm -f "$doctor_etc/lightxdm/gnome-session-type.conf" "$doctor_home/.config/lightxdm/.wayland-session-sway" "$doctor_home/.config/lightxdm/.xinitrc-sway" "$doctor_home/.xinitrc"
 cat >"$doctor_etc/pam.d/login" <<'EOF'
@@ -3699,7 +3700,7 @@ session    optional   pam_gnome_keyring.so auto_start
 EOF
 sha256sum <"$doctor_etc/pam.d/login" | awk '{print $1}' >"$doctor_etc/lightxdm/pam-login-base"
 printf 'de=sway\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
-printf '#!/usr/bin/env bash\nexit 0\n' >"$doctor_home/.wayland-session"
+printf '#!/usr/bin/env bash\nexport DESKTOP_SESSION=sway\nexit 0\n' >"$doctor_home/.wayland-session"
 chmod 755 "$doctor_home/.wayland-session"
 doc_resolved_sway="$(HOME="$doctor_home" XDG_STATE_HOME="$doctor_state" xinitrc_template sway)"
 # Another custom id (an X11 window manager the user may try next) must not inherit sway's ~/.wayland-session.
@@ -3708,11 +3709,12 @@ if [[ "$doc_resolved_dwm" != "$REPO_ROOT/dotfiles/.xinitrc-dwm" ]]; then
   doc_user_tmpl_ok=0
   doc_user_tmpl_report+=" other-custom-id-under-wayland resolved=$doc_resolved_dwm;"
 fi
+printf -v doc_sway_copy 'install -Dm755 -- %q %q' "$doctor_home/.wayland-session" "$doctor_home/.config/lightxdm/.wayland-session-sway"
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ "$doc_resolved_sway" != "$REPO_ROOT/dotfiles/.wayland-session-sway" ||
   $doc_rc -ne 1 || "$doc_out" != *"Session template: FAIL"* ||
-  "$doc_out" != *"--init-template --wayland --de sway"* ||
+  "$doc_out" != *" for de=sway — run: $doc_sway_copy)"* ||
   "$doc_out" != *"Session launcher: ok ($doctor_home/.wayland-session, Wayland for de=sway)"* ||
   "$doc_out" == *"Wayland launcher shadow"* ||
   "$doc_out" == *"chmod -x ~/.wayland-session"* ||
@@ -3723,9 +3725,18 @@ fi
 
 # 7b) Beside the ~/.xinitrc of an earlier desktop the template's name is a guess (X11), but sway's session entry is a Wayland
 # one: its executable ~/.wayland-session is the launcher, not a shadow. One that is not executable starts nothing.
+# The user's own ~/.wayland-session is copied back; a bundled script there is another desktop's, so a new template is named.
 cp "$REPO_ROOT/dotfiles/.xinitrc-i3" "$doctor_home/.xinitrc"
 mkdir -p "$doctor_root/usr/share/wayland-sessions"
 printf '%s\n' '[Desktop Entry]' 'Name=Sway' 'Exec=sway' 'Type=Application' >"$doctor_root/usr/share/wayland-sessions/sway.desktop"
+doc_out="$(run_doctor_cmd --doctor 2>&1 || true)"
+if [[ "$doc_out" != *"Session template: FAIL (missing $REPO_ROOT/dotfiles/.xinitrc-sway for de=sway — run: $doc_sway_copy)"* ||
+  "$doc_out" != *"Session launcher: ok ($doctor_home/.wayland-session, Wayland for de=sway)"* ||
+  "$doc_out" == *"Wayland launcher shadow"* || "$doc_out" == *"chmod -x ~/.wayland-session"* ]]; then
+  doc_user_tmpl_ok=0
+  doc_user_tmpl_report+=" custom-wayland-own-launcher-old-xinitrc out=[$doc_out];"
+fi
+cp "$REPO_ROOT/dotfiles/.wayland-session-gnome" "$doctor_home/.wayland-session"
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ "$(HOME="$doctor_home" XDG_STATE_HOME="$doctor_state" xinitrc_template sway)" != "$REPO_ROOT/dotfiles/.xinitrc-sway" ||
@@ -3774,6 +3785,57 @@ if [[ "$doc_resolved_dwm_shadow" != "$REPO_ROOT/dotfiles/.xinitrc-dwm" ||
   doc_user_tmpl_ok=0
   doc_user_tmpl_report+=" custom-x11-shadow-no-user-tmpl resolved=$doc_resolved_dwm_shadow rc=$doc_rc out=[$doc_out];"
 fi
+
+# 9) The whole way after a custom desktop lost ~/.config/lightxdm: the command --doctor prints, run as printed, brings the
+# template back, and --update keeps the user's line. In the last case ~/.xinitrc is an earlier desktop's and only the
+# session entry says Wayland. LC_ALL=C makes %q write the last two paths as $'...'. The machine login has another owner,
+# so --update needs no sudo.
+doc_lost_bin="$doctor_dir/lost_bin"
+mkdir -p "$doc_lost_bin"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$doc_lost_bin/openbox"
+chmod 755 "$doc_lost_bin/openbox"
+printf 'de=openbox\nno_packages=1\nkeyring=gnome\n' >"$doctor_state/lightxdm/install-choices"
+printf '4242\n' >"$doctor_dir/other_owner"
+for doc_lost_case in "own x11" "own wayland ı" "own entry ı"; do
+  doc_lost_home="$doctor_dir/$doc_lost_case"
+  doc_lost_start=.wayland-session doc_lost_init=(--init-template --wayland --de openbox)
+  [[ "$doc_lost_case" != "own x11" ]] || doc_lost_start=.xinitrc doc_lost_init=(--init-template --de openbox)
+  doc_lost_tmpl="$doc_lost_home/.config/lightxdm/$doc_lost_start-openbox"
+  rm -f -- "$doctor_state/lightxdm/installed-dotfiles"
+  mkdir -p "$doc_lost_home"
+  doc_lost_run() {
+    LC_ALL=C MACHINE_OWNER_FILE="$doctor_dir/other_owner" DOCTOR_PATH="$doc_lost_bin:$doctor_bin:/usr/bin:/bin" \
+      doctor_home="$doc_lost_home" run_doctor_cmd "$@" 2>&1
+  }
+  doc_lost_log="$(doc_lost_run "${doc_lost_init[@]}")" || true
+  sed -i 's/^exec .*/export MINE=1 # my own line\nexec openbox/' "$doc_lost_tmpl"
+  doc_lost_log+="$(doc_lost_run --recover)" || true
+  rm -r -- "$doc_lost_home/.config/lightxdm"
+  if [[ "$doc_lost_case" == "own entry ı" ]]; then
+    cp "$REPO_ROOT/dotfiles/.xinitrc-i3" "$doc_lost_home/.xinitrc"
+    printf '%s\n' '[Desktop Entry]' 'Name=Openbox' 'Exec=openbox' 'Type=Application' >"$doctor_root/usr/share/wayland-sessions/openbox.desktop"
+  fi
+  doc_out="$(doc_lost_run --doctor)" || true
+  doc_lost_cmd="${doc_out#*Session template: FAIL (missing * for de=openbox — run: }"
+  doc_lost_cmd="${doc_lost_cmd%%$'\n'*}"
+  doc_lost_cmd="${doc_lost_cmd%)}"
+  # Only the expected command may run here.
+  if [[ "$doc_lost_cmd" != "install -Dm755 -- "* || "$doc_out" == *"Wayland launcher shadow"* ]]; then
+    doc_user_tmpl_ok=0
+    doc_user_tmpl_report+=" lost-template-command $doc_lost_case log=[$doc_lost_log] out=[$doc_out];"
+    continue
+  fi
+  doc_rc=0
+  doc_lost_log="$(bash -c "$doc_lost_cmd" 2>&1)" || doc_rc=$?
+  doc_out="$(doc_lost_run --doctor)" || true
+  doc_lost_log+="$(doc_lost_run --update --non-interactive)" || doc_rc=$?
+  if [[ $doc_rc -ne 0 || "$doc_out" == *"Session template"* || "$doc_out" != *"Session launcher: ok ($doc_lost_home/$doc_lost_start"* ]] ||
+    ! grep -q '# my own line$' "$doc_lost_home/$doc_lost_start" || ! grep -q '# my own line$' "$doc_lost_tmpl"; then
+    doc_user_tmpl_ok=0
+    doc_user_tmpl_report+=" lost-template-way $doc_lost_case rc=$doc_rc log=[$doc_lost_log] out=[$doc_out];"
+  fi
+done
+rm -f -- "$doctor_root/usr/share/wayland-sessions/openbox.desktop"
 
 if [[ $doc_user_tmpl_ok -eq 1 ]]; then
   pass "install.sh --doctor validates ~/.config/lightxdm user template and warns when edits are not applied"

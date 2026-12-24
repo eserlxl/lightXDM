@@ -318,6 +318,125 @@ for ls_init_case in "missingcmd| --wayland --de missingcmd" "openbox| --de openb
     : >"$STUB_LOG"
   done
 done
+# When a script of the saved custom desktop is still in the home folder, all five name the command that copies it back. The
+# script names its desktop; one with another name or none counts when lightXDM wrote it for this session type and no template
+# has its text any more. An update that waits beside the start file comes first. Every other file keeps the --init-template text.
+ls_start_home="$ls_dir/start home"
+mkdir -p "$ls_start_home"
+for ls_start_case in own waiting unnamed unnamed-not-recorded unnamed-wrong-type wayland-entry no-entry no-entry-both \
+  no-entry-own-xinitrc no-entry-unnamed link unreadable other-desktop not-saved other-name other-name-waiting bundled \
+  other-template unnamed-other-template stopped-switch; do
+  ls_start_id=openbox ls_start_saved="" ls_start_file=.xinitrc ls_start_text=""
+  ls_start_modes=("--recover") ls_start_own=""
+  rm -f -- "$ls_start_home"/.xinitrc* "$ls_start_home/.wayland-session" "$ls_start_home/.config/lightxdm/.xinitrc-dwm"
+  rm -f -- "$ls_dir/state/lightxdm/"{installed-dotfiles,install-pending}
+  case "$ls_start_case" in
+    unnamed | unnamed-wrong-type | unnamed-other-template | no-entry-unnamed | other-desktop | stopped-switch)
+      printf '%064d  .xinitrc\n%064d  .wayland-session\n' 0 0 >"$ls_dir/state/lightxdm/installed-dotfiles"
+      ;;
+  esac
+  case "$ls_start_case" in
+    unnamed-wrong-type | wayland-entry) ls_start_id=missingcmd ;;
+    no-entry*) ls_start_id=no-such-wm ;;
+  esac
+  printf '  export DESKTOP_SESSION=%s\r\n# my line\n' "$ls_start_id" >"$ls_start_home/.xinitrc"
+  case "$ls_start_case" in
+    own) ls_start_modes=("--no-packages" "--recover" "--fix" "--login-mode password" "--doctor") ;;
+    waiting)
+      ls_start_file=.xinitrc.lightxdm-new
+      printf '# the newer template\n' >"$ls_start_home/$ls_start_file"
+      ;;
+    unnamed*)
+      printf '# my line\n' >"$ls_start_home/.xinitrc"
+      if [[ "$ls_start_case" == unnamed ]]; then
+        printf 'de=openbox\nupdate=0\n' >"$ls_dir/state/lightxdm/install-pending"
+      elif [[ "$ls_start_case" == unnamed-not-recorded ]]; then
+        ls_start_text="--init-template --de openbox"
+      elif [[ "$ls_start_case" == unnamed-wrong-type ]]; then
+        ls_start_text="--init-template --wayland --de missingcmd"
+      elif [[ "$ls_start_case" == unnamed-other-template ]]; then
+        ls_start_text="--init-template --de openbox" ls_start_own=.xinitrc-dwm
+      fi
+      ;;
+    wayland-entry | no-entry-own-xinitrc)
+      ls_start_file=.wayland-session
+      printf "export DESKTOP_SESSION='%s' # my line\n" "$ls_start_id" >"$ls_start_home/.wayland-session"
+      printf '# a script that lightXDM did not write\n' >"$ls_start_home/.xinitrc"
+      ;;
+    no-entry | no-entry-both | no-entry-unnamed)
+      cp "$ls_start_home/.xinitrc" "$ls_start_home/.wayland-session"
+      if [[ "$ls_start_case" != no-entry ]]; then
+        ls_start_file=.wayland-session
+        chmod 755 "$ls_start_home/.wayland-session"
+        [[ "$ls_start_case" == no-entry-both ]] || printf '# my line\n' >"$ls_start_home/.wayland-session"
+      fi
+      ;;
+    link)
+      ls_start_text="--init-template --de openbox"
+      mv "$ls_start_home/.xinitrc" "$ls_start_home/own-script"
+      ln -s own-script "$ls_start_home/.xinitrc"
+      ;;
+    unreadable)
+      ls_start_text="--init-template --de openbox"
+      chmod 000 "$ls_start_home/.xinitrc"
+      ;;
+    other-desktop)
+      ls_start_text="--init-template --de openbox"
+      cat "$REPO_ROOT/dotfiles/.xinitrc-i3" >>"$ls_start_home/.xinitrc"
+      ;;
+    not-saved) ls_start_saved=dwm ls_start_text="--init-template --de openbox" ;;
+    # The user's own spelling, as in DESKTOP_SESSION=Hyprland for the desktop hyprland.
+    other-name) printf 'export DESKTOP_SESSION=OpenBox\n' >"$ls_start_home/.xinitrc" ;;
+    other-name-waiting)
+      ls_start_file=.xinitrc.lightxdm-new
+      printf 'export DESKTOP_SESSION=OpenBox\n' >"$ls_start_home/$ls_start_file"
+      ;;
+    bundled)
+      ls_start_text="--init-template --de openbox"
+      cp "$REPO_ROOT/dotfiles/.xinitrc-i3" "$ls_start_home/.xinitrc"
+      ;;
+    other-template)
+      # As after --recover --de dwm.
+      ls_start_text="--init-template --de openbox" ls_start_own=.xinitrc-dwm
+      printf 'export DESKTOP_SESSION=dwm\n' >"$ls_start_home/.xinitrc"
+      ;;
+    stopped-switch)
+      ls_start_text="--init-template --de openbox" ls_start_modes=("--no-packages")
+      printf '# the script of dwm\n' >"$ls_start_home/.xinitrc"
+      printf 'de=dwm\nupdate=0\n' >"$ls_dir/state/lightxdm/install-pending"
+      ;;
+  esac
+  case "$ls_start_case" in
+    other-name | bundled | other-template)
+      ls_start_sum="$(sha256sum <"$ls_start_home/.xinitrc")"
+      printf '%s  .xinitrc\n' "${ls_start_sum%% *}" >"$ls_dir/state/lightxdm/installed-dotfiles"
+      ;;
+  esac
+  if [[ -n "$ls_start_own" ]]; then
+    mkdir -p "$ls_start_home/.config/lightxdm"
+    cp "$ls_start_home/.xinitrc" "$ls_start_home/.config/lightxdm/$ls_start_own"
+  fi
+  if [[ -n "$ls_start_text" ]]; then
+    ls_start_text="$CMD_INSTALL $ls_start_text"
+  else
+    printf -v ls_start_text 'install -Dm755 -- %q %q' "$ls_start_home/$ls_start_file" \
+      "$ls_start_home/.config/lightxdm/${ls_start_file%.lightxdm-new}-$ls_start_id"
+  fi
+  printf 'de=%s\nno_packages=1\n' "${ls_start_saved:-$ls_start_id}" >"$ls_dir/state/lightxdm/install-choices"
+  for ls_start_mode in "${ls_start_modes[@]}"; do
+    read -r -a ls_start_args <<<"$ls_start_mode"
+    ls_start_end=")"
+    [[ "$ls_start_mode" == --doctor ]] || ls_start_end="" ls_start_args+=(--de "$ls_start_id")
+    ls_start_rc=0
+    ls_start_out="$(HOME="$ls_start_home" XDG_STATE_HOME="$ls_dir/state" PATH="$ls_dir/bin:$STUB_BIN:$PATH" SESSION_ROOT="$ls_dir/root" XSESSIONS_DIR="" \
+      WAYLAND_SESSIONS_DIR="" LC_ALL=C bash "$REPO_ROOT/install.sh" "${ls_start_args[@]}" 2>&1)" || ls_start_rc=$?
+    if [[ $ls_start_rc -ne 1 || "$ls_start_out"$'\n' != *": $ls_start_text$ls_start_end"$'\n'* ||
+      "$(ls -A "$ls_start_home/.config/lightxdm" 2>/dev/null)" != "$ls_start_own" ]]; then
+      ls_report+=" [lost template, start file $ls_start_case, ${ls_start_args[*]}: rc=$ls_start_rc, out=$ls_start_out]"
+    fi
+    : >"$STUB_LOG"
+  done
+done
 
 # 2b) As the --install-session gate does, a missing startx makes X11 entries unavailable (a built-in one
 # keeps its --de hint) and a missing Plasma wrapper target makes a Wayland entry unavailable

@@ -1140,16 +1140,44 @@ session_entry_is_wayland() {
 
 # Print the --init-template command for desktop id $2, whose template $3 is missing, using install command $1. It names
 # --wayland when the template's name or the only installed session entry of that id says so; when nothing tells the
-# session type of a custom id, a note behind the command does.
+# session type of a custom id, a note behind the command does. When the home folder still holds the saved custom desktop's
+# script, print the command that copies it back instead: a generic template would let --update replace it.
 init_template_command() {
-  local RESOLVED_SESSION_ENTRY="" flag="" note=""
+  local RESOLVED_SESSION_ENTRY="" flag="" note="" fits=".xinitrc" file start named sum
+  local -a files=(.xinitrc{.lightxdm-new,} .wayland-session{.lightxdm-new,})
   if ! is_builtin_de_id "$2"; then
     if [[ "${3##*/}" == .wayland-session-* ]]; then
       flag=" --wayland"
     elif ! resolve_session_name_arg "$2" >/dev/null 2>&1; then
-      note=" (add --wayland for a Wayland compositor)"
+      note=" (add --wayland for a Wayland compositor)" fits=".xinitrc .wayland-session"
     elif session_entry_is_wayland "$RESOLVED_SESSION_ENTRY"; then
       flag=" --wayland"
+    fi
+    [[ -z "$flag" ]] || fits=".wayland-session"
+    # The login starts an executable ~/.wayland-session first. An update waiting beside a start file is the newer template.
+    [[ ! -x "$HOME/.wayland-session" ]] || files=(.wayland-session{.lightxdm-new,} .xinitrc{.lightxdm-new,})
+    # shellcheck disable=SC2034  # scoped for read_install_choices and read_install_pending in lib/choices.sh
+    local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING="" \
+      INSTALL_PENDING_DE="" INSTALL_PENDING_UPDATE="" INSTALL_PENDING_STARTED=""
+    if read_install_choices && [[ "$SAVED_CHOICES_DE" == "$2" ]]; then
+      # After a stopped switch the scripts can be the other desktop's.
+      ! read_install_pending || [[ "$INSTALL_PENDING_DE" == "$2" ]] || fits=""
+      for file in "${files[@]}"; do
+        [[ -f "$HOME/$file" && ! -L "$HOME/$file" && -r "$HOME/$file" ]] || continue
+        start="${file%.lightxdm-new}"
+        named="$(LC_ALL=C sed -n "s/^[[:space:]]*export DESKTOP_SESSION=[\"']*\([^\"'[:space:];]*\).*/\1/p" "$HOME/$file" | tail -n 1)" || continue
+        # Under another name, or none, a script counts when lightXDM wrote it for this session type and no template has its text.
+        if [[ "$named" != "$2" ]]; then
+          [[ " $fits " == *" $start "* ]] || continue
+          if [[ "$file" == "$start" ]]; then
+            sum="$(recorded_dotfile_sum "$HOME/$file")"
+            [[ -n "$sum" && ( -z "$named" || "$(sha256sum <"$HOME/$file")" == "$sum  -" ) ]] || continue
+          fi
+          ! holds_template_text "$HOME/$file" "$start" || continue
+        fi
+        printf 'install -Dm755 -- %q %q\n' "$HOME/$file" "$HOME/.config/lightxdm/$start-$2"
+        return 0
+      done
     fi
   fi
   printf '%s --init-template%s --de %s%s\n' "$1" "$flag" "$2" "$note"

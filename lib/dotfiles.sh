@@ -219,6 +219,16 @@ recorded_dotfile_sum() {
   [[ -z "$sum" ]] || printf '%s\n' "$sum"
 }
 
+# Whether $1 holds a script that lightXDM ships or shipped for the home path $2, or one of the user's session templates.
+holds_template_text() {
+  local tmpl
+  ! is_past_lightxdm_template "$1" "$2" || return 0
+  for tmpl in "$HOME"/.config/lightxdm/.{xinitrc,wayland-session}-*; do
+    [[ ! -f "$tmpl" ]] || ! cmp -s -- "$1" "$tmpl" || return 0
+  done
+  return 1
+}
+
 # Load a regular record into the caller's empty array $2. mapfile alone takes a read error for the end of the file, so cat
 # reads it first. Do not go back to `wait "$!"` on a process substitution: bash sometimes loses its status on a busy host.
 read_record_lines() {

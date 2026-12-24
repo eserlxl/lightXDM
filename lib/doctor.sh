@@ -1315,7 +1315,9 @@ doctor_check_session() {
         local init_cmd
         init_cmd="$(init_template_command "$install_cmd" "$de" "$template")"
         # An earlier desktop's ~/.xinitrc makes xinitrc_template guess X11; the session entry behind --wayland knows better.
-        if [[ "$init_cmd" == *" --init-template --wayland --de $de" && -f "$wl" && -x "$wl" ]]; then
+        # The command that copies ~/.wayland-session back ends with its template (and a quote when %q wrote $'...').
+        if [[ ( "$init_cmd" == *" --init-template --wayland --de $de" || "$init_cmd" == *"/.wayland-session-$de"?(\') ) &&
+          -f "$wl" && -x "$wl" ]]; then
           expected_mode="wayland"
         fi
         printf -v diag_msg 'missing %s for de=%s — run: %s%s' "$template" "$de" "$init_cmd" "$home_wait"
