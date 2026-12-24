@@ -191,10 +191,13 @@ remember_state_home() {
   fi
 }
 
-# Create the user's lightxdm state directory mode 0700 regardless of umask, leaving an existing directory as it is.
+# Create the user's lightxdm state directory mode 0700 regardless of umask. Close an existing one, which v1.1.0
+# left open: the login file locks this directory, and whoever can open it can hold that lock, so the desktop
+# would not start.
 ensure_user_state_dir() {
   local dir="$1" parent="${1%/*}"
   if [[ -d "$dir" && ! -L "$dir" ]]; then
+    chmod go-rwx -- "$dir" || true
     return 0
   fi
   if [[ -n "$parent" && "$parent" != "$dir" ]]; then

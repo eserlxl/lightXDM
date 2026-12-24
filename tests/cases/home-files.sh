@@ -6085,7 +6085,8 @@ assert any("cannot read " in n and "pub_pamd/login" in n for n in d["autologin"]
 fi
 
 # User state directories created under umask 002 end up 0700 so the login crash-loop guard
-# accepts them; pre-existing directories keep their mode; unsafe XDG_STATE_HOME is never remembered.
+# accepts them; pre-existing directories are closed to other accounts, which could hold the lock the login
+# file takes on them; unsafe XDG_STATE_HOME is never remembered.
 state_umask_dir="$TMP_DIR/state_dir_umask"
 state_umask_report="$state_umask_dir/report"
 mkdir -p "$state_umask_dir/bin"
@@ -6176,29 +6177,34 @@ if (
     fi
   done
 
-  # 2. Pre-existing lightxdm state directories keep their existing mode across all three writers.
+  # 2. Each of the three writers closes a pre-existing lightxdm state directory to other accounts.
   keep_home="$state_umask_dir/keep/home"
   keep_state="$state_umask_dir/keep/state"
   mkdir -p "$keep_home" "$keep_state/lightxdm"
-  chmod 755 -- "$keep_state/lightxdm"
   cp "$REPO_ROOT/dotfiles/.bash_profile" "$keep_home/.bash_profile"
   export HOME="$keep_home" XDG_STATE_HOME="$keep_state"
+  keep_mode=""
+  chmod 755 -- "$keep_state/lightxdm"
   record_dotfile "$keep_home/.bash_profile" >/dev/null 2>&1 || {
     printf 'keep record_dotfile failed\n' >"$state_umask_report"
     exit 1
   }
+  keep_mode+="$(stat -c '%a' -- "$keep_state/lightxdm") "
+  chmod 755 -- "$keep_state/lightxdm"
   save_install_choices i3 1 >/dev/null 2>&1 || {
     printf 'keep save_install_choices failed\n' >"$state_umask_report"
     exit 1
   }
+  keep_mode+="$(stat -c '%a' -- "$keep_state/lightxdm") "
+  chmod 755 -- "$keep_state/lightxdm"
   record_shell_hook "custom/.zprofile" >/dev/null 2>&1 || {
     printf 'keep record_shell_hook failed\n' >"$state_umask_report"
     exit 1
   }
-  keep_mode="$(stat -c '%a' -- "$keep_state/lightxdm" 2>/dev/null || true)"
-  if [[ "$keep_mode" != "755" || ! -f "$keep_state/lightxdm/installed-dotfiles" ||
+  keep_mode+="$(stat -c '%a' -- "$keep_state/lightxdm")"
+  if [[ "$keep_mode" != "700 700 700" || ! -f "$keep_state/lightxdm/installed-dotfiles" ||
     ! -f "$keep_state/lightxdm/install-choices" || ! -f "$keep_state/lightxdm/installed-shell-hooks" ]]; then
-    printf 'existing state dir mode changed or records missing (mode=%s)\n' "$keep_mode" >"$state_umask_report"
+    printf 'existing state dir left open or records missing (modes=%s)\n' "$keep_mode" >"$state_umask_report"
     exit 1
   fi
 
@@ -6245,7 +6251,7 @@ if (
     exit 1
   fi
 ); then
-  pass "user state dir is created 0700 under umask 002 for crash-loop counter, preserves existing modes, and never remembers unsafe XDG_STATE_HOME"
+  pass "user state dir is created 0700 under umask 002 for crash-loop counter, an existing one is closed to other accounts, and unsafe XDG_STATE_HOME is never remembered"
 else
   fail "user state dir umask 002 / safety ($(<"$state_umask_report"))"
 fi
