@@ -1741,7 +1741,7 @@ isess_sudo_log="$isess_dir/sudo.log"
 mkdir -p "$isess_home" "$isess_state" "$isess_etc/pam.d" "$isess_etc/lightxdm" "$isess_etc/systemd/system" \
   "$isess_etc/getty@tty1.service.d" "$isess_bin" "$isess_xsess" "$isess_wl" "$isess_custom"
 
-cp "$setup_shell_bin/"{id,getent,systemctl,pacman,startx,stat} "$isess_bin/"
+cp "$setup_shell_bin/"{id,getent,homectl,systemctl,pacman,startx,stat} "$isess_bin/"
 cat >"$isess_bin/sudo" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${ISESS_SUDO_LOG:?}"
