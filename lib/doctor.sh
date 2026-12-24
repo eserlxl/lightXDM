@@ -1829,7 +1829,7 @@ doctor_check_pam() {
           IFS=$' \t\r\n' read -r gnome_def <"$gnome_default_file" || true
         fi
         if [[ "$gnome_def" != "login" ]]; then
-          printf -v diag_msg 'default keyring is "%s" (PAM unlocks login) — make login the default (seahorse, or echo login > %s)' \
+          printf -v diag_msg 'default keyring is "%s" (PAM unlocks login) — make login the default (seahorse, or echo login > %q)' \
             "${gnome_def:-empty}" "$gnome_default_file"
           diag_record_check "$json_mode" "Default keyring" "warn" "$diag_msg"
           warnings=$((warnings + 1))

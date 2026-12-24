@@ -2660,6 +2660,30 @@ if [[ $doc_rc -ne 0 || "$doc_out" != *"Default keyring: WARN"* ||
   doctor_default_report+=" gnome-xdg-mismatch rc=$doc_rc out=[$doc_out];"
 fi
 
+# The printed command, run as it stands, writes that file and no other one, also with a space and an apostrophe in the path
+doctor_quote_dir="$doctor_dir/quoted"
+mkdir -p "$doctor_quote_dir/my user's data/keyrings"
+printf 'mine\n' >"$doctor_quote_dir/my"
+for doc_mode in prose json; do
+  printf 'other\n' >"$doctor_quote_dir/my user's data/keyrings/default"
+  if [[ "$doc_mode" == json ]]; then
+    doc_out="$( ( export XDG_DATA_HOME="$doctor_quote_dir/my user's data"; run_doctor_cmd --doctor --json 2>&1 ) )" || true
+    doc_cmd="$(JSON_OUT="$doc_out" python3 -B -c 'import json, os
+print(*[c["detail"] for c in json.loads(os.environ["JSON_OUT"])["checks"] if c["name"] == "Default keyring"])' 2>&1)" || true
+  else
+    doc_out="$( ( export XDG_DATA_HOME="$doctor_quote_dir/my user's data"; run_doctor_cmd --doctor 2>&1 ) )" || true
+    doc_cmd="$(grep '^Default keyring: WARN (' <<<"$doc_out")" || true
+    doc_cmd="${doc_cmd%)}"
+  fi
+  doc_cmd="${doc_cmd##*(seahorse, or }"
+  doc_cmd="${doc_cmd%)}"
+  doc_files="$(cd "$doctor_quote_dir" && { bash -c "$doc_cmd" 2>&1 || true; grep -r '' . | LC_ALL=C sort; })" || true
+  if [[ "$doc_cmd" != "echo login > "* || "$doc_files" != "./my user's data/keyrings/default:login"$'\n'"./my:mine" ]]; then
+    doctor_default_ok=0
+    doctor_default_report+=" gnome-quoted-$doc_mode cmd=[$doc_cmd] files=[$doc_files] out=[$doc_out];"
+  fi
+done
+
 # 5) GNOME backend --doctor --json structured output
 doc_rc=0
 doc_js="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_gnome.err")" || doc_rc=$?
