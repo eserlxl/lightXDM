@@ -77,7 +77,7 @@ check_pacnew_rollback_copy() {
 }
 
 # --pam-only --take-pacnew progress, global because the EXIT trap runs after install_main's locals are gone:
-# 1 this run's rollback copy stands at its path, 2 $LOGIN_FILE holds the .pacnew, 3 only the .pacnew removal is left.
+# 1 this run's rollback copy stands at its path, 2 $LOGIN_FILE may hold the .pacnew, 3 only the .pacnew removal is left.
 TAKE_PACNEW_STAGE=0 TAKE_PACNEW_TMP="" TAKE_PACNEW_PREV=""
 TAKE_PACNEW_RECORDS=("$PAM_KEYRING_STATE" "$PAM_LOGIN_BASE_STATE" "$GNOME_SESSION_TYPE_DEST")
 
@@ -131,6 +131,8 @@ take_pacnew_cleanup() {
 # EXIT hook of a live --take-pacnew run: undo an unfinished takeover, clean up, and keep the exit status.
 take_pacnew_exit() {
   local status=$? rollback_copy="${LOGIN_FILE}.lightxdm-pre-pacnew"
+  # Ignored, not caught: the commands of the rollback inherit it, so a second Ctrl-C to the foreground group stops nothing.
+  trap '' HUP INT TERM
   if [[ $TAKE_PACNEW_STAGE -eq 2 ]]; then
     if take_pacnew_restore; then
       log "ERROR: --take-pacnew stopped after replacing $LOGIN_FILE; restored it from $rollback_copy and kept ${LOGIN_FILE}.pacnew. Fix the error above, then run $(script_cmd install.sh) --pam-only --take-pacnew again."
@@ -2646,12 +2648,13 @@ install_main() {
         log "$rollback_error"
         return 1
       fi
-      TAKE_PACNEW_STAGE=1
+      # Stage 2 starts before the replacement: a signal during the call runs its trap as soon as the call returns.
+      TAKE_PACNEW_STAGE=2
       if ! publish_login_pam_file edit "$pacnew_tmp" sudo; then
+        TAKE_PACNEW_STAGE=1
         pam_write_failed
         return 1
       fi
-      TAKE_PACNEW_STAGE=2
       local post_write_ok=1 post_write_problem="" post_write_reason=""
       if ! post_write_problem="$(set -o pipefail; read_pam_file "$LOGIN_FILE" 0 | pam_auth_stack_problem)"; then
         post_write_ok=0

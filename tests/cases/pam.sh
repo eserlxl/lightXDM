@@ -943,6 +943,17 @@ if [[ -n "${LOGIN_FILE:-}" && "${1:-}" == mktemp && "$*" == *".lightxdm-pre-pacn
     cp -- "$PAM_TP_SUDO_REWRITE_LOGIN_SRC" "$LOGIN_FILE" || exit 1
   fi
 fi
+# Case (o): TERM reaches the installer right after the mv onto the login file and, in the row two-signals, the installer
+# and everything it started when the rollback moves the login file back, as from a Ctrl-C to the foreground group.
+if [[ "${PAM_TP_FAIL:-}" == *signal* && "${1:-}" == mv && "${!#}" == "$LOGIN_FILE" ]]; then
+  if [[ ! -e "$PAM_TP_MARK" ]]; then
+    : >"$PAM_TP_MARK"
+    "$@" || exit
+    kill -s TERM "$PAM_TP_INSTALLER"
+    exit 0
+  fi
+  [[ "$PAM_TP_FAIL" != two-signals ]] || kill -s TERM "$PAM_TP_INSTALLER" "$PPID" "$$"
+fi
 # PAM_TP_SUDO_FAIL is a glob: the command line it matches fails without doing anything.
 if [[ "$*" == ${PAM_TP_SUDO_FAIL:-} ]]; then
   echo FAILED >>"$PAM_TP_SUDO_LOG"
@@ -2105,10 +2116,11 @@ else
   fail "--pam-only --take-pacnew gnome --no-keyring no session line (rc=$pam_tp_n_rc tmp=$(ls -A -- "$pam_tp_n_tmp") out=$pam_tp_n_out)"
 fi
 
-# (o) A failed publish, a later failing step or TERM puts the login file, .pacnew, rollback copies and PAM records
-# back while the owner lock is held and leaves no temp file; the same command then completes.
+# (o) A failed publish, a later failing step or TERM (also during the replacement and during the rollback) puts the login
+# file, .pacnew, rollback copies and PAM records back while the owner lock is held and leaves no temp file; the same
+# command then completes.
 pam_tp_o_report=""
-for pam_tp_o_seam in publish configure_pam update_install_choices_keyring configure_gnome_session_type term record_login_base; do
+for pam_tp_o_seam in publish configure_pam update_install_choices_keyring configure_gnome_session_type term one-signal two-signals record_login_base; do
   pam_tp_o_row="$pam_tp_dir/o_$pam_tp_o_seam"
   mkdir -p "$pam_tp_o_row/tmp"
   reset_pam_tp_fixture
@@ -2155,6 +2167,7 @@ for pam_tp_o_seam in publish configure_pam update_install_choices_keyring config
         case "$PAM_TP_FAIL" in
           publish) ;;
           term) configure_pam() { probe; kill -s TERM $$; } ;;
+          one-signal | two-signals) export PAM_TP_INSTALLER=$$ ;;
           configure_gnome_session_type)
             # check_install_login_paths runs its --check mode before any change; fail only the live call in the tail.
             eval "orig_$(declare -f configure_gnome_session_type)"

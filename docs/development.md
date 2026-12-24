@@ -1408,10 +1408,10 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
   kept aside as `.lightxdm-pre-pacnew-prev.*` before the staged copy is renamed over it. It then
   publishes the checked `.pacnew` copy, runs the post-write check, puts lightXDM's lines back,
   writes the records and the saved choices, and removes the `.pacnew` last. From the takeover on,
-  `take_pacnew_exit` is the EXIT hook (HUP, INT and TERM exit through it): on a failure or signal
-  after the rollback copy is in place, `take_pacnew_restore` puts the rollback copy back at
-  `$LOGIN_FILE` (once the login was replaced), puts back or removes each record, and restores or
-  removes the rollback copy, never touching the `.pacnew`; `take_pacnew_cleanup` then drops the
+  `take_pacnew_exit` is the EXIT hook (HUP, INT and TERM exit through it, and it ignores them): on a
+  failure or signal after the rollback copy is in place, `take_pacnew_restore` puts the rollback copy
+  back at `$LOGIN_FILE` (from the start of the replacement on), puts back or removes each record, and
+  restores or removes the rollback copy, never touching the `.pacnew`; `take_pacnew_cleanup` then drops the
   kept-aside copy and the private directory. A failed login restore keeps this run's rollback copy,
   and `take_pacnew_keep_prev` keeps the kept-aside earlier copy in place and names it.
   Install-choices is user state and is not undone; a rerun takes the same `.pacnew` over again.
