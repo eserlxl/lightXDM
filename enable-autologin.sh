@@ -391,7 +391,7 @@ restore_autologin_file() {
 
 # The snapshots sit beside their destinations so a rollback can restore each one by rename.
 finish_autologin_switch() {
-  local rc="$1" i file saved getty_restored=1
+  local rc="$1" i file saved getty_restored=1 restored=1
   # Ignored, not caught: the mv and rm below inherit it, so a second Ctrl-C to the whole foreground group stops nothing.
   trap '' HUP INT TERM
   # A same-directory rename consumes the staged file, even if interrupted as mv finishes.
@@ -403,6 +403,7 @@ finish_autologin_switch() {
     file="${paths[i]}"
     saved="${snapshots[i]}"
     if [[ $rc -ne 0 && $i -lt $restore_count ]] && ! restore_autologin_file "$file" "$saved"; then
+      restored=0
       if [[ "$file" == "$OVERRIDE_FILE" || "$file" == "$LEGACY_OVERRIDE_FILE" ]]; then
         getty_restored=0
       fi
@@ -411,10 +412,18 @@ finish_autologin_switch() {
     fi
   done
   if [[ $rc -ne 0 && $created_dir -eq 1 && -d "$OVERRIDE_DIR" ]]; then
-    rmdir -- "$OVERRIDE_DIR" || echo "Error: Autologin rollback failed removing $OVERRIDE_DIR." >&2
+    rmdir -- "$OVERRIDE_DIR" || {
+      echo "Error: Autologin rollback failed removing $OVERRIDE_DIR." >&2
+      restored=0
+    }
   fi
   if [[ $rc -ne 0 && $restore_count -gt 0 && $getty_restored -eq 1 ]]; then
-    reload_autologin "$cleanup" || echo "Error: Autologin rollback failed to reload the previous getty configuration." >&2
+    if ! reload_autologin "$cleanup"; then
+      echo "Error: Autologin rollback failed to reload the previous getty configuration." >&2
+    elif [[ $restored -eq 1 ]]; then
+      # Autologin may still be on from before, and a fresh install has changed more than this function puts back.
+      echo "The switch to autologin did not complete; everything it had changed is back as it was." >&2
+    fi
   fi
 }
 

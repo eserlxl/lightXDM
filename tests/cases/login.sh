@@ -1883,6 +1883,7 @@ else
   fail "autologin with keyring lines and no backup (output=$output)"
 fi
 
+lm_back_line="The switch to autologin did not complete; everything it had changed is back as it was."
 # Fail real switch operations in the simulated-root fixture, including cleanup after
 # PAM was published and its original backup consumed. Compare the entire prior setup.
 autologin_switch_failure_case() (
@@ -1907,7 +1908,9 @@ autologin_switch_failure_case() (
   chmod 640 "$pam/stack"
   ln "$pam/stack" "$lm_case/original-stack"
   printf 'gnome\n' >"$record_dir/pam-keyring"
-  if [[ "$fault" == pam* || "$fault" == *reload ]]; then
+  if [[ "$fault" == rmdir ]]; then
+    : # The run makes the folder itself.
+  elif [[ "$fault" == pam* || "$fault" == *reload ]]; then
     printf '[Service]\nEnvironment=LANG=C\n' >"$dropins/override.conf"
   else
     printf '[Service]\nExecStart=/usr/bin/agetty --autologin olduser tty1\n' >"$lm_case/etc/old-getty"
@@ -1917,6 +1920,7 @@ autologin_switch_failure_case() (
   fi
   cp -a -- "$lm_case/etc" "$lm_case/etc.before"
   cp -a -- "$dropins" "$lm_case/getty.before"
+  [[ "$fault" != rmdir ]] || rmdir -- "$dropins"
 
   cat >"$lm_case/bin/fault" <<'EOF'
 #!/usr/bin/env bash
@@ -1929,9 +1933,11 @@ case "$cmd:$LM_FAULT" in
   # The rollback and its mv both get the signal, as from a Ctrl-C to the foreground group.
   mv:second-signal) [[ ! -e "$LM_INJECTED" ]] || kill -s TERM "$PPID" "$$" ;;
   mv:restore) [[ ! -e "$LM_INJECTED" || "${!#}" != "$OVERRIDE_DIR/lightxdm-autologin.conf" ]] || fail=1 ;;
+  mv:restore-login) [[ ! -e "$LM_INJECTED" || "${!#}" != "${LOGIN_FILE%/*}/stack" ]] || fail=1 ;;
+  rmdir:rmdir) [[ "${!#}" != "$OVERRIDE_DIR" ]] || fail=1 ;;
   rm:pam) [[ "${!#}" != "$PAM_KEYRING_STATE" ]] || fail=1 ;;
   systemctl:sigterm | systemctl:second-signal) if [[ "$1" == daemon-reload ]]; then echo reload >>"$LM_RELOADS"; if [[ ! -e "$LM_INJECTED" ]]; then touch "$LM_INJECTED"; kill -s TERM "$PPID"; fi; fi ;;
-  systemctl:*reload | systemctl:rollback | systemctl:restore)
+  systemctl:*reload | systemctl:rollback | systemctl:restore* | systemctl:rmdir)
     if [[ "$1" == daemon-reload ]]; then
       echo reload >>"$LM_RELOADS"
       [[ "$LM_FAULT" == rollback || ! -e "$LM_INJECTED" ]] && fail=1
@@ -1948,13 +1954,21 @@ exec "/usr/bin/$cmd" "$@"
 EOF
   chmod +x "$lm_case/bin/fault"
   local cmd
-  for cmd in chmod mv rm systemctl; do ln -s fault "$lm_case/bin/$cmd"; done
+  for cmd in chmod mv rm rmdir systemctl; do ln -s fault "$lm_case/bin/$cmd"; done
   export LM_FAULT="$fault" LM_INJECTED="$lm_case/injected" LM_RELOADS="$lm_case/reloads" LM_SYSTEMCTL="$original/bin/systemctl"
   if output="$(run_lm_sim_cmd --login-mode autologin --non-interactive 2>&1)" ||
     [[ ! -f "$LM_INJECTED" || "$output" == *"Login mode switched"* || "$output" == *"Autologin enabled for"* ]]; then
     echo "$output"
     return 1
   fi
+  case "$fault" in
+    # Nothing had been changed yet, or the rollback failed.
+    stage | rename | rollback | restore* | rmdir) [[ "$output" != *"did not complete"* ]] ;;
+    *) [[ "$output" == *$'\n'"$lm_back_line" ]] ;;
+  esac || {
+    echo "$output"
+    return 1
+  }
   if [[ "$fault" == *reload || "$fault" == rollback || "$fault" == sigterm || "$fault" == second-signal ]]; then
     [[ "$(<"$LM_RELOADS")" == $'reload\nreload' ]] || { echo "$output"; return 1; }
     if [[ "$fault" == rollback && "$output" != *"rollback failed to reload"* ]]; then
@@ -1962,25 +1976,35 @@ EOF
       return 1
     fi
   fi
-  if [[ "$fault" == restore ]]; then
-    local originals=("$dropins"/.lightxdm-rollback.*)
-    if [[ ${#originals[@]} -ne 1 || ! -L "${originals[0]}" || "$output" != *"rollback failed restoring $dropins/lightxdm-autologin.conf"* ||
-      "$output" != *"${originals[0]}"* || "$(<"$LM_RELOADS")" != reload ]]; then
+  if [[ "$fault" == rmdir && "$output" != *"rollback failed removing $dropins."* ]]; then
+    echo "$output"
+    return 1
+  fi
+  if [[ "$fault" == restore* ]]; then
+    local unrestored="$dropins/lightxdm-autologin.conf" reloads=reload
+    if [[ "$fault" == restore-login ]]; then
+      unrestored="$pam/stack" reloads=$'reload\nreload'
+    fi
+    local originals=("${unrestored%/*}"/.lightxdm-rollback.*)
+    if [[ ${#originals[@]} -ne 1 || ( "$fault" == restore && ! -L "${originals[0]}" ) || "$output" != *"rollback failed restoring $unrestored"* ||
+      "$output" != *"${originals[0]}"* || "$(<"$LM_RELOADS")" != "$reloads" ]]; then
       echo "$output"
       return 1
     fi
-    # The reported snapshot must recover the exact previous override.
-    mv -Tf -- "${originals[0]}" "$dropins/lightxdm-autologin.conf" || return 1
+    # The reported snapshot must recover the exact previous file.
+    mv -Tf -- "${originals[0]}" "$unrestored" || return 1
   fi
   diff -r --no-dereference -- "$lm_case/etc.before" "$lm_case/etc" &&
     diff -r --no-dereference -- "$lm_case/getty.before" "$dropins" &&
     [[ "$pam/stack" -ef "$lm_case/original-stack" && "$(stat -c %a -- "$pam/stack")" == 640 ]] &&
     cmp -- "$choices" "$lm_case/choices.before"
 )
-for lm_fault in stage rename pam-rename pam reload offline-reload rollback restore sigterm second-signal; do
+for lm_fault in stage rename pam-rename pam reload offline-reload rollback restore restore-login rmdir sigterm second-signal; do
   if output="$(autologin_switch_failure_case "$lm_fault" 2>&1)"; then
     if [[ "$lm_fault" == restore ]]; then
       pass "autologin rollback reports the saved original when it cannot restore the drop-in"
+    elif [[ "$lm_fault" == restore-login ]]; then
+      pass "autologin rollback reports the saved original when it cannot restore the login file"
     else
       pass "autologin switch preserves the previous login files and saved choices on $lm_fault failure"
     fi
@@ -2187,7 +2211,7 @@ EOF
   out="$(run_lm_sim_cmd --login-mode autologin --non-interactive 2>&1)" || rc=$?
   if [[ "$check" == match-override ]]; then
     if ! { [[ $rc -eq 0 && "$out" == *"Login mode switched to autologin for testuser"* &&
-      "$out" != *"overrides autologin"* && -f "$dropins/lightxdm-autologin.conf" &&
+      "$out" != *"overrides autologin"* && "$out" != *"did not complete"* && -f "$dropins/lightxdm-autologin.conf" &&
       ! -e "$dropins/override.conf" && ! -e "$record_dir/pam-keyring" ]] &&
       ! grep -Fq 'pam_gnome_keyring.so' "$pam/login" &&
       grep -Fxq 'no_keyring=1' "$choices"; }; then
@@ -2199,7 +2223,7 @@ EOF
   local log_lines
   log_lines="$(cat "$lm_case/getty.log")"
   if [[ $rc -eq 0 || "$out" == *"Login mode switched"* || "$out" == *"Autologin enabled for"* ||
-    "$out" != *"$expect_msg"* ||
+    "$out" != *"$expect_msg"* || "$out" != *$'\n'"$lm_back_line" ||
     ( -n "$source" && ( "$out" != *"ExecStart is set in $source"* || "$out" == *"$terminal"* ) ) ||
     "$log_lines" != *$'systemctl daemon-reload\nsystemctl show'*$'systemctl daemon-reload'* ]]; then
     echo "rc=$rc log=$log_lines out=$out"
