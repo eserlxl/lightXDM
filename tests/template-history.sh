@@ -54,7 +54,7 @@ generate_history() {
   for pathspec in "${pathspecs[@]}"; do
     {
       # Raw lines read ":<mode> <mode> <old-blob> <new-blob> <status>\t<path>"; an all-zero id is no file.
-      git log --format= --raw --no-abbrev -- "$pathspec" | while read -r _ _ old new _; do
+      git log --no-show-signature --format= --raw --no-abbrev -- "$pathspec" | while read -r _ _ old new _; do
         for blob in "$old" "$new"; do
           [[ -z "${blob//0/}" ]] || git cat-file blob "$blob" | sha256sum
         done

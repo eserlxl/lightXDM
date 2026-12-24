@@ -299,6 +299,43 @@ else
   else
     fail "tests/template-history.sh in a copy without .git (rc=$th_outer_rc out=$th_outer_out err=$th_outer_err chk_rc=$th_outer_chk_rc chk=$th_outer_chk)"
   fi
+
+  # log.showSignature puts the words of the gpg program between the raw lines of git log. The repository names a
+  # stand-in as that program, so the real gpg is never run.
+  th_signed_dir="$TMP_DIR/th-signed"
+  cp -R -- "$th_full_dir" "$th_signed_dir"
+  cat >"$TMP_DIR/th-gpg" <<'EOF'
+#!/usr/bin/env bash
+case " $* " in
+  *" --verify "*)
+    echo "gpg: Signature made by a stand-in" >&2
+    echo "[GNUPG:] GOODSIG 0123456789ABCDEF stand-in"
+    ;;
+  *" -bsau "*)
+    cat >/dev/null
+    printf '%s\n' '-----BEGIN PGP SIGNATURE-----' '' 'stand-in' '-----END PGP SIGNATURE-----'
+    echo "[GNUPG:] SIG_CREATED " >&2
+    ;;
+  *)
+    echo "unexpected gpg call: $*" >&2
+    exit 2
+    ;;
+esac
+EOF
+  chmod +x "$TMP_DIR/th-gpg"
+  git -C "$th_signed_dir" config gpg.program "$TMP_DIR/th-gpg"
+  git -C "$th_signed_dir" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null commit -q --amend -S -m signed
+  th_signed_rc=0
+  th_signed_plain="$(bash "$th_signed_dir/tests/template-history.sh" 2>&1)" || th_signed_rc=$?
+  th_signed_env=(env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=log.showSignature GIT_CONFIG_VALUE_0=true)
+  th_signed_log="$("${th_signed_env[@]}" git -C "$th_signed_dir" log -1 2>&1)" || true
+  th_signed_out="$("${th_signed_env[@]}" bash "$th_signed_dir/tests/template-history.sh" 2>&1)" || th_signed_rc=$?
+  if [[ $th_signed_rc -eq 0 && "$th_signed_log" == *"Signature made by a stand-in"* &&
+    "$th_signed_plain" == *"  dotfiles/.bash_profile"* && "$th_signed_out" == "$th_signed_plain" ]]; then
+    pass "tests/template-history.sh prints the same list when git shows signatures in its log"
+  else
+    fail "tests/template-history.sh prints the same list when git shows signatures in its log (rc=$th_signed_rc log=$th_signed_log plain=$th_signed_plain out=$th_signed_out)"
+  fi
 fi
 
 # lint.sh checks a hand-written list; every tracked shell script and session template must be on it.
