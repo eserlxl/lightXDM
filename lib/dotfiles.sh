@@ -767,13 +767,14 @@ run_dotfile_updates() {
       preserve_pending_dotfile "$target" "$new_file" || return 1
     fi
     write_dotfile "$mode" "$new_file" "$target" "$absent" || return 1
+    # First, so that no template links to it when the target is compared with them.
+    rm -f -- "$new_file" || return 1
     if ! state_path_is_safe "$(dotfile_record_file)"; then
       log "WARNING: Unsafe dotfile record state path; skipped recording $target in $(dotfile_record_file)."
     # Later runs replace or remove a file that equals its record without a copy, so text the user merged in stays unrecorded.
-    elif holds_template_text "$new_file" "$(_home_relpath "$target")"; then
+    elif holds_template_text "$target" "$(_home_relpath "$target")"; then
       record_dotfile "$target" || log "WARNING: Could not record $target in $(dotfile_record_file)."
     fi
-    rm -f -- "$new_file" || return 1
     log "Adopted $new_file -> $target (mode $mode)."
   }
 

@@ -808,6 +808,10 @@ upd_merge_case() {
     { echo "record before: $before"; return 1; }
   printf '# my merge\n' >>"$target.lightxdm-new"
   cp -- "$target.lightxdm-new" "$merged"
+  # Links to the file or to the waiting one show the merged text, but they are no templates that hold it.
+  mkdir -p "$upd_home/.config/lightxdm"
+  ln -s ../../.bash_profile "$upd_home/.config/lightxdm/.xinitrc-linked"
+  ln -s ../../.bash_profile.lightxdm-new "$upd_home/.config/lightxdm/.xinitrc-waiting"
   log="$(upd_accept "$accept")" || { echo "$accept: $log"; return 1; }
   if ! cmp -s "$target" "$merged" || [[ -e "$target.lightxdm-new" || "$(cat "$record")" != "$before" ]]; then
     echo "after $accept: record=[$(cat "$record")] before=[$before] log=[$log]"
