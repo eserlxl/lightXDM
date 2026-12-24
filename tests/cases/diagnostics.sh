@@ -978,9 +978,9 @@ EOF
   run_sl --session-log
   snap_after="$(sl_snapshot)"
   if [[ $rc -ne 0 || -s "$sudo_log" || -s "$tail_log" || -n "$err" || "$snap_before" != "$snap_after" ||
-    "$(<"$jctl_log")" != "--no-pager -o short-iso -t lightxdm --since @1700000035 --until @1700000105" ||
+    "$(<"$jctl_log")" != "--no-pager -o short-iso -t lightxdm _UID=$EUID --since @1700000035 --until @1700000105" ||
     "$head_line" != "Session log: journalctl -t lightxdm ("*"2023-11-14T22:13:55Z..2023-11-14T22:15:05Z"*"crash window 60s)" ||
-    "$out" != *$'\n'"STUB_JOURNAL: --no-pager -o short-iso -t lightxdm --since @1700000035 --until @1700000105" ]]; then
+    "$out" != *$'\n'"STUB_JOURNAL: --no-pager -o short-iso -t lightxdm _UID=$EUID --since @1700000035 --until @1700000105" ]]; then
     echo "(a) tag+marker+60s failed: rc=$rc jctl=[$(<"$jctl_log")] head=[$head_line] err=[$err] out=[$out]"
     return 1
   fi
@@ -1062,7 +1062,7 @@ EOF
   : >"$home/.config/lightxdm/session-journal"
   run_sl --session-log
   if [[ $rc -ne 0 || -s "$sudo_log" || -s "$tail_log" || -n "$err" ||
-    "$(<"$jctl_log")" != "--no-pager -o short-iso -t lightxdm -b -n 50" ||
+    "$(<"$jctl_log")" != "--no-pager -o short-iso -t lightxdm _UID=$EUID -b -n 50" ||
     "$head_line" != "Session log: journalctl -t lightxdm (current boot, last 50 lines)" ]]; then
     echo "(d1) no-marker tag failed: rc=$rc jctl=[$(<"$jctl_log")] head=[$head_line] err=[$err]"
     return 1

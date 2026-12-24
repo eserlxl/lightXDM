@@ -342,10 +342,11 @@ run_session_log() {
       if [[ $has_marker -eq 1 ]]; then
         printf 'Session log: journalctl -t lightxdm (window %s..%s, anchored on %s, crash window %ss)\n' \
           "$since_iso" "$until_iso" "$marker" "$crash_window"
-        journalctl --no-pager -o short-iso -t lightxdm --since "@$since" --until "@$until" || return 1
+        # Every account can write to the journal under this tag.
+        journalctl --no-pager -o short-iso -t lightxdm _UID="$EUID" --since "@$since" --until "@$until" || return 1
       else
         printf 'Session log: journalctl -t lightxdm (current boot, last 50 lines)\n'
-        journalctl --no-pager -o short-iso -t lightxdm -b -n 50 || return 1
+        journalctl --no-pager -o short-iso -t lightxdm _UID="$EUID" -b -n 50 || return 1
       fi
       ;;
     user)
