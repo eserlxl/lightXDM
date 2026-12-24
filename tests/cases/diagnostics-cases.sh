@@ -1856,7 +1856,7 @@ esac
 EOF
   cat >"$bin/getent" <<'EOF'
 #!/usr/bin/env bash
-printf '%s:x:1000:1000::%s:/bin/bash\n' "${2:-testuser}" "$HOME"
+printf '%s:x:1000:1000::%s:%s\n' "${2:-testuser}" "$HOME" "${DIP_SHELL:-/bin/bash}"
 EOF
   cat >"$bin/systemctl" <<'EOF'
 #!/usr/bin/env bash
@@ -2143,7 +2143,7 @@ PY
 
   # 5. A stopped first install: every row names its desktop. While its programs are missing --recover and --fix stop, so
   #    the rows for the home files name the install itself, which also disables and records the display manager.
-  local rerun="$CMD_INSTALL --de i3 $pending_note" dip_entry="$home/.config/autostart/lightxdm-gpg-agent-tty.desktop" want_row=""
+  local rerun="$CMD_INSTALL --de i3 $pending_note" dip_entry="$home/.config/autostart/lightxdm-gpg-agent-tty.desktop" want_row="" dip_shell=""
   local -a want_rows=()
   check_dip_rows() {
     doc_out="$(DIP_SDDM=1 run_dip --doctor 2>&1)" || true
@@ -2235,6 +2235,47 @@ PY
     check_dip_rows "Session launcher: ok ($home/.xinitrc via startx for de=xfce)" || return 1
     if [[ "$doc_out" == *"Outdated dotfiles:"* ]] || ! cmp -s "$home/.xinitrc" "$REPO_ROOT/dotfiles/.xinitrc-xfce"; then
       echo "$dip_case: --recover left the files of i3: out=[$doc_out]"
+      return 1
+    fi
+
+    # 8. The same switch once i3 is there and xfce is gone: --recover and --fix stop on the missing startxfce4, so no row
+    #    names them, and the install that finishes the switch does what the rows ask for.
+    dip_case="stopped switch, saved desktop gone"
+    mv -- "$bin/startxfce4" "$bin/i3"
+    echo '# older' >>"$home/.bash_profile"
+    sed -i "s/^.*  \.bash_profile\$/$(sha256sum <"$home/.bash_profile" | cut -c1-64)  .bash_profile/" "$state/lightxdm/installed-dotfiles"
+    rm -f -- "$dip_entry"
+    : >"$etc/lightxdm/gnome-session-type.conf"
+    : >"$home/.Xauthority-c"
+    age_xauthority_lock "$home/.Xauthority-c"
+    for dip_shell in "/bin/bash" "/usr/bin/zsh" "/usr/bin/zsh old-block"; do
+      want_rows=("Outdated dotfiles: WARN ($home/.bash_profile — refresh with: $rerun)"
+        "Helper dotfiles: FAIL ($dip_entry is missing — inspect or restore with: $rerun)"
+        "Display managers: FAIL (sddm enabled — the install that Install state says to re-run disables each enabled display manager and records it for uninstall.sh)"
+        "Xauthority: WARN (possibly stale xauth lock $home/.Xauthority-c — finish the install that Install state says to re-run, then run $CMD_INSTALL --doctor again to recheck before removal)")
+      case "$dip_shell" in
+        */zsh) want_rows+=("Login shell auto-start: FAIL (zsh login shell lacks TTY1 auto-start block in ~/.zprofile — run: $CMD_INSTALL --setup-shell zsh)") ;;
+        *old-block)
+          printf '%s\n' '# >>> lightXDM TTY1 auto-start >>>' 'exec startx' '# <<< lightXDM TTY1 auto-start <<<' >"$home/.zprofile"
+          want_rows+=("Login shell auto-start: WARN (zsh TTY1 auto-start block in ~/.zprofile is outdated — refresh with: $CMD_INSTALL --setup-shell zsh)")
+          ;;
+      esac
+      DIP_SHELL="${dip_shell% *}" XAUTHORITY_FILE="$home/.Xauthority" check_dip_rows "${want_rows[@]}" || return 1
+      if [[ "$doc_out$doc_js" == *"$CMD_INSTALL --recover"* || "$doc_out$doc_js" == *"$CMD_INSTALL --fix"* ||
+        "$doc_out" != *"PAM GNOME session type: WARN ("*" — fix with: $rerun)"* ]]; then
+        echo "$dip_case: a command that stops in this state, or no install for the GNOME file: out=[$doc_out]"
+        return 1
+      fi
+    done
+    # The owner of the shared login settings is another user here, so the install needs no sudo.
+    printf '%s\n' "$((EUID + 2000))" >"$etc/lightxdm/owner-uid"
+    chmod 644 "$etc/lightxdm/owner-uid"
+    doc_out="$(MACHINE_OWNER_FILE="$etc/lightxdm/owner-uid" run_dip --de i3 --no-packages 2>&1)" ||
+      { echo "$dip_case: the install failed: out=[$doc_out]"; return 1; }
+    rm -f -- "$etc/lightxdm/owner-uid" "$home/.Xauthority-c"
+    check_dip_rows "Install choices: ok (de=i3, --no-packages)" "Session launcher: ok ($home/.xinitrc via startx for de=i3)" || return 1
+    if [[ "$doc_out" == *"Outdated dotfiles:"* || "$doc_out" == *"Helper dotfiles:"* || "$doc_out" == *"Install state:"* ]]; then
+      echo "$dip_case: rows stay after the install: out=[$doc_out]"
       return 1
     fi
   fi

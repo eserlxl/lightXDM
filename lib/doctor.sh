@@ -18,6 +18,10 @@ diag_record_check() {
         ;;
     esac
   fi
+  # --fix stops where --recover does; then the unfinished install does what the row asks for.
+  if [[ -n "${DIAG_UNFINISHED_DE:-}" && "$detail" == *"$install_cmd --fix"* && "$recover_cmd" != "$install_cmd --recover"* ]]; then
+    detail="${detail//"$install_cmd --fix$fix_de_arg"/"$install_cmd --de <id>"}"
+  fi
   # While no saved desktop fills a remedy's --de <id>, the desktop of an unfinished install does. A plain install finishes
   # that one, so it carries the note of the Install state row.
   if [[ -n "${DIAG_UNFINISHED_DE:-}" && "$detail" == *"--de <id>"* ]]; then
@@ -197,6 +201,10 @@ doctor_check_environment() {
       if [[ "$diag_msg" == *"$xauth_fix_from"* ]]; then
         diag_msg="${diag_msg%"$xauth_fix_from"*} — run $install_cmd --fix$fix_de_arg to ${diag_msg##*"$xauth_fix_from"}$xauth_wait"
       fi
+    fi
+    if [[ "$recover_cmd" != "$install_cmd --recover"* ]]; then
+      # --fix stops until the unfinished install is finished, and that install leaves the lock alone.
+      diag_msg="${diag_msg/"run $install_cmd --fix$fix_de_arg to "/"finish the install that Install state says to re-run, then run $install_cmd --doctor again to "}"
     fi
     diag_record_check "$json_mode" "Xauthority" "warn" "$diag_msg"
     warnings=$((warnings + 1))
@@ -532,7 +540,7 @@ doctor_check_boot() {
       done
       [[ -z "$dm_relink" ]] || dm_relink=" && sudo systemctl link --$dm_relink"
       # --fix records the unit so uninstall.sh can re-enable it; without a matching saved desktop, name --de.
-      if [[ -n "$de" ]]; then
+      if [[ -n "$de" && "$recover_cmd" == "$install_cmd --recover"* ]]; then
         printf -v diag_msg '%s enabled — disable with: %s --fix%s%s (or: sudo systemctl disable %s%s)' "${enabled_dms[*]}" "$install_cmd" "$fix_de_arg" "$home_wait" "${dm_disable_units% }" "$dm_relink"
       elif [[ -n "$DIAG_UNFINISHED_DE" ]]; then
         # A manual disable now would leave the unit out of the record that the install writes for uninstall.sh.
@@ -863,7 +871,7 @@ doctor_check_login_hooks() {
               printf -v diag_msg '%s via %s' "$login_shell" "$doc_hook_display"
               diag_record_check "$json_mode" "Login shell auto-start" "ok" "$diag_msg"
             else
-              if [[ -n "$de" ]]; then
+              if [[ -n "$de" && "$recover_cmd" == "$install_cmd --recover"* ]]; then
                 printf -v diag_msg '%s TTY1 auto-start block in %s is outdated — refresh with: %s --fix%s%s (or: %s --setup-shell %s)' \
                   "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$fix_de_arg" "$dm_wait" "$install_cmd" "$doc_hook_kind"
               else
@@ -899,7 +907,7 @@ doctor_check_login_hooks() {
             ;;
           *)
             if validate_setup_shell "$doc_hook_kind" 0 >/dev/null 2>&1; then
-              if [[ -n "$de" ]]; then
+              if [[ -n "$de" && "$recover_cmd" == "$install_cmd --recover"* ]]; then
                 printf -v diag_msg '%s login shell lacks TTY1 auto-start block in %s — run: %s --setup-shell %s (or: %s --fix%s%s)' \
                   "$doc_hook_kind" "$doc_hook_display" "$install_cmd" "$doc_hook_kind" "$install_cmd" "$fix_de_arg" "$dm_wait"
               else
@@ -2085,8 +2093,9 @@ run_doctor() {
   fi
   recover_cmd+="$home_wait"
   if [[ -n "$DIAG_UNFINISHED_DE" ]]; then
-    # --recover stops while that desktop's programs are missing, as after a stopped package step; the install adds them.
-    if [[ -z "$de" ]] && ! (validate_repair_target_de --recover "$DIAG_UNFINISHED_DE") >/dev/null 2>&1; then
+    # --recover takes the saved desktop first. It stops while the programs of its desktop are missing, as after a stopped
+    # package step or once they were removed in a switch; the unfinished install works in both.
+    if ! (validate_repair_target_de --recover "${de:-$DIAG_UNFINISHED_DE}") >/dev/null 2>&1; then
       recover_cmd="$install_cmd --de <id>${dm_wait:-$home_wait}"
     fi
     refresh_cmd="$recover_cmd"
