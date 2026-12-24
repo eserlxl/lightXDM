@@ -638,9 +638,10 @@ check_session_journal_path() {
 }
 
 # Succeed with a note when the login file that starts the desktop never reads ~/.config/lightxdm/$1: a ~/.bash_profile of
-# v1.1.0, the zsh or fish block of its guide, or a start of the user's own.
+# v1.1.0, the zsh or fish block of its guide, or a start of the user's own. With $2=1 (a preview) a ~/.bash_profile gets
+# no note: the previewed install may replace that file.
 login_file_lacks_setting() {
-  local install_cmd remedy
+  local install_cmd remedy preview="${2:-0}"
   local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_PATH=""
   local SHELL_HOOK_STATUS_DISPLAY="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
   inspect_shell_hook_status
@@ -649,6 +650,7 @@ login_file_lacks_setting() {
   fi
   install_cmd="$(script_cmd install.sh)"
   if [[ "$SHELL_HOOK_STATUS_KIND" == bash ]]; then
+    [[ $preview -eq 0 ]] || return 1
     remedy="run: $install_cmd --update (if the file has your own edits, then also: $install_cmd --dotfile-updates accept; without saved install choices, run instead: $install_cmd --recover)."
   else
     # lightXDM writes no zsh or fish file unasked: one that starts nothing has nothing to remove.
@@ -761,10 +763,12 @@ apply_session_journal() {
 
   if [[ $preview -eq 1 ]]; then
     printf 'Session journal: would create %s\n' "$target"
+    login_file_lacks_setting session-journal 1 || :
     return 0
   fi
   _write_lightxdm_config_file "session-journal" "" "session journal" check_session_journal_path "$value" 0 || return 1
   log "Enabled TTY1 session journal ($target)."
+  login_file_lacks_setting session-journal || :
   return 0
 }
 

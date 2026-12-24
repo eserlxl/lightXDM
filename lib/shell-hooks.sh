@@ -848,7 +848,7 @@ apply_shell_hook() {
   [[ "$home" == "/" ]] && target="/${rel}" || target="${home}/${rel}"
   parent_dir="${target%/*}"
 
-  local block_file tmp="" dest_tmp="" zdotdir_note=""
+  local block_file tmp="" dest_tmp="" zdotdir_note="" own_note=""
   if [[ "$resolved" == zsh ]] && zdotdir_note="$(unseen_zdotdir_note)"; then
     log "WARNING: $zdotdir_note"
   fi
@@ -907,10 +907,12 @@ apply_shell_hook() {
 
     if [[ "$hook_state" == custom ]]; then
       rm -f -- "$block_file"
+      # The way on in the words of the ambiguous case (shell_hook_file_state).
+      own_note="It is not lightXDM's managed block. To let lightXDM start the desktop, remove your own TTY1 start block there, then run --setup-shell again."
       if [[ $preview -eq 1 ]]; then
-        printf 'Shell hook (%s): existing TTY1 trigger found in %s (leaving untouched)\n' "$resolved" "$target"
+        printf 'Shell hook (%s): existing TTY1 trigger found in %s (leaving untouched). %s\n' "$resolved" "$target" "$own_note"
       else
-        log "Existing TTY1 auto-start trigger already present in $target; leaving untouched."
+        log "Existing TTY1 auto-start trigger already present in $target; leaving untouched. $own_note"
       fi
       return 0
     fi

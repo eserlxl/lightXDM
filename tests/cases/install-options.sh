@@ -1080,8 +1080,22 @@ for old_block_case in "v110|$MACHINE_OWNER_FILE|install complete!" "current|$MAC
     old_block_report+=" [update $old_block_case: rc=$old_block_rc got=$old_block_got out=$old_block_out]"
   fi
 done
+# A ~/.bash_profile that never reads the session journal gets the note too, but not in a preview: an install may replace it.
+printf 'export EDITOR=vim\n' >"$old_block_home/.bash_profile"
+for old_block_args in "on --dry-run" "on"; do
+  read -ra old_block_argv <<<"$old_block_args"
+  old_block_rc=0
+  old_block_out="$(old_block_set "$bash_stub_dir" --session-journal "${old_block_argv[@]}")" || old_block_rc=$?
+  old_block_got=quiet
+  [[ "$old_block_out" != *"$old_block_note"* ]] || old_block_got=note
+  old_block_expect=note
+  [[ "$old_block_args" != *--dry-run ]] || old_block_expect=quiet
+  if [[ $old_block_rc -ne 0 || $old_block_got != "$old_block_expect" ]]; then
+    old_block_report+=" [--session-journal $old_block_args: rc=$old_block_rc out=$old_block_out]"
+  fi
+done
 if [[ -z "$old_block_report" ]]; then
-  pass "--autostart-delay, --crash-window and the update summary say when the ~/.bash_profile of v1.1.0 does not read the setting"
+  pass "--autostart-delay, --crash-window, --session-journal and the update summary say when the ~/.bash_profile of v1.1.0 or your own does not read the setting"
 else
   fail "settings that an old ~/.bash_profile does not read:$old_block_report"
 fi
@@ -1132,18 +1146,41 @@ for old_hook_shell in zsh fish; do
     else
       cp -- "$old_hook_home/blocks/$old_hook_shell.$old_hook_case" "$old_hook_home/$old_hook_file"
     fi
-    for old_hook_row in "autostart-delay|5" "crash-window|60"; do
-      IFS='|' read -r old_hook_name old_hook_value <<<"$old_hook_row"
+    for old_hook_row in "autostart-delay|5" "crash-window|60" "session-journal|on|--dry-run" "session-journal|on" "session-journal|off"; do
+      IFS='|' read -r old_hook_name old_hook_value old_hook_preview <<<"$old_hook_row"
       old_hook_note="Note: ~/$old_hook_file does not read ~/.config/lightxdm/$old_hook_name yet, so TTY1 logins ignore this setting. To get the current start block, remove the start block there, then run: bash $REPO_ROOT/install.sh --setup-shell $old_hook_shell"
       old_hook_rc=0
-      old_hook_out="$(old_hook_run "--$old_hook_name" "$old_hook_value")" || old_hook_rc=$?
-      case "$old_hook_case" in
-        guide | own) [[ "$old_hook_out" == *"$old_hook_note"* ]] || old_hook_rc="no note" ;;
+      old_hook_out="$(old_hook_run "--$old_hook_name" "$old_hook_value" ${old_hook_preview:+"$old_hook_preview"})" || old_hook_rc=$?
+      case "$old_hook_case-$old_hook_value" in
+        guide-off | own-off) [[ "$old_hook_out" != *"does not read"* ]] || old_hook_rc="note" ;;
+        guide-* | own-*) [[ "$old_hook_out" == *"$old_hook_note"* ]] || old_hook_rc="no note" ;;
         *) [[ "$old_hook_out" != *"does not read"* ]] || old_hook_rc="note" ;;
       esac
-      [[ "$(cat "$old_hook_home/.config/lightxdm/$old_hook_name")" == "$old_hook_value" ]] || old_hook_rc="unset"
-      [[ "$old_hook_rc" == 0 ]] || old_hook_report+=" [$old_hook_shell $old_hook_case --$old_hook_name: rc=$old_hook_rc out=$old_hook_out]"
+      case "$old_hook_value$old_hook_preview" in
+        on--dry-run | off) [[ ! -e "$old_hook_home/.config/lightxdm/$old_hook_name" ]] || old_hook_rc="set" ;;
+        on) [[ -f "$old_hook_home/.config/lightxdm/$old_hook_name" ]] || old_hook_rc="unset" ;;
+        *) [[ "$(cat "$old_hook_home/.config/lightxdm/$old_hook_name")" == "$old_hook_value" ]] || old_hook_rc="unset" ;;
+      esac
+      [[ "$old_hook_rc" == 0 ]] || old_hook_report+=" [$old_hook_shell $old_hook_case --$old_hook_row: rc=$old_hook_rc out=$old_hook_out]"
     done
+    # --setup-shell keeps a start that is not the managed block and names the step that brings that one.
+    cp -- "$old_hook_home/$old_hook_file" "$old_hook_home/blocks/before"
+    for old_hook_preview in --dry-run ""; do
+      # Without its shell the old block cannot be told from other code: that refusal has its own row.
+      [[ "$old_hook_case" != guide ]] || command -v "$old_hook_shell" >/dev/null 2>&1 || continue
+      old_hook_note="leaving untouched. It is not lightXDM's managed block. To let lightXDM start the desktop, remove your own TTY1 start block there, then run --setup-shell again."
+      [[ -z "$old_hook_preview" ]] || old_hook_note="${old_hook_note/leaving untouched/(leaving untouched)}"
+      old_hook_rc=0
+      old_hook_out="$(old_hook_run --setup-shell auto ${old_hook_preview:+"$old_hook_preview"})" || old_hook_rc=$?
+      case "$old_hook_case" in
+        none) [[ "$old_hook_out" != *"not lightXDM's managed block"* ]] || old_hook_rc="note" ;;
+        managed) [[ "$old_hook_out" == *"already up to date in "* && "$old_hook_out" != *"not lightXDM's managed block"* ]] || old_hook_rc="note" ;;
+        *) [[ "$old_hook_out" == *"$old_hook_note"* ]] || old_hook_rc="no step" ;;
+      esac
+      [[ "$old_hook_case$old_hook_preview" == none ]] || cmp -s -- "$old_hook_home/$old_hook_file" "$old_hook_home/blocks/before" || old_hook_rc="changed"
+      [[ "$old_hook_rc" == 0 ]] || old_hook_report+=" [$old_hook_shell $old_hook_case --setup-shell $old_hook_preview: rc=$old_hook_rc out=$old_hook_out]"
+    done
+    cp -- "$old_hook_home/blocks/before" "$old_hook_home/$old_hook_file"
     old_hook_rc=0
     old_hook_out="$(HOME="$old_hook_home" USER=testuser run_main_with_stubs "$old_hook_stub:$sudo_pw_dir" --no-packages --de i3 2>&1)" || old_hook_rc=$?
     old_hook_got=neither
@@ -1163,7 +1200,7 @@ old_hook_stub="$zsh_stub_dir"
 old_hook_out="$(ZDOTDIR="$TMP_DIR/old_hook_zdot" old_hook_run --autostart-delay 5)" || old_hook_report+=" [outside home failed]"
 [[ "$old_hook_out" != *"does not read"* ]] || old_hook_report+=" [outside home: out=$old_hook_out]"
 if [[ -z "$old_hook_report" ]]; then
-  pass "--autostart-delay, --crash-window and the install summary say when a zsh or fish start block does not read the setting"
+  pass "--autostart-delay, --crash-window, --session-journal and the install summary say when a zsh or fish start block does not read the setting, and --setup-shell names the step"
 else
   fail "settings that a zsh or fish start block does not read:$old_hook_report"
 fi
