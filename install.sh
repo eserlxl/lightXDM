@@ -2682,6 +2682,8 @@ install_main() {
         post_write_reason="$LOGIN_FILE is $post_write_problem"
       fi
       if [[ $post_write_ok -eq 0 ]]; then
+        # As in take_pacnew_exit, which a signal would start here: a second rollback would publish the earlier copy.
+        trap '' HUP INT TERM
         if take_pacnew_restore; then
           log "ERROR: Post-write check failed ($post_write_reason); restored $LOGIN_FILE from $rollback_copy and kept ${LOGIN_FILE}.pacnew."
         else

@@ -954,6 +954,13 @@ if [[ "${PAM_TP_FAIL:-}" == *signal* && "${1:-}" == mv && "${!#}" == "$LOGIN_FIL
   fi
   [[ "$PAM_TP_FAIL" != two-signals ]] || kill -s TERM "$PAM_TP_INSTALLER" "$PPID" "$$"
 fi
+# Case (o), failed-check: TERM reaches the installer when the rollback has moved the earlier rollback copy back.
+if [[ "${PAM_TP_FAIL:-}" == failed-check && "${1:-}" == mv && "$*" == *"/.lightxdm-pre-pacnew-prev."* && "${!#}" == "$LOGIN_FILE.lightxdm-pre-pacnew" ]]; then
+  "$@" || exit
+  : >"$PAM_TP_MARK"
+  kill -s TERM "$PAM_TP_INSTALLER"
+  exit 0
+fi
 # PAM_TP_SUDO_FAIL is a glob: the command line it matches fails without doing anything.
 if [[ "$*" == ${PAM_TP_SUDO_FAIL:-} ]]; then
   echo FAILED >>"$PAM_TP_SUDO_LOG"
@@ -2116,11 +2123,11 @@ else
   fail "--pam-only --take-pacnew gnome --no-keyring no session line (rc=$pam_tp_n_rc tmp=$(ls -A -- "$pam_tp_n_tmp") out=$pam_tp_n_out)"
 fi
 
-# (o) A failed publish, a later failing step or TERM (also during the replacement and during the rollback) puts the login
-# file, .pacnew, rollback copies and PAM records back while the owner lock is held and leaves no temp file; the same
-# command then completes.
+# (o) A failed publish, a later failing step or TERM (also during the replacement, during the rollback and during the
+# rollback after a failed check) puts the login file, .pacnew, rollback copies and PAM records back while the owner lock
+# is held and leaves no temp file; the same command then completes.
 pam_tp_o_report=""
-for pam_tp_o_seam in publish configure_pam update_install_choices_keyring configure_gnome_session_type term one-signal two-signals record_login_base; do
+for pam_tp_o_seam in publish configure_pam update_install_choices_keyring configure_gnome_session_type term one-signal two-signals failed-check record_login_base; do
   pam_tp_o_row="$pam_tp_dir/o_$pam_tp_o_seam"
   mkdir -p "$pam_tp_o_row/tmp"
   reset_pam_tp_fixture
@@ -2168,6 +2175,7 @@ for pam_tp_o_seam in publish configure_pam update_install_choices_keyring config
           publish) ;;
           term) configure_pam() { probe; kill -s TERM $$; } ;;
           one-signal | two-signals) export PAM_TP_INSTALLER=$$ ;;
+          failed-check) export PAM_TP_INSTALLER=$$ PAM_TP_SUDO_CORRUPT=1 ;;
           configure_gnome_session_type)
             # check_install_login_paths runs its --check mode before any change; fail only the live call in the tail.
             eval "orig_$(declare -f configure_gnome_session_type)"
@@ -2198,6 +2206,10 @@ for pam_tp_o_seam in publish configure_pam update_install_choices_keyring config
   fi
   if [[ "$pam_tp_o_seam" == publish ]]; then
     [[ "$pam_tp_o_out" == *"ERROR: could not update $pam_tp_o_L."* && "$pam_tp_o_out" != *"stopped after replacing"* ]] ||
+      pam_tp_o_problem+=" out=$pam_tp_o_out"
+  elif [[ "$pam_tp_o_seam" == failed-check ]]; then
+    [[ -e "$pam_tp_o_row/mark" ]] || pam_tp_o_problem+=" no signal sent"
+    [[ "$pam_tp_o_out" == *"ERROR: Post-write check failed ($pam_tp_o_L is empty); restored $pam_tp_o_L from $pam_tp_o_L.lightxdm-pre-pacnew and kept $pam_tp_o_L.pacnew."* && "$pam_tp_o_out" != *"stopped after replacing"* ]] ||
       pam_tp_o_problem+=" out=$pam_tp_o_out"
   else
     [[ "$pam_tp_o_out" == *"ERROR: --take-pacnew stopped after replacing $pam_tp_o_L; restored it from $pam_tp_o_L.lightxdm-pre-pacnew and kept $pam_tp_o_L.pacnew."* ]] ||
