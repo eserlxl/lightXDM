@@ -610,7 +610,8 @@ EOF
   second_uninstall --keyring-only && return 1
   "${fixture[@]}" SUDO_UID="$second" unshare -r bash "$REPO_ROOT/enable-autologin.sh" --disable && return 1
   "${fixture[@]}" SUDO_UID="$second" unshare -r bash "$REPO_ROOT/enable-autologin.sh" another.user && return 1
-  [[ "$(sha256sum -- "${shared[@]}")" == "$before" && ! -s "$machine/commands" ]] || return 1
+  # The check at the end of the update only asks systemctl.
+  [[ "$(sha256sum -- "${shared[@]}")" == "$before" ]] && ! grep -qvE '^systemctl (list-unit-files|is-enabled )' "$machine/commands" || return 1
 
   # An unsafe record must not authorize even the UID written in it.
   chmod 666 "$owner"

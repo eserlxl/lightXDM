@@ -397,6 +397,8 @@ for ly_upd_mode in update dry-run; do
   ly_upd_out="$(PATH="$ly_upd_bin:$sudo_pw_dir:$PATH" update_run "$ly_upd_home" "${ly_upd_args[@]}")"
   ly_upd_rc=$?
   set -e
+  # The --doctor rows at the end of an update do name the remedy.
+  ly_upd_out="${ly_upd_out%%$'\n=> Checking the setup ('*}"
   if [[ $ly_upd_rc -ne 0 || "$ly_upd_out" != *"Note: getty@tty1.service is disabled; --update leaves it as it is."* ||
     "$ly_upd_out" == *"next boot would have no TTY1 login"* || "$ly_upd_out" == *"systemctl enable getty@tty1.service"* ]] ||
     grep -Eq '^systemctl (disable|enable|mask|unmask) ' "$STUB_LOG"; then
@@ -417,6 +419,7 @@ for ly_upd_mode in update dry-run; do
   ly_upd_out="$(LY_GETTY_STATE=masked PATH="$ly_upd_bin:$sudo_pw_dir:$PATH" update_run "$ly_upd_home" "${ly_upd_args[@]}")"
   ly_upd_rc=$?
   set -e
+  ly_upd_out="${ly_upd_out%%$'\n=> Checking the setup ('*}"
   if [[ $ly_upd_rc -ne 0 || "$ly_upd_out" != *"Note: getty@tty1.service is masked; --update leaves it as it is."* ||
     "$ly_upd_out" == *"next boot would have no TTY1 login"* || "$ly_upd_out" == *"systemctl unmask"* ]] ||
     grep -Eq '^systemctl (disable|enable|mask|unmask) ' "$STUB_LOG"; then
@@ -1723,6 +1726,8 @@ for dmu_args in "--update --dry-run" "--update --non-interactive"; do
   dmu_out="$(dmu_run "${dmu_argv[@]}")"
   dmu_status=$?
   set -e
+  # The --doctor rows at the end of an update do name the remedy.
+  dmu_out="${dmu_out%%$'\n=> Checking the setup ('*}"
   [[ $dmu_status -eq 0 && "$dmu_out" != *"$dmu_remedy"* ]] || dmu_report+=" [$dmu_args: status=$dmu_status, output=$dmu_out]"
 done
 # A link out of the unit path to a copy of the enabled sddm.service, next to the stock units/sddm.service, appears after

@@ -34,6 +34,7 @@ diag_record_check() {
     _DIAG_CHECKS+=("$name" "$status" "$detail")
     return 0
   fi
+  [[ "${DIAG_PROBLEMS_ONLY:-0}" == 0 || "$status" == warn || "$status" == fail ]] || return 0
   if [[ -n "$prose_override" ]]; then
     printf '%s: %s\n' "$name" "$prose_override"
     return 0
@@ -2253,4 +2254,12 @@ run_doctor() {
     printf '%s\n' "$summary_msg"
   fi
   [[ $issues -eq 0 ]]
+}
+
+# End a finished --update with the --doctor checks: only the warn and fail rows and the verdict. The update keeps its own
+# status, because it leaves alone what the user chose and --doctor fails on, such as a display manager enabled again.
+check_after_update() {
+  local DIAG_PROBLEMS_ONLY=1
+  log "Checking the setup ($(script_cmd install.sh) --doctor lists every check)..."
+  run_doctor || true
 }

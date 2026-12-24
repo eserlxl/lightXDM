@@ -20,7 +20,8 @@ Rerun the last finished lightXDM install with its saved choices (install.sh --up
 only what lightXDM installed and you left as it was: edited dotfiles stay (the new template goes
 beside them as *.lightxdm-new), removed packages stay removed, display managers you enabled stay
 enabled, and PAM lines you removed stay removed (ones a .pacnew merge removed come back);
-autologin stays as it is.
+autologin stays as it is. When no machine login owner is recorded, it asks on a terminal whether
+your account set lightXDM up. It ends with the problems that lightxdm-install --doctor finds.
 
 Options:
   --dry-run          preview what --update would change without sudo or file changes

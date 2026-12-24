@@ -3407,6 +3407,197 @@ else
 fi
 rm -rf "$TMP_DIR/update_install_pending"
 
+# Without a recorded machine login owner, --update asks on a terminal whether its account set lightXDM up. A yes records that
+# account and updates the shared login settings too; any other answer, and a run that cannot ask, leaves them alone. A finished
+# update ends with the problem rows and the verdict of --doctor and keeps its own exit status.
+update_owner_question_case() (
+  local root="$TMP_DIR/update_owner_question" c="" out="" rc=0 answer="" number=0 doctor="" doctor_rc=0 all="" shared=""
+  local asked="Did testuser, and not another account, set lightXDM up on this computer?"
+  local would_ask="Without --dry-run, the update asks on a terminal whether testuser is the owner."
+  local skipped="Shared login configuration is skipped for testuser (UID $EUID)."
+  local checking="=> Checking the setup ($CMD_INSTALL --doctor lists every check)..."
+  local old_line='auth       optional   pam_gnome_keyring.so' new_line='auth       [default=ignore]   pam_gnome_keyring.so'
+  local -a run=() redirect=()
+  mkdir -p "$root/bin" "$root/no-pam-modules"
+  # sudo runs its command as the root of a user namespace; where there is none, the stub writes the record of --set-owner.
+  cat >"$root/bin/sudo" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"\${HOME%/home}/sudo.log"
+case "\$*" in
+  -v)
+    [[ ! -e "\${HOME%/home}/late" ]] || printf '%s\n' $((EUID + 2000)) >"\$MACHINE_OWNER_FILE"
+    exit 0
+    ;;
+  *" --set-owner testuser") [[ ! -e "\${HOME%/home}/refuse" ]] || exit 1 ;;
+esac
+[[ $can_unshare -eq 0 ]] || exec unshare -r "\$@"
+[[ "\$*" != *" --set-owner testuser" ]] || exec printf '%s\n' $EUID >"\$MACHINE_OWNER_FILE"
+exec "\$@"
+EOF
+  cat >"$root/bin/getent" <<EOF
+#!/usr/bin/env bash
+printf 'testuser:x:$EUID:$EUID::%s:/bin/bash\n' "\$HOME"
+EOF
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$root/bin/xfce4-session"
+  chmod +x "$root"/bin/{sudo,getent,xfce4-session}
+
+  files_of() { (cd "$c" && find "$@" -type f -exec sha256sum -- {} + | LC_ALL=C sort); }
+  # $1: a machine that lightXDM 1.1.0 set up, with its keyring line in the login file and no record of the account.
+  new_machine() {
+    c="$root/$1" redirect=()
+    mkdir -p "$c"/{home,state/lightxdm,etc/pam.d,etc/lightxdm,dm,getty.d}
+    chmod 755 "$c/etc/lightxdm"
+    printf '%s\n' '#%PAM-1.0' 'auth include system-local-login' 'session include system-local-login' >"$c/etc/pam.d/login.lightxdm.bak"
+    { cat -- "$c/etc/pam.d/login.lightxdm.bak"; printf '%s\n' "$old_line" 'session    optional   pam_gnome_keyring.so auto_start'; } \
+      >"$c/etc/pam.d/login"
+    printf 'gnome\n' >"$c/etc/lightxdm/pam-keyring"
+    printf 'de=xfce\nno_packages=1\n' >"$c/state/lightxdm/install-choices"
+    cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$c/home/.xinitrc"
+    cp "$REPO_ROOT/dotfiles/.bash_profile" "$c/home/.bash_profile"
+    chmod 755 "$c/home/.xinitrc"
+    all="$(files_of home state etc)" shared="$(files_of etc)"
+    run=(env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u XDG_CONFIG_HOME -u ZDOTDIR -u XDG_RUNTIME_DIR
+      "HOME=$c/home" "XDG_STATE_HOME=$c/state" USER=testuser "PATH=$root/bin:$STUB_BIN:$PATH" "SESSION_ROOT=${2:-$SESSION_ROOT}"
+      "MACHINE_OWNER_FILE=$c/etc/lightxdm/owner-uid" "LOGIN_FILE=$c/etc/pam.d/login"
+      "PAM_KEYRING_STATE=$c/etc/lightxdm/pam-keyring" "PAM_LOGIN_BASE_STATE=$c/etc/lightxdm/pam-login-base"
+      "GNOME_SESSION_TYPE_DEST=$c/etc/lightxdm/gnome-session-type.conf" "DM_STATE_FILE=$c/etc/lightxdm/disabled-display-managers"
+      "DISPLAY_MANAGER_LINK=$c/dm/display-manager.service" "AUTOLOGIN_DROPIN_DIR=$c/getty.d" "OVERRIDE_DIR=$c/getty.d"
+      bash "$REPO_ROOT/install.sh")
+  }
+  # Run install.sh with the options $2... on a terminal and give the answer $1 when it asks.
+  on_terminal() {
+    rc=0
+    out="$(
+      PYTHONDONTWRITEBYTECODE=1 timeout -k 5 60 python3 -B - "$1" "${redirect[@]}" "${run[@]}" "${@:2}" <<'PY'
+import os
+import pty
+import sys
+
+answer, *argv = sys.argv[1:]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(argv[0], argv)
+out, waiting = b"", True
+while True:
+    try:
+        data = os.read(fd, 65536)
+    except OSError:  # how Linux reports that the other side is closed
+        break
+    out += data
+    if waiting and b"[y/N]: " in out:
+        waiting = False
+        os.write(fd, answer.encode())
+sys.stdout.write(out.replace(b"\r\n", b"\n").decode())
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+PY
+    )" || rc=$?
+  }
+  # The last lines are what --doctor on its own warns about or fails on, and its verdict.
+  ends_with_check() {
+    doctor_rc=0
+    doctor="$("${run[@]}" --doctor 2>&1)" || doctor_rc=$?
+    doctor="$(grep -E '^[^:]+: (WARN|FAIL) \(|^Doctor: ' <<<"$doctor")"
+    [[ "$out" == *$'\n'"$checking"$'\n'"$doctor" ]]
+  }
+
+  new_machine yes
+  # An update that needs sudo for a record asks for the password once all the same.
+  [[ $can_unshare -eq 0 ]] || chmod 000 -- "$c/etc/lightxdm/pam-keyring"
+  on_terminal $'y\n' --update
+  if [[ $rc -ne 0 || "$out" != *"$asked"*$'\n'"=> Updating with the saved choices: "*"=> Machine login owner: UID $EUID (testuser)."* ||
+    "$out" == *"To adopt the shared configuration"* || "$out" == *"$skipped"* || "$(<"$c/etc/lightxdm/owner-uid")" != "$EUID" ]] ||
+    [[ "$(<"$c/sudo.log")" != $'-v\n'*"/install.sh --set-owner testuser"$'\n'* || "$(grep -cx -e -v "$c/sudo.log")" -ne 1 ]] ||
+    grep -qxF -- "$old_line" "$c/etc/pam.d/login" || ! grep -qxF -- "$new_line" "$c/etc/pam.d/login" || ! ends_with_check; then
+    echo "yes: rc=$rc out=$out doctor=$doctor login=$(<"$c/etc/pam.d/login")"
+    return 1
+  fi
+  on_terminal $'y\n' --update --dotfile-updates diff
+  if [[ $rc -ne 0 || "$out" == *"$asked"* || "$out" != *"No pending *.lightxdm-new dotfile updates found."* ]] || ! ends_with_check; then
+    echo "a recorded owner: rc=$rc out=$out doctor=$doctor"
+    return 1
+  fi
+
+  # Enter, no, the end of the input, and that end after a y without Enter. Without the PAM module the check fails.
+  for answer in $'\n' $'n\n' $'\004' $'y\004\004'; do
+    new_machine "no$((++number))" "$root/no-pam-modules"
+    on_terminal "$answer" --update
+    if [[ $rc -ne 0 || "$out" != *"$asked"*"$skipped"* || "$(files_of etc)" != "$shared" || -e "$c/sudo.log" ]] ||
+      ! ends_with_check || [[ $doctor_rc -ne 1 ]]; then
+      printf 'answer %q: rc=%s out=%s doctor=%s (rc=%s)\n' "$answer" "$rc" "$out" "$doctor" "$doctor_rc"
+      return 1
+    fi
+  done
+
+  # sudo or --set-owner fails: the update stops before it changes anything.
+  new_machine refused
+  : >"$c/refuse"
+  on_terminal $'y\n' --update
+  if [[ $rc -ne 1 || "$out" == *"Updating with the saved choices"* || "$out" == *"$checking"* || "$(files_of home state etc)" != "$all" ]]; then
+    echo "a refused --set-owner: rc=$rc out=$out"
+    return 1
+  fi
+
+  # An account that became the owner while the question was open stays the owner.
+  new_machine late
+  : >"$c/late"
+  on_terminal $'y\n' --update
+  if [[ $rc -ne 0 || "$out" != *"$asked"*"$skipped"* || "$(<"$c/sudo.log")" != -v || "$(<"$c/etc/lightxdm/owner-uid")" != "$((EUID + 2000))" ]] ||
+    ! grep -qxF -- "$old_line" "$c/etc/pam.d/login"; then
+    echo "another account became the owner: rc=$rc out=$out sudo=$(<"$c/sudo.log")"
+    return 1
+  fi
+
+  # A preview changes nothing, asks nothing and checks nothing, and says that the live update asks.
+  new_machine silent
+  on_terminal $'y\n' --update --dry-run
+  if [[ $rc -ne 0 || "$out" == *"$asked"* || "$out" == *"$checking"* || "$out" != *"$skipped $would_ask"* || "$(files_of home state etc)" != "$all" ]]; then
+    echo "preview: rc=$rc out=$out"
+    return 1
+  fi
+  on_terminal $'y\n' --update --dry-run --non-interactive --dotfile-updates diff
+  if [[ $rc -ne 0 || "$out" == *"$checking"* || "$out" != *"$skipped"* || "$out" == *"$would_ask"* || "$(files_of home state etc)" != "$all" ]]; then
+    echo "preview of a run that cannot ask: rc=$rc out=$out"
+    return 1
+  fi
+  # It cannot ask with --non-interactive, when the answer would come through a pipe, and when its messages go to a file.
+  on_terminal $'y\n' --update --non-interactive
+  if [[ $rc -ne 0 || "$out" == *"$asked"* || "$out" != *"$skipped"* ]] || ! ends_with_check; then
+    echo "--non-interactive: rc=$rc out=$out doctor=$doctor"
+    return 1
+  fi
+  # shellcheck disable=SC2016  # expanded by that bash
+  redirect=(bash -c 'printf "y\n" | "$@"' _)
+  on_terminal $'y\n' --update
+  if [[ $rc -ne 0 || "$out" == *"$asked"* || "$out" != *"$skipped"* ]]; then
+    echo "an answer in a pipe: rc=$rc out=$out"
+    return 1
+  fi
+  # shellcheck disable=SC2016  # expanded by that bash
+  redirect=(bash -c '"$@" 2>"$0"' "$c/messages")
+  on_terminal $'y\n' --update
+  if [[ $rc -ne 0 || "$(<"$c/messages")" == *"$asked"* || "$(<"$c/messages")" != *"$skipped"* ]]; then
+    echo "messages in a file: rc=$rc out=$out messages=$(<"$c/messages")"
+    return 1
+  fi
+  [[ "$(files_of etc)" == "$shared" && ! -e "$c/sudo.log" ]] || { echo "a run that did not ask changed the shared settings"; return 1; }
+  # Nor does it ask when the record names another account.
+  printf '%s\n' "$((EUID + 2000))" >"$c/etc/lightxdm/owner-uid"
+  redirect=()
+  on_terminal $'y\n' --update
+  if [[ $rc -ne 0 || "$out" == *"$asked"* || "$out" != *"$skipped"* || -e "$c/sudo.log" ]]; then
+    echo "another owner: rc=$rc out=$out"
+    return 1
+  fi
+)
+if [[ $EUID -eq 0 ]] || ! command -v python3 >/dev/null 2>&1; then
+  skip "install.sh --update asks for a missing machine login owner (running as root, or python3 missing)"
+elif uoq_out="$(update_owner_question_case 2>&1)"; then
+  pass "install.sh --update asks on a terminal whether its account set lightXDM up while no owner is recorded, records it only after a yes, and ends with the problem rows of --doctor without taking its status"
+else
+  fail "install.sh --update owner question and check: $uoq_out"
+fi
+rm -rf "$TMP_DIR/update_owner_question"
+
 # Shared-login --update summaries reflect the retained TTY1 launcher when the managed Bash hook is in use,
 # keep explicit X11 installs moving ~/.wayland-session aside, ignore executable directories as launchers,
 # preserve home-only/ambiguous/paused/non-bash/custom-hook wording, and report the update phase before
@@ -3519,6 +3710,8 @@ EOF
         OVERRIDE_DIR="$getty_dir" \
         bash "$REPO_ROOT/install.sh" "$@" </dev/null 2>&1
     )" || rc=$?
+    # Only what the run says for itself: update_owner_question_case covers the --doctor rows at the end of an update.
+    out="${out%%$'\n=> Checking the setup ('*}"
     [[ "$1" == --update || "$out" != *"will start automatically on TTY1."* ]] || check_want=1
     [[ "$(grep -cFx -- "$check_line" <<<"$out")" -eq $check_want && "$(grep -c -e --verify-session <<<"$out")" -eq $check_want ]] ||
       check_report+=" [$login_sh $* wants $check_want: $out]"

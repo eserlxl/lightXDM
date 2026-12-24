@@ -888,9 +888,10 @@ Options:
                     only what lightXDM installed and you left as it was: edited dotfiles stay (the template
                     goes beside them as *.lightxdm-new), removed packages stay removed, display managers you
                     enabled stay enabled, PAM lines you removed stay removed (ones a .pacnew merge removed
-                    come back); autologin stays as it is (combinable with --dry-run, --non-interactive,
-                    and --dotfile-updates <diff|accept|dismiss|interactive>; interactive cannot combine
-                    with --non-interactive)
+                    come back); autologin stays as it is. Asks on a terminal whether your account set
+                    lightXDM up when no machine login owner is recorded, and ends with the problems that
+                    --doctor finds (combinable with --dry-run, --non-interactive, and --dotfile-updates
+                    <diff|accept|dismiss|interactive>; interactive cannot combine with --non-interactive)
   --pam-only        only add lightXDM's lines (for --de <id>, or the saved desktop) to /etc/pam.d/login
                     (keyring unlock, and GNOME's session-type block); no packages, dotfiles or display
                     managers change, and the saved choices only record the keyring it turns on when
@@ -2437,7 +2438,8 @@ install_main() {
         return
       fi
       if [[ $update -eq 1 ]]; then
-        if [[ $shared_login -eq 1 && $dry_run -eq 0 ]] && {
+        ask_update_owner || return 1
+        if [[ $shared_login -eq 1 && $dry_run -eq 0 && $sudo_ready -eq 0 ]] && {
           pam_path_needs_sudo "$LOGIN_FILE" 0 ||
             pam_path_needs_sudo "${LOGIN_FILE}.lightxdm.bak" 2 ||
             pam_path_needs_sudo "$PAM_KEYRING_STATE" 1 ||
@@ -2462,11 +2464,13 @@ install_main() {
         fi
         log "Updating with the saved choices: ${saved_args[*]}"
       fi
+      local update_status=0 update_had_errexit=0
       if [[ -z "$update_dotfile_action" ]]; then
         install_main "${saved_args[@]}"
-        return
+        update_status=$?
+        [[ $update_status -ne 0 || $dry_run -eq 1 ]] || check_after_update
+        return "$update_status"
       fi
-      local update_status=0 update_had_errexit=0
       if [[ $- == *e* ]]; then
         update_had_errexit=1
       fi
@@ -2485,6 +2489,7 @@ install_main() {
       fi
       local dotfile_updates_status=0
       run_dotfile_updates "$update_dotfile_action" "$dry_run" || dotfile_updates_status=$?
+      [[ $dry_run -eq 1 ]] || check_after_update
       return "$dotfile_updates_status"
       ;;
     *)

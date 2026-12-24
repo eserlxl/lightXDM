@@ -2386,6 +2386,8 @@ for keymap_case in "1|us|off||--de i3" "1|us|off||--de plasma --no-keyring" "0|d
     MACHINE_OWNER_FILE="${keymap_owner:+$keymap_dir/}${keymap_owner:-$MACHINE_OWNER_FILE}" \
     run_main_with_stubs "$bash_stub_dir:$sudo_pw_dir" "${keymap_args[@]}" 2>&1)" || keymap_rc=$?
   rm -f -- "$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf"
+  # The --doctor rows at the end of an update do name the keymap.
+  keymap_out="${keymap_out%%$'\n=> Checking the setup ('*}"
   if [[ $keymap_rc -ne 0 || "$(grep -cFx -- "$keymap_want" <<<"$keymap_out")" -ne $keymap_warns ||
     "$(grep -c 'console keymap' <<<"$keymap_out")" -ne $keymap_warns ]]; then
     keymap_report+=" [$keymap_case rc=$keymap_rc out=$keymap_out]"

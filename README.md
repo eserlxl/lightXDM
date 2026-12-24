@@ -40,7 +40,7 @@ Reboot (log out only works when no display manager was running), log in on TTY1,
 
 > **Upgrading an existing installation**
 >
-> Only if an older installation has no owner record (`/etc/lightxdm/owner-uid`), run `sudo lightxdm-install --set-owner <user>` once for the account that set up lightXDM (replace `<user>` with its username). Skip `--set-owner` when an owner is already recorded unless you intentionally want to transfer ownership.
+> Run `lightxdm-update` from the account that set up lightXDM (in a git clone: `git pull`, then `bash install.sh --update`). An older installation has no record of that account (`/etc/lightxdm/owner-uid`), so the update asks whether it is yours.
 > Until an owner is recorded, `lightxdm-update` refreshes only home files and leaves PAM unchanged. See the [upgrade instructions](docs/installation.md#upgrading-an-existing-installation).
 
 You need Arch Linux (or a derivative) with systemd, and a user with working `sudo` (on Arch usually through the `wheel` group). Without options, the installer detects your desktop (or asks which one to install); for an interactive first-run walkthrough that checks readiness before asking for `sudo`, run `bash install.sh --guided` (or `lightxdm-install --guided`).

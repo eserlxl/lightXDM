@@ -153,6 +153,33 @@ plan_install_owner() {
   fi
 }
 
+# While no owner is recorded, --update asks whether its account set lightXDM up, and a yes records it with --set-owner.
+# Updating alone never makes an account the owner: without a yes on a terminal, only its home files change.
+# shellcheck disable=SC2154  # dry_run and non_interactive are install_main's locals
+ask_update_owner() {
+  local reply=""
+  [[ "$MACHINE_OWNER_UID" == none && $non_interactive -eq 0 ]] || return 0
+  if [[ $dry_run -eq 1 ]]; then
+    OWNER_NOTE+=" Without --dry-run, the update asks on a terminal whether $DESKTOP_USER is the owner."
+    return 0
+  fi
+  [[ -t 0 && -t 2 ]] || return 0
+  log "No account is recorded as the machine login owner, so this update would leave the shared login settings as they are."
+  IFS= read -r -p "Did $DESKTOP_USER, and not another account, set lightXDM up on this computer? Yes makes it the owner (needs sudo). [y/N]: " reply || { reply=""; echo >&2; }
+  case "$reply" in
+    y | Y | yes | YES) ;;
+    *) return 0 ;;
+  esac
+  check_root || return 1
+  authenticate_sudo 0 "$DESKTOP_USER"
+  sudo_ready=1
+  # Another account may have become the owner while the question was open. --set-owner would replace it.
+  inspect_machine_owner
+  [[ "$MACHINE_OWNER_UID" != none ]] || _login_mode_sudo_script "$SCRIPT_DIR/install.sh" --set-owner "$DESKTOP_USER" || return 1
+  install_uid=""
+  plan_install_owner 0 0
+}
+
 claim_install_owner() {
   local dir="${MACHINE_OWNER_FILE%/*}"
   [[ ${claim_pending:-0} -eq 1 ]] || return 0
@@ -243,7 +270,8 @@ set_machine_owner() {
   else
     inspect_machine_owner
   fi
-  log "$OWNER_NOTE"
+  # On a machine without an owner the rest of the note names this very command.
+  log "${OWNER_NOTE%% To adopt the shared configuration, *}"
   [[ -n "$MACHINE_OWNER_UID" && "$MACHINE_OWNER_UID" != unknown ]] || return 1
   if [[ "$preview" == 1 ]]; then
     printf 'Would assign machine login configuration to %s (UID %s).\n' "$name" "$uid"
