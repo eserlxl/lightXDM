@@ -360,14 +360,14 @@ resolve_session_scan_dirs() {
 # A bare session name (no slash, with or without .desktop) is searched in the resolve_session_scan_dirs
 # directories in their order; the first match per session type wins, and a name found as both an X11
 # and a Wayland session is refused unless $3 requests Wayland. Arguments with a slash, and a slash-less *.desktop file that exists
-# in the current directory, stay literal paths as before.
+# in the current directory, stay literal paths as before; such a file is refused when a session of that name is installed too.
 resolve_session_name_arg() {
-  local arg="$1" option="${2:-session}" prefer_wayland="${3:-0}" stem idx dir candidate first_x11="" first_wayland="" searched=""
+  local arg="$1" option="${2:-session}" prefer_wayland="${3:-0}" stem idx dir candidate first_x11="" first_wayland="" searched="" in_cwd=0
   local matches=()
   RESOLVED_SESSION_ENTRY="$arg"
   [[ "$arg" == */* ]] && return 0
   if [[ "$arg" == *.desktop && ( -e "$arg" || -L "$arg" ) ]]; then
-    return 0
+    in_cwd=1
   fi
   stem="${arg%.desktop}"
   if [[ -z "$stem" || "$stem" == . || "$stem" == .. ]]; then
@@ -390,6 +390,19 @@ resolve_session_name_arg() {
       [[ -n "$first_x11" ]] || first_x11="$candidate"
     fi
   done
+
+  if [[ $in_cwd -eq 1 ]]; then
+    [[ ${#matches[@]} -gt 0 ]] || return 0
+    for candidate in "${matches[@]}"; do
+      [[ ! "$arg" -ef "$candidate" ]] || return 0
+    done
+    # Every account can put a file into a directory such as /tmp, and the entry's Exec becomes the login session.
+    log "$arg for $option is a file in the current directory and also an installed session; pass one of these paths instead:"
+    for candidate in "./$arg" "${matches[@]}"; do
+      log "  $candidate"
+    done
+    return 1
+  fi
 
   if [[ -n "$first_x11" && -n "$first_wayland" ]]; then
     if [[ "$prefer_wayland" -eq 1 ]]; then
