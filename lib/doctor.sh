@@ -856,6 +856,7 @@ doctor_check_login_hooks() {
             ;;
           custom)
             printf -v diag_msg '%s via %s' "$login_shell" "$doc_hook_display"
+            ! shell_hook_link_remedy >/dev/null || diag_msg+=", behind a link that lightXDM does not change"
             diag_record_check "$json_mode" "Login shell auto-start" "ok" "$diag_msg"
             ;;
           malformed)
@@ -864,7 +865,13 @@ doctor_check_login_hooks() {
             diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
             issues=$((issues + 1))
             ;;
-          symlink | not-regular | unreadable | unsearchable | refused-symlink-dir)
+          symlink | refused-symlink-dir)
+            printf -v diag_msg '%s shell hook at %s cannot be trusted or read (%s) — inspect %s and %s' \
+              "$doc_hook_kind" "$doc_hook_display" "$SHELL_HOOK_STATUS_STATE" "$doc_hook_display" "$(shell_hook_link_remedy)"
+            diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
+            issues=$((issues + 1))
+            ;;
+          not-regular | unreadable | unsearchable)
             printf -v diag_msg '%s shell hook at %s cannot be trusted or read (%s) — inspect %s and configure with: %s --setup-shell %s' \
               "$doc_hook_kind" "$doc_hook_display" "$SHELL_HOOK_STATUS_STATE" "$doc_hook_display" "$install_cmd" "$doc_hook_kind"
             diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"

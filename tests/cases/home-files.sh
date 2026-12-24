@@ -4498,7 +4498,7 @@ if [[ $fx_rc -eq 0 || -s "$fix_sudo_log" || "$fx_out" != *"incomplete lightXDM h
 fi
 
 rm -f "$fix_home/.zprofile"
-printf 'exec startx\n' >"$fix_dir/sym_zprofile_fix"
+printf 'echo hello\n' >"$fix_dir/sym_zprofile_fix"
 ln -s "$fix_dir/sym_zprofile_fix" "$fix_home/.zprofile"
 fx_rc=0
 fx_out="$(FAKE_SHELL=/usr/bin/zsh run_fix_cmd --fix 2>&1)" || fx_rc=$?
@@ -4507,6 +4507,75 @@ if [[ $fx_rc -eq 0 || -s "$fix_sudo_log" || "$fx_out" != *"Refusing symlinked sh
   fix_report+=" zsh-symlink-fix rc=$fx_rc out=[$fx_out];"
 fi
 
+# A start block behind a link, or in a linked folder, is the user's own: --status and --doctor accept it, and --fix does its other
+# repairs. A linked file that starts nothing stops --fix, and both ways that every command names work as typed. Nothing is ever
+# written through the link.
+for fx_link_row in "zsh|.zprofile|.zprofile" "zsh|zdot|zdot/.zprofile" \
+  "fish|.config/fish/config.fish|.config/fish/config.fish" "fish|.config/fish|.config/fish/config.fish"; do
+  IFS='|' read -r fx_shell fx_linked fx_rel <<<"$fx_link_row"
+  reset_fix_fixture i3
+  fx_real="$fix_home/dots/${fx_rel##*/}" fx_target="$fix_home/dots" fx_zdotdir=""
+  [[ "$fx_linked" != "$fx_rel" ]] || fx_target="$fx_real"
+  [[ "$fx_linked" != zdot ]] || fx_zdotdir="$fix_home/zdot"
+  mkdir -p "$fix_home/dots" "$(dirname "$fix_home/$fx_linked")"
+  ln -s "$fx_target" "$fix_home/$fx_linked"
+  fx_link_run() {
+    ZDOTDIR="$fx_zdotdir" FAKE_SHELL="/usr/bin/$fx_shell" run_fix_cmd "$@" 2>&1
+  }
+  fx_link_says="behind a link that lightXDM does not change)"
+  bash "$REPO_ROOT/install.sh" --shell-snippet "$fx_shell" >"$fx_real"
+  cp -- "$fx_real" "$fix_dir/link-before"
+  rm -f "$fix_home/.gpg-agent-gnome"
+  fx_got=""
+  fx_out="$(fx_link_run --status)" || fx_got+=" status-rc"
+  [[ "$fx_out" == *"Login shell: /usr/bin/$fx_shell — custom (~/$fx_rel, $fx_link_says"* ]] || fx_got+=" status=[$fx_out]"
+  fx_out="$(fx_link_run --fix --dry-run)" || fx_got+=" fix-dry-rc"
+  [[ "$fx_out" == *"Dotfile: $fix_home/.gpg-agent-gnome"* && "$fx_out" != *"Shell hook"* ]] || fx_got+=" fix-dry=[$fx_out]"
+  fx_out="$(fx_link_run --fix)" || fx_got+=" fix-rc"
+  [[ -f "$fix_home/.gpg-agent-gnome" && "$fx_out" == *"Doctor: PASS"* &&
+    "$fx_out" == *"Login shell auto-start: ok (/usr/bin/$fx_shell via ~/$fx_rel, $fx_link_says"* ]] || fx_got+=" fix=[$fx_out]"
+  fx_out="$(fx_link_run --update --non-interactive)" || fx_got+=" update-rc=[$fx_out]"
+  [[ -L "$fix_home/$fx_linked" ]] && cmp -s -- "$fx_real" "$fix_dir/link-before" || fx_got+=" written=[$fx_out]"
+
+  printf 'echo hello\n' >"$fx_real"
+  fx_way="remove any TTY1 start block of your own from the file behind the link, then add the output of '$CMD_INSTALL --shell-snippet $fx_shell' there (or replace the link with a real file or folder and run '$CMD_INSTALL --setup-shell $fx_shell')"
+  : >"$fix_sudo_log"
+  for fx_args in "--doctor" "--fix --dry-run" "--fix" "--recover --dry-run" "--de i3 --no-packages --non-interactive"; do
+    read -ra fx_argv <<<"$fx_args"
+    fx_rc=0
+    fx_out="$(fx_link_run "${fx_argv[@]}")" || fx_rc=$?
+    fx_want=0
+    [[ "$fx_args" != --@(doctor|fix)* ]] || fx_want=1
+    [[ $fx_rc -eq $fx_want && "$fx_out" == *"$fx_way"* ]] || fx_got+=" [$fx_args rc=$fx_rc: $fx_out]"
+    [[ "$fx_args" != --fix* || ( "$fx_out" == *"Refusing symlinked "*"then re-run --fix."* && ! -s "$fix_sudo_log" ) ]] ||
+      fx_got+=" [$fx_args names no refusal: $fx_out]"
+  done
+  [[ "$(cat "$fx_real")" == "echo hello" ]] || fx_got+=" [written through the link]"
+  bash "$REPO_ROOT/install.sh" --shell-snippet "$fx_shell" >>"$fx_real"
+  fx_out="$(fx_link_run --doctor)" || fx_got+=" [snippet behind the link: $fx_out]"
+  printf 'echo hello\n' >"$fx_real"
+  rm -- "$fix_home/$fx_linked"
+  cp -R -- "$fx_target" "$fix_home/$fx_linked"
+  fx_link_run --setup-shell "$fx_shell" >/dev/null || fx_got+=" setup-shell-rc"
+  fx_out="$(fx_link_run --doctor)" || fx_got+=" [real file: $fx_out]"
+  if [[ -n "$fx_got" ]]; then
+    fix_ok=0
+    fix_report+=" linked $fx_link_row:$fx_got;"
+  fi
+done
+
+# Whatever a link leads to, lightXDM owns ~/.bash_profile: --fix puts its own file there.
+reset_fix_fixture i3
+mv -- "$fix_home/.bash_profile" "$fix_home/linked-profile"
+ln -s linked-profile "$fix_home/.bash_profile"
+fx_rc=0
+fx_out="$(FAKE_SHELL=/usr/bin/bash run_fix_cmd --fix 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || -L "$fix_home/.bash_profile" || "$fx_out" != *"Recovering lightXDM home session"* ]]; then
+  fix_ok=0
+  fix_report+=" linked-bash rc=$fx_rc out=[$fx_out];"
+fi
+
+reset_fix_fixture i3
 fx_rc=0
 fx_out="$(ZDOTDIR=/tmp/outside_home_zdotdir FAKE_SHELL=/usr/bin/zsh run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
 if [[ $fx_rc -eq 0 || -s "$fix_sudo_log" || "$fx_out" != *"outside HOME"* ]]; then

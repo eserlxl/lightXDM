@@ -397,7 +397,7 @@ shell_hook_file_state() {
 # Inspect the regular user's login shell and TTY1 shell hook state into SHELL_HOOK_STATUS_*.
 inspect_shell_hook_status() {
   local shell_user="${1-$(desktop_user)}" passwd_line="" login_shell=""
-  local rel="" home="${HOME%/}" target="" parent="" seg segs=() dir_check="" detail=""
+  local rel="" home="${HOME%/}" target="" parent="" seg segs=() dir_check="" detail="" link_text=""
   if [[ -n "$shell_user" ]] && command -v getent >/dev/null 2>&1; then
     passwd_line="$(getent passwd "$shell_user" 2>/dev/null || true)"
     login_shell="${passwd_line##*:}"
@@ -478,8 +478,8 @@ inspect_shell_hook_status() {
       [[ "$home" == "/" ]] && dir_check="$parent" || dir_check="${home}${parent}"
       if [[ -L "$dir_check" ]]; then
         SHELL_HOOK_STATUS_STATE="refused-symlink-dir"
-        SHELL_HOOK_STATUS_TEXT="$login_shell — symlinked directory ($target)"
-        return 0
+        link_text="$login_shell — symlinked directory ($target)"
+        break
       elif [[ ! -e "$dir_check" ]]; then
         SHELL_HOOK_STATUS_STATE="missing"
         SHELL_HOOK_STATUS_TEXT="$login_shell — missing ($SHELL_HOOK_STATUS_DISPLAY)"
@@ -496,9 +496,17 @@ inspect_shell_hook_status() {
     done
   fi
 
-  if [[ -L "$target" ]]; then
+  if [[ -z "$link_text" && -L "$target" ]]; then
     SHELL_HOOK_STATUS_STATE="symlink"
-    SHELL_HOOK_STATUS_TEXT="$login_shell — symlink ($target)"
+    link_text="$login_shell — symlink ($target)"
+  fi
+  if [[ -n "$link_text" ]]; then
+    SHELL_HOOK_STATUS_TEXT="$link_text"
+    # zsh and fish read through the link, so a start block there is one of the user's own. lightXDM owns ~/.bash_profile.
+    if [[ "$SHELL_HOOK_STATUS_KIND" != bash ]] && shell_has_tty1_hook "$SHELL_HOOK_STATUS_KIND"; then
+      SHELL_HOOK_STATUS_STATE="custom"
+      SHELL_HOOK_STATUS_TEXT="$login_shell — custom ($SHELL_HOOK_STATUS_DISPLAY, behind a link that lightXDM does not change)"
+    fi
   elif [[ ! -e "$target" ]]; then
     SHELL_HOOK_STATUS_STATE="missing"
     SHELL_HOOK_STATUS_TEXT="$login_shell — missing ($SHELL_HOOK_STATUS_DISPLAY)"
@@ -518,6 +526,17 @@ inspect_shell_hook_status() {
     esac
     SHELL_HOOK_STATUS_TEXT="$login_shell — $detail ($SHELL_HOOK_STATUS_DISPLAY)"
   fi
+}
+
+# Print how a zsh or fish login file behind a link gets the start block, as an order that can follow "to do this," or "inspect
+# it and". lightXDM never writes through a link. Fails when no link stands in the inspected path.
+shell_hook_link_remedy() {
+  local install_cmd
+  [[ "$SHELL_HOOK_STATUS_KIND" == @(zsh|fish) && -n "$SHELL_HOOK_STATUS_PATH" ]] || return 1
+  [[ -L "$SHELL_HOOK_STATUS_PATH" ]] || ! home_target_parent_is_safe "$SHELL_HOOK_STATUS_PATH" || return 1
+  install_cmd="$(script_cmd install.sh)"
+  printf "remove any TTY1 start block of your own from the file behind the link, then add the output of '%s --shell-snippet %s' there (or replace the link with a real file or folder and run '%s --setup-shell %s')\n" \
+    "$install_cmd" "$SHELL_HOOK_STATUS_KIND" "$install_cmd" "$SHELL_HOOK_STATUS_KIND"
 }
 
 # Return 0 when managed shell hook file $2 contains the current block for shell $1 (zsh|fish).

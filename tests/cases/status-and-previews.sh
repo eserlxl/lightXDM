@@ -3156,6 +3156,40 @@ for js_shell in zsh fish; do
   done
 done
 
+# zsh and fish read their login file through a link, so a start block behind one, or in a linked folder, is one of the user's
+# own. What starts nothing or cannot be followed there keeps the state of a link, and so does every ~/.bash_profile.
+bash "$REPO_ROOT/install.sh" --shell-snippet zsh >"$js_dir/link.zsh"
+bash "$REPO_ROOT/install.sh" --shell-snippet fish >"$js_dir/link.fish"
+cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$js_dir/link.bash"
+for js_link_row in "zsh|.zprofile|.zprofile|symlink" "zsh|zdot|zdot/.zprofile|refused-symlink-dir" \
+  "fish|.config/fish/config.fish|.config/fish/config.fish|symlink" "fish|.config/fish|.config/fish/config.fish|refused-symlink-dir" \
+  "bash|.bash_profile|.bash_profile|symlink"; do
+  IFS='|' read -r js_shell js_linked js_rel js_link_state <<<"$js_link_row"
+  js_link_home="$js_dir/sh_link_$js_shell-$js_link_state"
+  mkdir -p "$js_link_home/dots"
+  js_link_target="$js_link_home/dots"
+  [[ "$js_linked" != "$js_rel" ]] || js_link_target+="/${js_rel##*/}"
+  mkdir -p "$(dirname "$js_link_home/$js_linked")"
+  ln -s "$js_link_target" "$js_link_home/$js_linked"
+  js_zdotdir=""
+  [[ "$js_linked" != zdot ]] || js_zdotdir="$js_link_home/zdot"
+  for js_label in missing start nothing ambiguous; do
+    js_trigger_state="$js_link_state"
+    case "$js_label" in
+      missing) ;;
+      start)
+        cp -- "$js_dir/link.$js_shell" "$js_link_home/dots/${js_rel##*/}"
+        [[ "$js_shell" == bash ]] || js_trigger_state=custom
+        ;;
+      nothing) printf 'echo hello\n' >"$js_link_home/dots/${js_rel##*/}" ;;
+      ambiguous) printf 'eval "exec startx"\n' >"$js_link_home/dots/${js_rel##*/}" ;;
+    esac
+    js_sh_out="$(run_js_shell "$js_link_home" jsuser "/usr/bin/$js_shell" "$js_zdotdir" "" "$js_dir/sh_link.err")"
+    check_js_shell "linked $js_link_row $js_label" $? "$js_sh_out" "$js_dir/sh_link.err" \
+      "/usr/bin/$js_shell" "$js_shell" "$js_link_home/$js_rel" "$js_rel" "$js_trigger_state"
+  done
+done
+
 mkdir -p "$js_dir/sh_fish_conda/.config/fish"
 cat >"$js_dir/sh_fish_conda/.config/fish/config.fish" <<'EOF'
 # >>> conda initialize >>>

@@ -658,7 +658,8 @@ login_file_lacks_setting() {
   else
     # lightXDM writes no zsh or fish file unasked: one that starts nothing has nothing to remove.
     shell_has_tty1_hook "$SHELL_HOOK_STATUS_KIND" || [[ $? -eq 2 ]] || return 1
-    remedy="remove the start block there, then run: $install_cmd --setup-shell $SHELL_HOOK_STATUS_KIND"
+    remedy="$(shell_hook_link_remedy)" ||
+      remedy="remove the start block there, then run: $install_cmd --setup-shell $SHELL_HOOK_STATUS_KIND"
   fi
   log "Note: $SHELL_HOOK_STATUS_DISPLAY does not read ~/.config/lightxdm/$1 yet, so TTY1 logins ignore this setting. To get the current start block, $remedy"
 }
@@ -692,6 +693,7 @@ apply_autostart_delay() {
 
   if [[ $preview -eq 1 ]]; then
     printf 'Auto-start delay: would set %s s in %s\n' "$value" "$target"
+    login_file_lacks_setting autostart-delay 1 || :
     return 0
   fi
   _write_lightxdm_config_file "autostart-delay" "${value}"$'\n' "auto-start delay" check_autostart_delay_path "$value" 0 || return 1
@@ -729,6 +731,7 @@ apply_crash_window() {
 
   if [[ $preview -eq 1 ]]; then
     printf 'Crash window: would set %s s in %s\n' "$value" "$target"
+    login_file_lacks_setting crash-window 1 || :
     return 0
   fi
   _write_lightxdm_config_file "crash-window" "${value}"$'\n' "crash window" check_crash_window_path "$value" 0 || return 1
@@ -1616,7 +1619,13 @@ apply_install() {
               log "WARNING: $SHELL_HOOK_STATUS_DISPLAY has an older lightXDM TTY1 auto-start block; update it with '$(script_cmd install.sh) --setup-shell $main_hook_kind'."
             fi
             ;;
-          symlink | malformed | not-regular | unreadable | unsearchable | refused-symlink-dir)
+          symlink | refused-symlink-dir)
+            main_hook_problem=1
+            shell_profile="$SHELL_HOOK_STATUS_DISPLAY"
+            shell_hint="$(shell_hook_link_remedy)"
+            log "WARNING: Login shell for $real_user is $login_shell, and shell hook at $shell_profile cannot be trusted or read ($SHELL_HOOK_STATUS_STATE). Inspect $shell_profile and $shell_hint."
+            ;;
+          malformed | not-regular | unreadable | unsearchable)
             main_hook_problem=1
             shell_profile="$SHELL_HOOK_STATUS_DISPLAY"
             shell_hint="run '$(script_cmd install.sh) --setup-shell $main_hook_kind' or '$(script_cmd install.sh) --shell-snippet $main_hook_kind' (see $(doc_path startx-autologin.md))"

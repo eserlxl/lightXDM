@@ -1146,7 +1146,7 @@ for old_hook_shell in zsh fish; do
     else
       cp -- "$old_hook_home/blocks/$old_hook_shell.$old_hook_case" "$old_hook_home/$old_hook_file"
     fi
-    for old_hook_row in "autostart-delay|5" "crash-window|60" "session-journal|on|--dry-run" "session-journal|on" "session-journal|off"; do
+    for old_hook_row in "autostart-delay|5|--dry-run" "autostart-delay|5" "crash-window|60|--dry-run" "crash-window|60" "session-journal|on|--dry-run" "session-journal|on" "session-journal|off"; do
       IFS='|' read -r old_hook_name old_hook_value old_hook_preview <<<"$old_hook_row"
       old_hook_note="Note: ~/$old_hook_file does not read ~/.config/lightxdm/$old_hook_name yet, so TTY1 logins ignore this setting. To get the current start block, remove the start block there, then run: $CMD_INSTALL --setup-shell $old_hook_shell"
       old_hook_rc=0
@@ -1157,7 +1157,7 @@ for old_hook_shell in zsh fish; do
         *) [[ "$old_hook_out" != *"does not read"* ]] || old_hook_rc="note" ;;
       esac
       case "$old_hook_value$old_hook_preview" in
-        on--dry-run | off) [[ ! -e "$old_hook_home/.config/lightxdm/$old_hook_name" ]] || old_hook_rc="set" ;;
+        *--dry-run | off) [[ ! -e "$old_hook_home/.config/lightxdm/$old_hook_name" ]] || old_hook_rc="set" ;;
         on) [[ -f "$old_hook_home/.config/lightxdm/$old_hook_name" ]] || old_hook_rc="unset" ;;
         *) [[ "$(cat "$old_hook_home/.config/lightxdm/$old_hook_name")" == "$old_hook_value" ]] || old_hook_rc="unset" ;;
       esac
@@ -1192,6 +1192,29 @@ for old_hook_shell in zsh fish; do
       old_hook_report+=" [$old_hook_shell $old_hook_case summary: rc=$old_hook_rc got=$old_hook_got out=$old_hook_out]"
     fi
   done
+done
+# --setup-shell refuses a link, so for a start behind one the note names what works there.
+for old_hook_shell in zsh fish; do
+  old_hook_stub="$zsh_stub_dir" old_hook_file=.zprofile
+  [[ "$old_hook_shell" == zsh ]] || old_hook_stub="$fish_stub_dir" old_hook_file=.config/fish/config.fish
+  rm -f -- "$old_hook_home/$old_hook_file"
+  ln -s "$old_hook_home/blocks/linked" "$old_hook_home/$old_hook_file"
+  for old_hook_case in own none snippet; do
+    cp -- "$old_hook_home/blocks/$old_hook_shell.$old_hook_case" "$old_hook_home/blocks/linked"
+    for old_hook_row in "autostart-delay|5|--dry-run" "autostart-delay|5" "crash-window|60" "session-journal|on"; do
+      IFS='|' read -r old_hook_name old_hook_value old_hook_preview <<<"$old_hook_row"
+      old_hook_note="Note: ~/$old_hook_file does not read ~/.config/lightxdm/$old_hook_name yet, so TTY1 logins ignore this setting. To get the current start block, remove any TTY1 start block of your own from the file behind the link, then add the output of '$CMD_INSTALL --shell-snippet $old_hook_shell' there (or replace the link with a real file or folder and run '$CMD_INSTALL --setup-shell $old_hook_shell')"
+      old_hook_rc=0
+      old_hook_out="$(old_hook_run "--$old_hook_name" "$old_hook_value" ${old_hook_preview:+"$old_hook_preview"})" || old_hook_rc=$?
+      if [[ "$old_hook_case" == own ]]; then
+        [[ "$old_hook_out" == *"$old_hook_note"* ]] || old_hook_rc="no note"
+      else
+        [[ "$old_hook_out" != *"does not read"* ]] || old_hook_rc="note"
+      fi
+      [[ "$old_hook_rc" == 0 ]] || old_hook_report+=" [linked $old_hook_shell $old_hook_case --$old_hook_row: rc=$old_hook_rc out=$old_hook_out]"
+    done
+  done
+  rm -f -- "$old_hook_home/$old_hook_file"
 done
 # --setup-shell cannot help with a file outside the home folder.
 mkdir -p "$TMP_DIR/old_hook_zdot"

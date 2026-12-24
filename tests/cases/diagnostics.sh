@@ -3323,7 +3323,7 @@ if [[ $doc_rc -ne 1 || "$doc_out" != *"Login shell auto-start: FAIL"* || "$doc_o
 fi
 
 rm -f "$doctor_home/.zprofile"
-printf 'exec startx\n' >"$doctor_dir/zprofile_sym_target"
+printf 'echo hello\n' >"$doctor_dir/zprofile_sym_target"
 ln -s "$doctor_dir/zprofile_sym_target" "$doctor_home/.zprofile"
 doc_rc=0
 doc_out="$(FAKE_SHELL=/usr/bin/zsh run_doctor_cmd --doctor 2>&1)" || doc_rc=$?

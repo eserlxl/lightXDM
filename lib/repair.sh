@@ -182,7 +182,10 @@ run_recover() {
           log "Note: Login shell is $login_shell with an older managed TTY1 hook in $SHELL_HOOK_STATUS_DISPLAY; update it with: $(script_cmd install.sh) --setup-shell $SHELL_HOOK_STATUS_KIND"
         fi
         ;;
-      symlink | malformed | not-regular | unreadable | unsearchable | refused-symlink-dir)
+      symlink | refused-symlink-dir)
+        log "Note: Login shell is $login_shell and shell hook at $SHELL_HOOK_STATUS_DISPLAY cannot be trusted or read ($SHELL_HOOK_STATUS_STATE); inspect it and $(shell_hook_link_remedy)"
+        ;;
+      malformed | not-regular | unreadable | unsearchable)
         log "Note: Login shell is $login_shell and shell hook at $SHELL_HOOK_STATUS_DISPLAY cannot be trusted or read ($SHELL_HOOK_STATUS_STATE); inspect it and update with: $(script_cmd install.sh) --setup-shell $SHELL_HOOK_STATUS_KIND"
         ;;
       *)
@@ -579,7 +582,11 @@ fix_inspect_launch_triggers() {
   fi
 
   if [[ -n "$need_shell_hook" ]]; then
-    validate_setup_shell "$need_shell_hook" "$preview" || return 1
+    if ! validate_setup_shell "$need_shell_hook" "$preview"; then
+      local link_remedy=""
+      ! link_remedy="$(shell_hook_link_remedy)" || log "ERROR: lightXDM does not write through a link; $link_remedy, then re-run --fix."
+      return 1
+    fi
   fi
 }
 

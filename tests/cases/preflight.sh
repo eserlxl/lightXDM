@@ -563,7 +563,8 @@ pf_zsh_malformed="$(env -i HOME="$preflight_adv_home" USER=testuser PATH="$prefl
 pf_zsh_malformed_rc=$?
 set -e
 rm -f "$preflight_adv_home/.zprofile"
-printf 'exec startx\n' >"$preflight_dir/sym_zprofile_target"
+# A link to a file that starts nothing: a start block behind a link would count as the user's own.
+printf 'echo hello\n' >"$preflight_dir/sym_zprofile_target"
 ln -s "$preflight_dir/sym_zprofile_target" "$preflight_adv_home/.zprofile"
 set +e
 pf_zsh_sym="$(env -i HOME="$preflight_adv_home" USER=testuser PATH="$preflight_bin" \
