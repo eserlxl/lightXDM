@@ -631,6 +631,20 @@ check_session_journal_path() {
   _check_lightxdm_config_file_path "session-journal" "session journal" "$mode" "$preview"
 }
 
+# Succeed with a note when bash is the login shell and its ~/.bash_profile never reads ~/.config/lightxdm/$1, as in
+# v1.1.0. The managed zsh and fish hooks are newer than these settings.
+bash_profile_lacks_setting() {
+  local profile="$HOME/.bash_profile" install_cmd
+  local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_PATH=""
+  local SHELL_HOOK_STATUS_DISPLAY="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
+  inspect_shell_hook_status
+  if [[ "$SHELL_HOOK_STATUS_KIND" != bash || ! -f "$profile" || ! -r "$profile" ]] || grep -Fq -- "$1" "$profile"; then
+    return 1
+  fi
+  install_cmd="$(script_cmd install.sh)"
+  log "Note: ~/.bash_profile does not read ~/.config/lightxdm/$1 yet, so TTY1 logins ignore this setting. To get the current start block, run: $install_cmd --update (if the file has your own edits, then also: $install_cmd --dotfile-updates accept; without saved install choices, run instead: $install_cmd --recover)."
+}
+
 # Atomically write (1-30) or remove (off) ~/.config/lightxdm/autostart-delay without sudo.
 apply_autostart_delay() {
   local value="$1" preview="${2:-0}" target=""
@@ -664,6 +678,7 @@ apply_autostart_delay() {
   fi
   _write_lightxdm_config_file "autostart-delay" "${value}"$'\n' "auto-start delay" check_autostart_delay_path "$value" 0 || return 1
   log "Configured TTY1 auto-start delay: ${value} s ($target)."
+  bash_profile_lacks_setting autostart-delay || :
   return 0
 }
 
@@ -700,6 +715,7 @@ apply_crash_window() {
   fi
   _write_lightxdm_config_file "crash-window" "${value}"$'\n' "crash window" check_crash_window_path "$value" 0 || return 1
   log "Configured TTY1 crash window: ${value} s ($target)."
+  bash_profile_lacks_setting crash-window || :
   return 0
 }
 
@@ -1329,7 +1345,7 @@ print_install_summary() {
 
   if [[ $shared_login -eq 0 ]]; then
     printf 'Configured the %s home files for %s.\n' "$de" "$real_user"
-    if [[ -n "$summary_delay" ]]; then
+    if [[ -n "$summary_delay" ]] && ! bash_profile_lacks_setting autostart-delay; then
       printf 'TTY1 auto-start waits %s s for a key press to open a shell (%s --autostart-delay off disables it).\n' \
         "$summary_delay" "$(script_cmd install.sh)"
     fi
@@ -1454,8 +1470,9 @@ EOF
   fi
 
   if [[ -n "$summary_delay" ]]; then
-    printf 'TTY1 auto-start waits %s s for a key press to open a shell (%s --autostart-delay off disables it).\n' \
-      "$summary_delay" "$(script_cmd install.sh)"
+    bash_profile_lacks_setting autostart-delay ||
+      printf 'TTY1 auto-start waits %s s for a key press to open a shell (%s --autostart-delay off disables it).\n' \
+        "$summary_delay" "$(script_cmd install.sh)"
   else
     printf 'For a TTY1 key-press window to open a shell before the desktop starts, run: %s --autostart-delay 5\n' \
       "$(script_cmd install.sh)"

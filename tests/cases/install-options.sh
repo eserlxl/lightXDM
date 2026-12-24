@@ -1012,6 +1012,68 @@ else
   fail "existing zsh/fish hook reinstall/--update check (zsh=$status_zsh_hook fish=$status_fish_hook upd_zsh=$status_zsh_upd_hook upd_fish=$status_fish_upd_hook upd_nohook=$status_zsh_upd_nohook | $out_zsh_hook | $out_fish_hook | $out_zsh_upd_hook | $out_fish_upd_hook | $out_zsh_upd_nohook)"
 fi
 
+# The start block of v1.1.0 reads neither the start delay nor the crash window: setting one still works but says so, and
+# the summary of an update that left such an edited file alone does not claim the wait. zsh and fish do not read the file.
+old_block_home="$TMP_DIR/old_block_home"
+old_block_note="Note: ~/.bash_profile does not read ~/.config/lightxdm/"
+old_block_report=""
+mkdir -p "$old_block_home"
+old_block_set() {
+  env -u SUDO_USER HOME="$old_block_home" USER=testuser PATH="$1:$sudo_hard_fail_dir:$PATH" \
+    bash "$REPO_ROOT/install.sh" "${@:2}" 2>&1 </dev/null
+}
+write_v110_bash_profile "$old_block_home/v110"
+printf 'export EDITOR=vim\n' >>"$old_block_home/v110"
+cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$old_block_home/current"
+for old_block_case in "note|$bash_stub_dir|v110" "quiet|$bash_stub_dir|current" "quiet|$zsh_stub_dir|v110" "quiet|$fish_stub_dir|v110"; do
+  IFS='|' read -r old_block_want old_block_stub old_block_file <<<"$old_block_case"
+  cp -- "$old_block_home/$old_block_file" "$old_block_home/.bash_profile"
+  for old_block_row in "autostart-delay|5|off" "crash-window|60|default"; do
+    IFS='|' read -r old_block_name old_block_value old_block_reset <<<"$old_block_row"
+    for old_block_args in "$old_block_value --dry-run" "$old_block_value" "$old_block_reset"; do
+      read -ra old_block_argv <<<"$old_block_args"
+      old_block_rc=0
+      old_block_out="$(old_block_set "$old_block_stub" "--$old_block_name" "${old_block_argv[@]}")" || old_block_rc=$?
+      old_block_got=quiet
+      [[ "$old_block_out" != *"$old_block_note"* ]] || old_block_got=note
+      old_block_expect=quiet
+      if [[ "$old_block_args" == "$old_block_value" ]]; then
+        old_block_expect="$old_block_want"
+        [[ "$(cat "$old_block_home/.config/lightxdm/$old_block_name")" == "$old_block_value" ]] || old_block_rc="unset"
+      fi
+      if [[ $old_block_rc != 0 || $old_block_got != "$old_block_expect" ]] ||
+        [[ $old_block_got == note && ( "$old_block_out" != *"$old_block_note$old_block_name yet"*"$REPO_ROOT/install.sh --update ("*"--dotfile-updates accept;"*"--recover)"* ) ]]; then
+        old_block_report+=" [$old_block_case --$old_block_name $old_block_args: rc=$old_block_rc out=$old_block_out]"
+      fi
+    done
+  done
+done
+set +e
+HOME="$old_block_home" USER=testuser run_main_with_stubs "$bash_stub_dir:$sudo_pw_dir" --no-packages --de i3 >/dev/null 2>&1
+set -e
+mkdir -p "$old_block_home/.config/lightxdm"
+printf '5\n' >"$old_block_home/.config/lightxdm/autostart-delay"
+printf '%s\n' "$((EUID + 2000))" >"$TMP_DIR/old_block_owner"
+chmod 644 "$TMP_DIR/old_block_owner"
+for old_block_case in "v110|$MACHINE_OWNER_FILE|install complete!" "current|$MACHINE_OWNER_FILE|install complete!" \
+  "v110|$TMP_DIR/old_block_owner|Configured the i3 home files" "current|$TMP_DIR/old_block_owner|Configured the i3 home files"; do
+  IFS='|' read -r old_block_file old_block_owner old_block_text <<<"$old_block_case"
+  cp -- "$old_block_home/$old_block_file" "$old_block_home/.bash_profile"
+  old_block_rc=0
+  old_block_out="$(MACHINE_OWNER_FILE="$old_block_owner" run_hook_upd_with_stubs "$bash_stub_dir:$sudo_pw_dir" "$old_block_home" --update 2>&1)" || old_block_rc=$?
+  old_block_got=neither
+  [[ "$old_block_out" != *"TTY1 auto-start waits 5 s for a key press"* ]] || old_block_got=current
+  [[ "$old_block_out" != *"${old_block_note}autostart-delay yet"* ]] || old_block_got="v110${old_block_got#neither}"
+  if [[ $old_block_rc -ne 0 || $old_block_got != "$old_block_file" || "$old_block_out" != *"$old_block_text"* ]]; then
+    old_block_report+=" [update $old_block_case: rc=$old_block_rc got=$old_block_got out=$old_block_out]"
+  fi
+done
+if [[ -z "$old_block_report" ]]; then
+  pass "--autostart-delay, --crash-window and the update summary say when the ~/.bash_profile of v1.1.0 does not read the setting"
+else
+  fail "settings that an old ~/.bash_profile does not read:$old_block_report"
+fi
+
 # A custom shell hook record the state directory cannot take names that directory and its remedy, as the other state
 # writers do: --setup-shell zsh (apply_shell_hook, run as the standalone option does after its home check) keeps the
 # hook and warns, and --setup-shell remove refuses before touching the hook. A directory that is fine keeps the plain
