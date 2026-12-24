@@ -3821,6 +3821,86 @@ if owner_state_out="$(doctor_owner_state_case 2>&1)"; then
 else
   fail "install.sh --doctor [--json] reports the machine login owner state, scopes shared-state remedies for secondary users, sends them to the owner row first while no owner is recorded, and stays silent for the owner: $owner_state_out"
 fi
+# --- A second account's own --no-keyring and the lines in the owner's login file ---
+# Print the PAM keyring and .pacnew rows of --doctor for state $1 with keyring unlock $2 (on or off) as user $3 of the record.
+second_account_rows() {
+  local login="$doctor_etc/pam.d/login" de=gnome record=gnome lines="" content
+  local gnome_lines="$PAM_GNOME_KEYRING_AUTH"$'\n'"$PAM_GNOME_KEYRING_SESSION"
+  owner_state_setup "$3"
+  reset_doctor_gnome_fixture
+  : >"$doctor_root/usr/lib/security/pam_kwallet5.so"
+  case "$1" in
+    old) lines="${gnome_lines/"$PAM_GNOME_KEYRING_AUTH"/"auth       optional   pam_gnome_keyring.so"}" ;;
+    old-custom) de=customwm lines="${gnome_lines/"$PAM_GNOME_KEYRING_AUTH"/"auth       optional   pam_gnome_keyring.so"}" ;;
+    old-kwallet)
+      de=customwm record=kwallet
+      lines="${gnome_lines/"$PAM_GNOME_KEYRING_AUTH"/"auth       optional   pam_gnome_keyring.so"}"$'\n'"$PAM_KWALLET_AUTH"$'\n'"$PAM_KWALLET_SESSION"
+      ;;
+    half) lines="$PAM_GNOME_KEYRING_SESSION" ;;
+    half-custom) de=customwm lines="$PAM_GNOME_KEYRING_SESSION"$'\n'"$PAM_KWALLET_AUTH"$'\n'"$PAM_KWALLET_SESSION" ;;
+    foreign-half) lines="$gnome_lines"$'\n'"$PAM_KWALLET_AUTH" ;;
+    no-module)
+      lines="$gnome_lines"
+      rm -- "$doctor_root/usr/lib/security/pam_gnome_keyring.so"
+      ;;
+    no-force-run) de=plasma record=kwallet lines=$'auth optional pam_kwallet5.so\nsession optional pam_kwallet5.so' ;;
+    pacnew | replaced)
+      lines="$gnome_lines"
+      printf '#%%PAM-1.0\n' >"$login.pacnew"
+      ;;
+  esac
+  printf '%s\n' "$record" >"$doctor_etc/lightxdm/pam-keyring"
+  printf 'de=%s\nno_packages=1\n' "$de" >"$doctor_state/lightxdm/install-choices"
+  [[ "$2" == on ]] || printf 'no_keyring=1\n' >>"$doctor_state/lightxdm/install-choices"
+  content="$(grep -v pam_gnome_keyring "$login")"
+  printf '%s\n' "$content" ${lines:+"$lines"} >"$login"
+  # The file as lightXDM left it, unless a package put another one there.
+  [[ "$1" == replaced ]] || sha256sum <"$login" | awk '{print $1}' >"$doctor_etc/lightxdm/pam-login-base"
+  { MACHINE_OWNER_FILE="$owner_state_file" run_doctor_cmd --doctor 2>&1 || :; } | grep -E '^PAM (.*keyring|\.pacnew)' || :
+}
+doctor_second_account_keyring_case() (
+  local state want on off
+  owner_state_actor
+  for state in "old|replace it with: $CMD_INSTALL --pam-only --de gnome" \
+    "old-custom|replace it with: $CMD_INSTALL --pam-only --de customwm --keyring gnome" \
+    "old-kwallet|replace it with: $CMD_INSTALL --pam-only --de customwm --keyring kwallet" \
+    "half|restore with: $CMD_INSTALL --pam-only --de gnome" \
+    "half-custom|restore with: $CMD_INSTALL --pam-only --de customwm --keyring gnome" \
+    "foreign-half|remove or complete them manually if unneeded" "no-module|install gnome-keyring" \
+    "no-force-run|add force_run to that line" "pacnew|preview automatic takeover with: $CMD_INSTALL --pam-only --take-pacnew --dry-run" \
+    "replaced|or $CMD_INSTALL --pam-only --de gnome"; do
+    want="${state#*|} — owner-managed: only the machine login owner (UID $owner_state_other) can apply this)"
+    state="${state%%|*}"
+    on="$(second_account_rows "$state" on secondary)"
+    off="$(second_account_rows "$state" off secondary)"
+    # A half set is "missing" for an account that wants the lines and "partial" for one that does not: one remedy for both.
+    if [[ "$on" != *"$want"* || "$off" != *"$want"* || "$off" == *"keyring unlock is off"* ||
+      ( "$state" != half* && "$off" != "$on" ) ]]; then
+      echo "[$state] want=[$want] on=[$on] off=[$off]"
+      return 1
+    fi
+  done
+  # Its own choice still decides about lines that are missing, and without a recorded owner about those that are there too.
+  on="$(second_account_rows missing on secondary)"
+  off="$(second_account_rows missing off secondary)"
+  if [[ "$on" != "PAM keyring: FAIL (recorded gnome keyring lines missing"* || -n "$off" ]]; then
+    echo "[missing] on=[$on] off=[$off]"
+    return 1
+  fi
+  for state in owner unassigned; do
+    off="$(second_account_rows old off "$state")"
+    if [[ "$off" != *"keyring unlock is off (--no-keyring), so remove the pam_gnome_keyring.so lines with: sudo $CMD_UNINSTALL --keyring-only"* ]]; then
+      echo "[$state] off=[$off]"
+      return 1
+    fi
+  done
+)
+if second_account_out="$(doctor_second_account_keyring_case 2>&1)"; then
+  pass "install.sh --doctor names the repair of the owner's keyring lines to a second account, whatever that account chose for its own keyring"
+else
+  fail "install.sh --doctor for a second account with its own --no-keyring: $second_account_out"
+fi
+rm -f -- "$doctor_root/usr/lib/security/pam_kwallet5.so"
 rm -rf -- "$owner_state_dir"
 rm -f -- "$doctor_dir/residue.err"
 reset_doctor_gnome_fixture

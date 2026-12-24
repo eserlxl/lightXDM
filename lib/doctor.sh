@@ -1512,11 +1512,11 @@ doctor_check_session() {
   fi
 }
 
-# With --no-keyring saved, print what takes the lines of module $1 out of $login_content (fails when it is not saved):
+# When keyring unlock is off for the login file, print what takes the lines of module $1 out of $login_content (fails when it is on):
 # uninstall.sh --keyring-only removes only lightXDM's exact lines, and only those the backup shows it added.
 keyring_off_remedy() {
   local module="$1" removable=""
-  [[ ${choices_no_keyring:-0} -eq 1 ]] || return 1
+  [[ ${lines_no_keyring:-0} -eq 1 ]] || return 1
   removable="$(pam_lines_to_remove "" "" 1 2>/dev/null)" || removable=""
   printf 'keyring unlock is off (--no-keyring), so remove the %s lines ' "$module"
   if pam_has_keyring_rule "$module" <<<"$(grep -Fvx -- "$removable" <<<"$login_content")"; then
@@ -1528,6 +1528,10 @@ keyring_off_remedy() {
 
 doctor_check_pam() {
   local pam_record="" pam_mismatch=0 builtin_backend=""
+  # The owner decides about the lines in the shared login file: a second account's own --no-keyring still says that it misses
+  # none and which keyring of its own to check, but a row about lines that are there names their repair, not their removal.
+  local lines_no_keyring="${choices_no_keyring:-0}" lines_expected=""
+  [[ "${MACHINE_OWNER_STATUS_CALLER:-}" != secondary ]] || lines_no_keyring=0
   builtin_backend="$(builtin_de_keyring_backend "$de" 2>/dev/null || true)"
   if pam_record="$(read_pam_state_file "$PAM_KEYRING_STATE" 1 2>/dev/null)"; then
     case "$pam_record" in
@@ -1575,6 +1579,12 @@ doctor_check_pam() {
       grep -Fxq -- "$GNOME_PAM_ENV_LINE" <<<"$login_content"; then
       has_gnome_session_line=1
     fi
+    local owner_lines=0
+    lines_expected="$pam_expected"
+    if [[ ${choices_no_keyring:-0} -ne $lines_no_keyring && ( $has_gnome_line -eq 1 || $has_kwallet_line -eq 1 ) ]]; then
+      owner_lines=1
+      [[ "$pam_record" != @(gnome|kwallet) ]] || lines_expected="${builtin_backend:-$pam_record}"
+    fi
 
     if [[ -e "${LOGIN_FILE}.pacnew" || -L "${LOGIN_FILE}.pacnew" ]] &&
       { [[ -n "$pam_expected" || $has_gnome_line -eq 1 || $has_kwallet_line -eq 1 || $has_gnome_session_line -eq 1 ||
@@ -1583,22 +1593,26 @@ doctor_check_pam() {
       if login_file_replaced_by_package 1 && { login_pacnew_logged 1 || [[ $? -ne 1 ]]; }; then
         if [[ -n "$saved_de" && "$de" == "$saved_de" && -z "$DIAG_UNFINISHED_DE" ]]; then
           printf -v diag_msg '%s appears replaced by package upgrade while %s.pacnew exists — restore with: %s%s or %s %s' \
-            "$LOGIN_FILE" "$LOGIN_FILE" "$update_cmd" "$home_wait" "$install_cmd" "$(pam_restore_hint "$de" "$pam_expected")"
+            "$LOGIN_FILE" "$LOGIN_FILE" "$update_cmd" "$home_wait" "$install_cmd" "$(pam_restore_hint "$de" "$lines_expected")"
         else
           printf -v diag_msg '%s appears replaced by package upgrade while %s.pacnew exists — restore with: %s %s' \
-            "$LOGIN_FILE" "$LOGIN_FILE" "$install_cmd" "$(pam_restore_hint "$de" "$pam_expected")"
+            "$LOGIN_FILE" "$LOGIN_FILE" "$install_cmd" "$(pam_restore_hint "$de" "$lines_expected")"
         fi
         diag_record_check "$json_mode" "PAM .pacnew" "fail" "$diag_msg"
         issues=$((issues + 1))
       else
-        printf -v diag_msg '%s.pacnew waiting — merge carefully without dropping lightXDM PAM lines, or preview automatic takeover with: %s %s' "$LOGIN_FILE" "$install_cmd" "$(take_pacnew_preview_opts)"
+        local take_opts=""
+        take_opts="$(take_pacnew_preview_opts)"
+        # A takeover without keyring unlock drops the lines.
+        [[ $owner_lines -eq 0 ]] || take_opts="${take_opts/ --no-keyring/}"
+        printf -v diag_msg '%s.pacnew waiting — merge carefully without dropping lightXDM PAM lines, or preview automatic takeover with: %s %s' "$LOGIN_FILE" "$install_cmd" "$take_opts"
         diag_record_check "$json_mode" "PAM .pacnew" "warn" "$diag_msg"
         warnings=$((warnings + 1))
       fi
     fi
 
     local keyring_issue=0
-    if [[ ${choices_no_keyring:-0} -eq 1 ]]; then
+    if [[ $lines_no_keyring -eq 1 ]]; then
       local partial_mod partial_mods=()
       [[ $has_gnome_line -eq 0 || -z "$missing_gnome" ]] || partial_mods+=(pam_gnome_keyring.so)
       [[ $has_kwallet_line -eq 0 || -z "$missing_kwallet" ]] || partial_mods+=(pam_kwallet5.so)
@@ -1635,7 +1649,7 @@ doctor_check_pam() {
         keyring_issue=1
       fi
     elif { [[ $has_gnome_line -eq 1 && -n "$missing_gnome" ]]; } || { [[ $has_kwallet_line -eq 1 && -n "$missing_kwallet" ]]; }; then
-      local partial_backend="$pam_expected"
+      local partial_backend="$lines_expected"
       if [[ -z "$partial_backend" ]]; then
         if [[ $has_kwallet_line -eq 1 && -n "$missing_kwallet" && $has_gnome_line -eq 0 ]]; then
           partial_backend="kwallet"
@@ -1649,7 +1663,7 @@ doctor_check_pam() {
       keyring_issue=1
     fi
 
-    if [[ -n "$builtin_backend" && ${choices_no_keyring:-0} -ne 1 ]]; then
+    if [[ -n "$builtin_backend" && $lines_no_keyring -ne 1 ]]; then
       if [[ "$builtin_backend" != gnome && $has_gnome_line -eq 1 && -n "$missing_gnome" ]]; then
         printf -v diag_msg 'partial gnome PAM lines in %s do not belong to de=%s (%s) — remove or complete them manually if unneeded' \
           "$LOGIN_FILE" "$de" "$builtin_backend"
@@ -1705,10 +1719,10 @@ doctor_check_pam() {
     if [[ $keyring_issue -eq 0 && -n "$old_auth" ]]; then
       printf -v diag_msg '%s has a keyring line of an older lightXDM (%s), which accepts a wrong password when no other rule decides' \
         "$LOGIN_FILE" "$old_auth"
-      if [[ ${choices_no_keyring:-0} -eq 1 ]]; then
+      if [[ $lines_no_keyring -eq 1 ]]; then
         diag_msg+=" — $(keyring_off_remedy pam_gnome_keyring.so)"
       elif [[ -n "$old_backup" ]] && ! grep -Fxq -- "$old_auth" "$old_backup" 2>/dev/null; then
-        diag_msg+=" — replace it with: $install_cmd $(pam_restore_hint "$de" "${pam_expected:-gnome}")"
+        diag_msg+=" — replace it with: $install_cmd $(pam_restore_hint "$de" "${lines_expected:-gnome}")"
       else
         diag_msg+=" — change it by hand to: $PAM_GNOME_KEYRING_AUTH"
       fi
@@ -1716,7 +1730,7 @@ doctor_check_pam() {
       warnings=$((warnings + 1))
     elif [[ $keyring_issue -eq 0 && $keyring_configured -eq 1 ]]; then
       # A line of the user's own: lightXDM adds force_run to its line and keeps an existing one as it is.
-      if [[ "$keyring_mod" == pam_kwallet5.so && ${choices_no_keyring:-0} -ne 1 ]] && ! pam_rules_awk '
+      if [[ "$keyring_mod" == pam_kwallet5.so && $lines_no_keyring -ne 1 ]] && ! pam_rules_awk '
         parse_rule() && type == "session" && module == "pam_kwallet5.so" {
           for (i = 1; i <= NF; i++) if ($i == "force_run") found = 1
         }
