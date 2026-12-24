@@ -585,7 +585,8 @@ fi
 
 # tests/gpg-isolation-check.sh counts an agent-changing host gpgconf call made in its sandbox and lets read-only
 # listings through. The probe launches a component that does not exist, so even an escaped call changes nothing.
-if command -v bwrap >/dev/null 2>&1 && PATH="${PATH#"$STUB_BIN:"}" command -v gpgconf >/dev/null 2>&1; then
+if command -v bwrap >/dev/null 2>&1 && bwrap --dev-bind / / true >/dev/null 2>&1 &&
+  PATH="${PATH#"$STUB_BIN:"}" command -v gpgconf >/dev/null 2>&1; then
   gic_host_gpgconf="$(readlink -f -- "$(command -p -v gpgconf)")"
   gic_bad_rc=0
   gic_bad_out="$(bash "$REPO_ROOT/tests/gpg-isolation-check.sh" "$gic_host_gpgconf" --launch lightxdm-isolation-selftest 2>&1)" || gic_bad_rc=$?
@@ -596,6 +597,18 @@ if command -v bwrap >/dev/null 2>&1 && PATH="${PATH#"$STUB_BIN:"}" command -v gp
     pass "tests/gpg-isolation-check.sh counts an agent-changing host gpgconf call and lets read-only listings through"
   else
     fail "tests/gpg-isolation-check.sh counts an agent-changing host gpgconf call and lets read-only listings through (bad rc=$gic_bad_rc out=$gic_bad_out; ok rc=$gic_ok_rc out=$gic_ok_out)"
+  fi
+
+  gic_no_bwrap_dir="$TMP_DIR/gic_no_bwrap"
+  mkdir -p "$gic_no_bwrap_dir"
+  printf '%s\n' '#!/bin/sh' 'echo "bwrap: No permissions to create new namespace" >&2' 'exit 1' >"$gic_no_bwrap_dir/bwrap"
+  chmod +x "$gic_no_bwrap_dir/bwrap"
+  gic_none_rc=0
+  gic_none_out="$(PATH="$gic_no_bwrap_dir:$PATH" bash "$REPO_ROOT/tests/gpg-isolation-check.sh" true 2>&1)" || gic_none_rc=$?
+  if [[ $gic_none_rc -eq 2 && "$gic_none_out" == *"bwrap cannot start a sandbox here" && "$gic_none_out" != *"No call reached"* ]]; then
+    pass "tests/gpg-isolation-check.sh gives no verdict when bwrap cannot start a sandbox"
+  else
+    fail "tests/gpg-isolation-check.sh gives no verdict when bwrap cannot start a sandbox (rc=$gic_none_rc out=$gic_none_out)"
   fi
 
   # Without a command it judges tests/run.sh, here a stand-in: one that stops early, then one with a red row.
@@ -615,7 +628,7 @@ if command -v bwrap >/dev/null 2>&1 && PATH="${PATH#"$STUB_BIN:"}" command -v gp
     fail "tests/gpg-isolation-check.sh gives no verdict when the suite ends before its summary, and allows red rows (early rc=$gic_early_rc out=$gic_early_out; red rc=$gic_red_rc out=$gic_red_out)"
   fi
 else
-  skip "tests/gpg-isolation-check.sh self-test (bwrap or gpgconf unavailable)"
+  skip "tests/gpg-isolation-check.sh self-test (bwrap or gpgconf unavailable, or bwrap cannot start a sandbox)"
 fi
 
 # tests/qemu-arch.sh runs on its own (a hook or git rebase --exec can start it): it must drop every

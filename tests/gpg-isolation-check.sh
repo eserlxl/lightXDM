@@ -14,8 +14,9 @@ gpg-connect-agent. Read-only gpgconf calls (--list-*, --version) reach the host 
 call does nothing and is counted, with the last output line printed before it to name the case.
 Rows that need a root-owned / fail inside the sandbox; tests/run.sh outside it is the suite gate.
 
-Exit status: 0 no counted call, 1 counted calls, 2 cannot run (no bwrap or gpgconf, or the
-default command ended before its SUMMARY line; red rows alone do not matter here).
+Exit status: 0 no counted call, 1 counted calls, 2 cannot run (no bwrap or gpgconf, bwrap cannot
+start a sandbox here, or the default command ended before its SUMMARY line; red rows alone do not
+matter here).
 EOF
 }
 
@@ -87,6 +88,11 @@ if (($# == 0)); then
   set -- bash tests/run.sh
 fi
 cd "$REPO_ROOT"
+# Without a sandbox the command never runs, and an empty call log would read as a good verdict.
+if ! bwrap "${sandbox[@]}" true </dev/null; then
+  echo "gpg-isolation-check: bwrap cannot start a sandbox here" >&2
+  exit 2
+fi
 rc=0
 bwrap "${sandbox[@]}" "$@" </dev/null >"$out" 2>&1 || rc=$?
 
