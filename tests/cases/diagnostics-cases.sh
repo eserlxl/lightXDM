@@ -1862,11 +1862,11 @@ EOF
 #!/usr/bin/env bash
 case "${1:-}" in
   is-enabled)
-    [[ "${2:-}" == getty@tty1.service ]] && { echo enabled; exit 0; }
+    [[ "${2:-}" == getty@tty1.service || ( -n "${DIP_SDDM:-}" && "${2:-}" == sddm.service ) ]] && { echo enabled; exit 0; }
     echo disabled
     exit 1
     ;;
-  list-unit-files) ;;
+  list-unit-files) [[ -z "${DIP_SDDM:-}" ]] || echo 'sddm.service enabled' ;;
 esac
 EOF
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/startx"
@@ -2140,6 +2140,104 @@ PY
     echo "symlinked pending marker not ignored (rc=$doc_rc): out=[$doc_out]"
     return 1
   fi
+
+  # 5. A stopped first install: every row names its desktop. While its programs are missing --recover and --fix stop, so
+  #    the rows for the home files name the install itself, which also disables and records the display manager.
+  local rerun="$CMD_INSTALL --de i3 $pending_note" dip_entry="$home/.config/autostart/lightxdm-gpg-agent-tty.desktop" want_row=""
+  local -a want_rows=()
+  check_dip_rows() {
+    doc_out="$(DIP_SDDM=1 run_dip --doctor 2>&1)" || true
+    doc_js="$(DIP_SDDM=1 run_dip --doctor --json 2>&1)" || true
+    for want_row in "$@"; do
+      if [[ $'\n'"$doc_out"$'\n' != *$'\n'"$want_row"$'\n'* ]]; then
+        echo "$dip_case: no row [$want_row] in out=[$doc_out]"
+        return 1
+      fi
+    done
+    if [[ "$doc_out$doc_js" == *"<id>"* ]]; then
+      echo "$dip_case: a placeholder although the desktop is known: out=[$doc_out] json=[$doc_js]"
+      return 1
+    fi
+    if command -v python3 >/dev/null 2>&1 && ! JSON_OUT="$doc_js" DOC_OUT="$doc_out" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+lines = os.environ["DOC_OUT"].splitlines()
+for c in json.loads(os.environ["JSON_OUT"])["checks"]:
+    if c["status"] in ("warn", "fail"):
+        assert f"{c['name']}: {c['status'].upper()} ({c['detail']})" in lines, c
+PY
+    then
+      echo "$dip_case: prose and JSON differ: out=[$doc_out] json=[$doc_js]"
+      return 1
+    fi
+  }
+  rm -rf -- "$home" "$pending"
+  rm -f -- "$state/lightxdm/install-choices"
+  mkdir -p "$home"
+  printf 'de=i3\nupdate=0\nstarted=1700000005\n' >"$pending"
+  dip_case="first install, programs missing"
+  # shellcheck disable=SC2088 # literal home-relative display path in the doctor's row
+  want_rows=("Session launcher: FAIL (missing $home/.wayland-session or $home/.xinitrc — re-run $rerun)"
+    "Login shell auto-start: FAIL (~/.bash_profile is missing or lacks TTY1 auto-start trigger — restore with: $rerun)"
+    "Helper dotfiles: FAIL ($dip_entry is missing — inspect or restore with: $rerun)"
+    "Display managers: FAIL (sddm enabled — the install that Install state says to re-run disables each enabled display manager and records it for uninstall.sh)")
+  check_dip_rows "${want_rows[@]}" || return 1
+  dip_case="first install, symlinked install-choices"
+  ln -s "$root/outside_pending" "$state/lightxdm/install-choices"
+  check_dip_rows "Install choices: FAIL ($state/lightxdm/install-choices is a symlink; re-run $rerun)" || return 1
+  rm -f -- "$state/lightxdm/install-choices"
+  dip_case="first install, custom desktop"
+  printf 'de=sway\nupdate=0\nstarted=1700000005\n' >"$pending"
+  check_dip_rows "Session launcher: FAIL (missing $home/.wayland-session or $home/.xinitrc — re-run $CMD_INSTALL --no-packages --de sway $pending_note)" || return 1
+
+  # 6. Once i3 runs, --recover and --fix work with its id, and the rows go away after them.
+  printf 'de=i3\nupdate=0\nstarted=1700000005\n' >"$pending"
+  cp "$bin/startxfce4" "$bin/i3"
+  dip_case="first install, programs present"
+  # shellcheck disable=SC2088 # literal home-relative display path in the doctor's row
+  want_rows=("Login shell auto-start: FAIL (~/.bash_profile is missing or lacks TTY1 auto-start trigger — restore with: $CMD_INSTALL --recover --de i3)"
+    "Helper dotfiles: FAIL ($dip_entry is missing — inspect or restore with: $CMD_INSTALL --fix --de i3)")
+  check_dip_rows "${want_rows[@]}" || return 1
+  if [[ $EUID -ne 0 ]]; then
+    dip_case="first install, after --recover"
+    doc_out="$(run_dip --recover --de i3 2>&1)" || { echo "$dip_case: out=[$doc_out]"; return 1; }
+    check_dip_rows "Login shell auto-start: ok (/bin/bash via ~/.bash_profile)" "Session launcher: ok ($home/.xinitrc via startx)" || return 1
+    if [[ "$doc_out" == *"Helper dotfiles:"* ]]; then
+      echo "$dip_case: the helper row stays: out=[$doc_out]"
+      return 1
+    fi
+    rm -f -- "$dip_entry"
+    doc_out="$(run_dip --fix --de i3 2>&1)" || true
+    if [[ ! -f "$dip_entry" ]]; then
+      echo "$dip_case: --fix --de i3 did not restore the helper: out=[$doc_out]"
+      return 1
+    fi
+    # An older copy that lightXDM recorded: --update has no saved desktop to work with.
+    dip_case="first install, older profile"
+    echo '# older' >>"$home/.bash_profile"
+    sed -i "s/^.*  \.bash_profile\$/$(sha256sum <"$home/.bash_profile" | cut -c1-64)  .bash_profile/" "$state/lightxdm/installed-dotfiles"
+    check_dip_rows "Outdated dotfiles: WARN ($home/.bash_profile — refresh with: $CMD_INSTALL --recover --de i3)" || return 1
+
+    # 7. A stopped switch from xfce to i3: --update refuses, so --recover is what refreshes the files of xfce.
+    dip_case="stopped switch"
+    run_dip --recover --de i3 >/dev/null 2>&1 || return 1
+    rm -- "$bin/i3"
+    printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
+    check_dip_rows "Outdated dotfiles: WARN ($home/.xinitrc — refresh with: $CMD_INSTALL --recover)" \
+      "Display managers: FAIL (sddm enabled — disable with: $CMD_INSTALL --fix (or: sudo systemctl disable sddm.service))" || return 1
+    for dip_choices in $'de=xfce\nupdate=0\n' $'de=i3\nupdate=1\n'; do
+      dip_case="--update runs with marker ${dip_choices//$'\n'/ }"
+      printf '%s' "$dip_choices" >"$pending"
+      check_dip_rows "Outdated dotfiles: WARN ($home/.xinitrc — refresh with: $update_cmd)" || return 1
+    done
+    dip_case="stopped switch"
+    printf 'de=i3\nupdate=0\nstarted=1700000005\n' >"$pending"
+    doc_out="$(run_dip --recover 2>&1)" || { echo "$dip_case: out=[$doc_out]"; return 1; }
+    check_dip_rows "Session launcher: ok ($home/.xinitrc via startx for de=xfce)" || return 1
+    if [[ "$doc_out" == *"Outdated dotfiles:"* ]] || ! cmp -s "$home/.xinitrc" "$REPO_ROOT/dotfiles/.xinitrc-xfce"; then
+      echo "$dip_case: --recover left the files of i3: out=[$doc_out]"
+      return 1
+    fi
+  fi
 )
 if doc_pending_out="$(doctor_install_pending_case 2>&1)"; then
   pass "install.sh --doctor reports unfinished install and --update markers in prose and --json (naming the saved desktop when different) and ignores symlinks"
@@ -2293,7 +2391,7 @@ EOF
   pending_before="$(<"$pending")"
   xinit_before="$(sha256sum <"$home/.xinitrc")"
   want_rec="=> Note: an install for de=i3 did not finish; --recover restores the saved de=xfce. To finish the switch instead: $CMD_INSTALL --de i3 $pending_note"
-  want_fix="=> Note: an install for de=i3 did not finish; --fix restores the saved de=xfce. To finish the switch instead: $CMD_INSTALL --de i3 $pending_note"
+  want_fix="=> Note: an install for de=i3 did not finish; --fix repairs the saved de=xfce and leaves a working launcher as it is, even one that starts de=i3; to put the files of de=xfce back: $CMD_INSTALL --recover. To finish the switch instead: $CMD_INSTALL --de i3 $pending_note"
 
   run_rip --recover --dry-run
   if [[ $rc -ne 0 || -e "$sudo_log" || ! -f "$pending" || "$(<"$pending")" != "$pending_before" ||
@@ -2343,12 +2441,18 @@ EOF
     return 1
   fi
 
+  run_rip --resume-autostart --dry-run
+  if [[ $rc -ne 0 || "$out" != "=> Note: an install for de=i3 did not finish; --resume-autostart checks the launcher for the saved de=xfce and rewrites no dotfile. To finish the switch instead: $CMD_INSTALL --de i3 $pending_note"$'\n'"TTY1 auto-start is not paused"* ]]; then
+    echo "builtin pending --resume-autostart --dry-run failed (rc=$rc): out=[$out]"
+    return 1
+  fi
+
   # 3. Custom pending de=sway (update=0) vs saved de=xfce adds --no-packages via install_de_command.
   reset_rip_home 1
   printf 'de=sway\nupdate=0\nstarted=1700000001\n' >"$pending"
   pending_before="$(<"$pending")"
   want_rec="=> Note: an install for de=sway did not finish; --recover restores the saved de=xfce. To finish the switch instead: $CMD_INSTALL --no-packages --de sway $pending_note"
-  want_fix="=> Note: an install for de=sway did not finish; --fix restores the saved de=xfce. To finish the switch instead: $CMD_INSTALL --no-packages --de sway $pending_note"
+  want_fix="=> Note: an install for de=sway did not finish; --fix repairs the saved de=xfce and leaves a working launcher as it is, even one that starts de=sway; to put the files of de=xfce back: $CMD_INSTALL --recover. To finish the switch instead: $CMD_INSTALL --no-packages --de sway $pending_note"
 
   run_rip --recover --dry-run
   if [[ $rc -ne 0 || -e "$sudo_log" || ! -f "$pending" || "$(<"$pending")" != "$pending_before" ||
@@ -2412,7 +2516,7 @@ EOF
     printf 'de=i3\nupdate=0\nstarted=1700000006\n' >"$pending"
     pending_before="$(<"$pending")"
     want_rec="=> Note: an install for de=i3 did not finish; --recover restores the saved de=xfce. To finish the switch instead: $CMD_INSTALL --de i3 $pending_note"
-    want_fix="=> Note: an install for de=i3 did not finish; --fix restores the saved de=xfce. To finish the switch instead: $CMD_INSTALL --de i3 $pending_note"
+    want_fix="=> Note: an install for de=i3 did not finish; --fix repairs the saved de=xfce and leaves a working launcher as it is, even one that starts de=i3; to put the files of de=xfce back: $CMD_INSTALL --recover. To finish the switch instead: $CMD_INSTALL --de i3 $pending_note"
 
     reset_rip_home 1
     run_rip --recover

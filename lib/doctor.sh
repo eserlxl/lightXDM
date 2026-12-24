@@ -18,6 +18,12 @@ diag_record_check() {
         ;;
     esac
   fi
+  # While no saved desktop fills a remedy's --de <id>, the desktop of an unfinished install does. A plain install finishes
+  # that one, so it carries the note of the Install state row.
+  if [[ -n "${DIAG_UNFINISHED_DE:-}" && "$detail" == *"--de <id>"* ]]; then
+    detail="${detail//"$install_cmd --de <id>"/"$(install_de_command "$install_cmd" "$DIAG_UNFINISHED_DE") $PENDING_OPTIONS_NOTE"}"
+    detail="${detail//"--de <id>"/"--de $DIAG_UNFINISHED_DE"}"
+  fi
   if [[ $json_mode -eq 1 ]]; then
     _DIAG_CHECKS+=("$name" "$status" "$detail")
     return 0
@@ -528,6 +534,9 @@ doctor_check_boot() {
       # --fix records the unit so uninstall.sh can re-enable it; without a matching saved desktop, name --de.
       if [[ -n "$de" ]]; then
         printf -v diag_msg '%s enabled — disable with: %s --fix%s%s (or: sudo systemctl disable %s%s)' "${enabled_dms[*]}" "$install_cmd" "$fix_de_arg" "$home_wait" "${dm_disable_units% }" "$dm_relink"
+      elif [[ -n "$DIAG_UNFINISHED_DE" ]]; then
+        # A manual disable now would leave the unit out of the record that the install writes for uninstall.sh.
+        printf -v diag_msg '%s enabled — the install that Install state says to re-run disables each enabled display manager and records it for uninstall.sh' "${enabled_dms[*]}"
       else
         printf -v diag_msg '%s enabled — disable with: sudo systemctl disable %s%s' "${enabled_dms[*]}" "${dm_disable_units% }" "$dm_relink"
       fi
@@ -991,7 +1000,8 @@ doctor_check_dotfiles() {
     elif [[ ! -e "$helper_dot" && $installed_any -eq 1 && -z "$home_wait" &&
       ( "$helper_dot" == "$gpg_entry" || ( -n "$de" && "$helper_dot" == "$doc_gpg_helper" ) ) ]]; then
       helper_issues+=("$helper_dot is missing")
-      helper_restore_cmd="$install_cmd --fix$fix_de_arg$dm_wait"
+      # --fix stops where --recover does.
+      [[ "$recover_cmd" != "$install_cmd --recover"* ]] || helper_restore_cmd="$install_cmd --fix$fix_de_arg$dm_wait"
     fi
   done
   if [[ ${#helper_issues[@]} -gt 0 ]]; then
@@ -1132,6 +1142,16 @@ doctor_check_choices() {
   local choices_file no_packages="" choices_kind="not-recorded" choices_parent_rc=0
   # shellcheck disable=SC2034  # scoped for read_install_choices in lib/choices.sh
   local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
+  local pending_file pending_present=0 pending_de="" pending_update=""
+  # shellcheck disable=SC2034  # scoped for read_install_pending in lib/choices.sh
+  local INSTALL_PENDING_DE="" INSTALL_PENDING_UPDATE="" INSTALL_PENDING_STARTED=""
+  pending_file="$(install_pending_file)"
+  if read_install_pending "$pending_file"; then
+    pending_present=1
+    pending_de="$INSTALL_PENDING_DE"
+    pending_update="$INSTALL_PENDING_UPDATE"
+  fi
+  [[ "$pending_update" == 1 ]] || DIAG_UNFINISHED_DE="$pending_de"
   choices_file="$(install_choices_file)"
   state_path_is_safe "$choices_file" || choices_parent_rc=$?
   if read_install_choices "$choices_file"; then
@@ -1190,15 +1210,6 @@ doctor_check_choices() {
       "$PATH_ISSUE_AT" "$PERM_OWNER" "$PERM_ADVICE" "$install_cmd" "${dm_wait:-$home_wait}"
     diag_record_check "$json_mode" "Install choices" "fail" "$diag_msg"
     issues=$((issues + 1))
-  fi
-  local pending_file pending_present=0 pending_de="" pending_update=""
-  # shellcheck disable=SC2034  # scoped for read_install_pending in lib/choices.sh
-  local INSTALL_PENDING_DE="" INSTALL_PENDING_UPDATE="" INSTALL_PENDING_STARTED=""
-  pending_file="$(install_pending_file)"
-  if read_install_pending "$pending_file"; then
-    pending_present=1
-    pending_de="$INSTALL_PENDING_DE"
-    pending_update="$INSTALL_PENDING_UPDATE"
   fi
   if [[ "$choices_kind" != "not-recorded" || $pending_present -eq 1 || -e "$HOME/.wayland-session" || -L "$HOME/.wayland-session" ||
     -e "$HOME/.xinitrc" || -L "$HOME/.xinitrc" ]]; then
@@ -1539,7 +1550,7 @@ doctor_check_pam() {
         -e "$GNOME_SESSION_TYPE_DEST" || -L "$GNOME_SESSION_TYPE_DEST" ]]; }; then
       # As --update decides (start_update_run): pacman's log can rule out a merge.
       if login_file_replaced_by_package 1 && { login_pacnew_logged 1 || [[ $? -ne 1 ]]; }; then
-        if [[ -n "$saved_de" && "$de" == "$saved_de" ]]; then
+        if [[ -n "$saved_de" && "$de" == "$saved_de" && -z "$DIAG_UNFINISHED_DE" ]]; then
           printf -v diag_msg '%s appears replaced by package upgrade while %s.pacnew exists — restore with: %s%s or %s %s' \
             "$LOGIN_FILE" "$LOGIN_FILE" "$update_cmd" "$home_wait" "$install_cmd" "$(pam_restore_hint "$de" "$pam_expected")"
         else
@@ -2011,10 +2022,12 @@ run_doctor() {
     [[ $dm_record_blocks -eq 1 || -z "$dm_unmask" ]] || dm_wait=" once ${home_wait:+the Home directory check passes and }$dm_unmask is unmasked"
   fi
 
-  local de="" saved_keyring="" choices_no_keyring=0 installed_any=0
+  local de="" saved_keyring="" choices_no_keyring=0 installed_any=0 DIAG_UNFINISHED_DE=""
   doctor_check_choices
 
   local saved_de="$de"
+  # From here on it names only a desktop other than the saved one: --update refuses until that install is finished.
+  [[ "$DIAG_UNFINISHED_DE" != "$saved_de" ]] || DIAG_UNFINISHED_DE=""
   # --fix passes its resolved desktop in $2, which can differ from the install choice reported above.
   de="${2:-$de}"
   local fix_de_arg="" refresh_cmd="$update_cmd$home_wait"
@@ -2026,6 +2039,13 @@ run_doctor() {
     refresh_cmd="$install_cmd --no-packages$fix_de_arg${dm_wait:-$home_wait}"
   fi
   recover_cmd+="$home_wait"
+  if [[ -n "$DIAG_UNFINISHED_DE" ]]; then
+    # --recover stops while that desktop's programs are missing, as after a stopped package step; the install adds them.
+    if [[ -z "$de" ]] && ! (validate_repair_target_de --recover "$DIAG_UNFINISHED_DE") >/dev/null 2>&1; then
+      recover_cmd="$install_cmd --de <id>${dm_wait:-$home_wait}"
+    fi
+    refresh_cmd="$recover_cmd"
+  fi
   local template="" expected_mode="" active_launcher=""
   local wl="$HOME/.wayland-session" xi="$HOME/.xinitrc"
   doctor_check_session

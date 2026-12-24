@@ -1211,6 +1211,15 @@ if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM .pacnew: FAIL"* || "$doc_out" != *"PA
   doctor_ok=0
   doctor_report+=" pacnew-replaced rc=$doc_rc out=[$doc_out];"
 fi
+# --update, which refuses while a switch to another desktop is unfinished, is not named then.
+printf 'de=i3\nupdate=0\n' >"$doctor_state/lightxdm/install-pending"
+doc_switch_out="$(run_doctor_cmd --doctor 2>&1)" || true
+rm "$doctor_state/lightxdm/install-pending"
+if [[ "$doc_out" != *"exists — restore with: $doctor_update_cmd or $CMD_INSTALL --pam-only --de gnome)"* ||
+  "$doc_switch_out" != *"exists — restore with: $CMD_INSTALL --pam-only --de gnome)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" pacnew-replaced-switch out=[$doc_switch_out] without the marker=[$doc_out];"
+fi
 # As --update decides: a pacman log that reaches back past the backup and pam-login-base, shows no .pacnew since and
 # shows an upgrade of the login file's package (the stub's pambase) logged within a minute after the file's ctime (a
 # silent upgrade of a file cleaned by hand) leaves only the waiting .pacnew; a .pacnew logged since, an earlier one

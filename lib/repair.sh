@@ -12,9 +12,13 @@ validate_repair_target_de() {
     local INSTALL_PENDING_DE="" INSTALL_PENDING_UPDATE="" INSTALL_PENDING_STARTED=""
     if read_install_pending &&
       [[ "$INSTALL_PENDING_UPDATE" == 0 && -n "$INSTALL_PENDING_DE" && "$INSTALL_PENDING_DE" != "$target_de" ]]; then
-      local pending_cmd=""
+      local pending_cmd="" does="restores the saved de=$target_de"
+      case "$caller_flag" in
+        --fix) does="repairs the saved de=$target_de and leaves a working launcher as it is, even one that starts de=$INSTALL_PENDING_DE; to put the files of de=$target_de back: $(script_cmd install.sh) --recover" ;;
+        --resume-autostart) does="checks the launcher for the saved de=$target_de and rewrites no dotfile" ;;
+      esac
       pending_cmd="$(install_de_command "$(script_cmd install.sh)" "$INSTALL_PENDING_DE")"
-      log "Note: an install for de=$INSTALL_PENDING_DE did not finish; $caller_flag restores the saved de=$target_de. To finish the switch instead: $pending_cmd $PENDING_OPTIONS_NOTE"
+      log "Note: an install for de=$INSTALL_PENDING_DE did not finish; $caller_flag $does. To finish the switch instead: $pending_cmd $PENDING_OPTIONS_NOTE"
     fi
   fi
   if is_builtin_de_id "$target_de"; then
