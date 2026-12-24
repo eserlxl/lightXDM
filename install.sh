@@ -1343,7 +1343,7 @@ warn_screen_lock() {
   fi
 }
 
-# Print the post-install completion summary and screen-lock warnings, reading install_main's
+# Print the post-install completion summary, screen-lock and console-keymap warnings, reading install_main's
 # and main's locals through dynamic scope. Declares only scratch locals.
 print_install_summary() {
   local unlock_summary="Auto-unlock is set"
@@ -1525,6 +1525,14 @@ EOF
   fi
 
   warn_screen_lock
+
+  # Not autologin_active: only the keyring step sets it, and a run with --no-keyring skips that step.
+  local keymap_note="" autologin_note="" session_type=x11
+  [[ $is_wayland -eq 0 ]] || session_type=wayland
+  if [[ "${UPDATE_RUN:-0}" != 1 && "$install_login" != --autologin ]] &&
+    ! check_console_keymap keymap_note "$de" "$session_type" && ! check_active_autologin_dropin autologin_note; then
+    log "WARNING: You type the password on TTY1 with the console keymap: $keymap_note"
+  fi
 }
 
 # Run the live installation steps and own the EXIT trap lifecycle, reading and writing

@@ -2330,6 +2330,47 @@ else
   fail "main's paused summary for a marker rm cannot delete:$paused_odd_report"
 fi
 
+# The install that moves the password prompt to TTY1 warns once when the console keymap does not fit the desktop. No warning
+# for a keymap that fits, for --update, for an account that does not own the login, and for a TTY1 without a password prompt.
+keymap_dir="$TMP_DIR/summary keymap"
+mkdir -p "$keymap_dir/home/.config/lightxdm" "$AUTOLOGIN_DROPIN_DIR"
+printf 'KEYMAP=us\n' >"$keymap_dir/us.conf"
+printf 'KEYMAP=de-latin1\n' >"$keymap_dir/de.conf"
+printf 'Section "InputClass"\n  Option "XkbLayout" "de"\nEndSection\n' >"$keymap_dir/x11.conf"
+printf '[Layout]\nLayoutList=de\n' >"$keymap_dir/kxkbrc"
+printf '#!/bin/sh\nexec true\n' >"$keymap_dir/home/.config/lightxdm/.wayland-session-mywl"
+printf '%s\n' "$((EUID + 2000))" >"$keymap_dir/other-owner"
+keymap_want="=> WARNING: You type the password on TTY1 with the console keymap: console keymap 'us' differs from desktop layout 'de'"
+keymap_want+=" — fix with: sudo localectl --no-convert set-keymap de"
+keymap_report=""
+# <warnings>|<console keymap>|<autologin on?>|<owner file>|<options>; the last run updates what the ones before it installed.
+for keymap_case in "1|us|off||--de i3" "1|us|off||--de plasma --no-keyring" "0|de|off||--de i3" \
+  "0|us|off||--de mywl" "0|us|off|other-owner|--de i3" "0|us|off||--no-keyring --autologin --de i3" \
+  "0|us|on||--de i3" "0|us|on||--no-keyring --de i3" "0|us|off||--update"; do
+  IFS='|' read -r keymap_warns keymap_console keymap_autologin keymap_owner keymap_options <<<"$keymap_case"
+  read -ra keymap_args <<<"$keymap_options"
+  [[ "$keymap_options" == --update ]] || keymap_args+=(--no-packages)
+  [[ $keymap_autologin == off ]] ||
+    printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I xterm\n' >"$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf"
+  keymap_rc=0
+  keymap_out="$(HOME="$keymap_dir/home" USER=testuser VCONSOLE_CONF="$keymap_dir/$keymap_console.conf" \
+    X11_KEYBOARD_CONF="$keymap_dir/x11.conf" KXKB_CONF="$keymap_dir/kxkbrc" \
+    MACHINE_OWNER_FILE="${keymap_owner:+$keymap_dir/}${keymap_owner:-$MACHINE_OWNER_FILE}" \
+    run_main_with_stubs "$bash_stub_dir:$sudo_pw_dir" "${keymap_args[@]}" 2>&1)" || keymap_rc=$?
+  rm -f -- "$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf"
+  if [[ $keymap_rc -ne 0 || "$(grep -cFx -- "$keymap_want" <<<"$keymap_out")" -ne $keymap_warns ||
+    "$(grep -c 'console keymap' <<<"$keymap_out")" -ne $keymap_warns ]]; then
+    keymap_report+=" [$keymap_case rc=$keymap_rc out=$keymap_out]"
+  fi
+done
+rm -rf "$keymap_dir"
+rmdir -- "$AUTOLOGIN_DROPIN_DIR"
+if [[ -z "$keymap_report" ]]; then
+  pass "main warns once when the console keymap of the new TTY1 password prompt does not fit the desktop"
+else
+  fail "main's console keymap warning:$keymap_report"
+fi
+
 # A PAM line that existed before install survives uninstall
 if [[ $can_unshare -eq 0 ]]; then
   skip "uninstall.sh keeps a PAM line that existed before install (unshare -r unavailable)"
