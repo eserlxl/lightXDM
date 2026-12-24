@@ -409,6 +409,14 @@ if [[ $run_rc -ne 0 && "$run_out" == *"a password is required"* ]]; then
 else
   fail "the second user's sudo -n true was not refused for a password (rc=$run_rc): $run_out"
 fi
+
+# Whoever can open a file can hold its lock and keep every command of the owner waiting.
+run_as "$other_user" flock -xn /etc/lightxdm/lock true
+if [[ $run_rc -ne 0 && "$run_out" == *"Permission denied"* && "$(stat -c '%a %u' /etc/lightxdm/lock)" == "600 $test_uid" ]]; then
+  pass "the second user cannot hold the lock of the shared login settings"
+else
+  fail "the second user can open /etc/lightxdm/lock, or it does not belong to $test_user (rc=$run_rc): $run_out"
+fi
 configure_gnome_session_type gnome "$test_user"
 pam_session_matrix() {
   python - "$test_user" "$other_user" "$right_pw" <<'PY'
@@ -579,7 +587,7 @@ fi
 
 # cmp is in diffutils, which the base image lacks; sha256sum is in coreutils.
 if [[ "$(sha256sum </etc/pam.d/login)" == "$(sha256sum <"$orig_login")" &&
-  ! -e "$GNOME_SESSION_TYPE_DEST" && ! -e /etc/lightxdm/owner-uid &&
+  ! -e "$GNOME_SESSION_TYPE_DEST" && ! -e /etc/lightxdm/owner-uid && ! -e /etc/lightxdm/lock &&
   ! -e "$PAM_KEYRING_STATE" && ! -e "$PAM_LOGIN_BASE_STATE" ]]; then
   pass "uninstall.sh restores /etc/pam.d/login byte-identical to original and removes lightXDM state files"
 else

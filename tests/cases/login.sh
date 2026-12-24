@@ -1679,6 +1679,9 @@ EOF
   chmod +x "$machine/bin/systemctl"
   local install=(bash "$REPO_ROOT/install.sh")
   "${fixture[@]}" TEST_DM=sddm.service "${install[@]}" --de xfce --no-packages || return 1
+  # Every account can open the directory and lock it. Only the lock file counts, and it is closed to them.
+  [[ "$(command -p stat -c %a -- "$state/lock")" == 600 ]] || return 1
+  "${fixture[@]}" TEST_DM=sddm.service flock -x "$state" "${install[@]}" --pam-only --de xfce || return 1
 
   # exec makes the coprocess PID the installer itself. The pipes synchronize
   # at start_update_run without sleeps or a child process holding the lock.
@@ -1705,8 +1708,8 @@ EOF
   expect_busy "${install[@]}" --fix --de gnome || return 1
   expect_busy "${install[@]}" --pam-only --de gnome || return 1
   expect_busy "${install[@]}" --login-mode autologin || return 1
-  # An independently opened directory on stdin confers no lock.
-  expect_busy bash "$lm_case/sim/enable-autologin.sh" --disable <"$state" || return 1
+  # An independently opened lock file on stdin confers no lock.
+  expect_busy bash "$lm_case/sim/enable-autologin.sh" --disable <"$state/lock" || return 1
   expect_busy bash "$lm_case/sim/uninstall.sh" --keyring-only || return 1
   if [[ $can_unshare -eq 1 ]]; then
     expect_busy TARGET_HOME="$machine/home" STUB_HOME_UID="$EUID" unshare -r bash "$REPO_ROOT/uninstall.sh" || return 1
@@ -1721,6 +1724,67 @@ EOF
     grep -Fxq "$PAM_GNOME_KEYRING_AUTH" "$login" && grep -Fxq "$gnome_marker" "$login" &&
     cmp -s "$login.lightxdm.bak" "$TMP_DIR/gnome-original"
 )
+# A first install that stopped early leaves the lock file to its account. Another account's first install takes the
+# same file over through sudo, but not while somebody holds it.
+machine_lock_takeover_case() (
+  local machine="$TMP_DIR/machine-lock-takeover" state inode out kind rc
+  mkdir -p "$machine/bin"
+  # Root is not bound by the modes that stand for "belongs to another account" here.
+  cat >"$machine/bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+[[ "${1:-}" != -n ]] || shift
+[[ "${1:-}" != -v ]] || exit 0
+[[ "$*" != *"$LOCK_DIR/lock"* ]] || chmod u+rwx "$LOCK_DIR" "$LOCK_DIR/lock"
+rc=0
+"$@" || rc=$?
+[[ -s "$LOCK_DIR.chown" ]] || chmod 000 "$LOCK_DIR/lock"
+exit "$rc"
+EOF
+  cat >"$machine/bin/chown" <<'EOF'
+#!/usr/bin/env bash
+[[ "$*" != "-- $STUB_UID $LOCK_DIR/lock" ]] || echo taken >>"$LOCK_DIR.chown"
+EOF
+  cat >"$machine/bin/systemctl" <<'EOF'
+#!/bin/bash
+[[ "$1" != is-enabled || "$2" != getty@tty1.service ]] || echo enabled
+EOF
+  chmod +x "$machine/bin"/*
+  for kind in free held; do
+    state="$machine/$kind/etc/lightxdm"
+    mkdir -p "$state" "$machine/$kind/home"
+    cp "$TMP_DIR/gnome-original" "$machine/$kind/etc/login"
+    : >"$state/lock"
+    inode="$(command -p stat -c %i -- "$state/lock")"
+    if [[ "$kind" == held ]]; then
+      exec 9<"$state/lock"
+      flock -xn 9 || return 1
+    fi
+    chmod 000 "$state/lock"
+    chmod 555 "$state"
+    rc=0
+    out="$(env -u SUDO_USER -u SUDO_UID HOME="$machine/$kind/home" USER=testuser XDG_STATE_HOME="$machine/$kind/home/.local/state" \
+      MACHINE_OWNER_FILE="$state/owner-uid" DM_STATE_FILE="$state/disabled-display-managers" \
+      LOGIN_FILE="$machine/$kind/etc/login" PAM_KEYRING_STATE="$state/pam-keyring" PAM_LOGIN_BASE_STATE="$state/pam-login-base" \
+      GNOME_SESSION_TYPE_DEST="$state/gnome-session-type.conf" OVERRIDE_DIR="$machine/$kind/getty.d" \
+      AUTOLOGIN_DROPIN_DIR="$machine/$kind/getty.d" DISPLAY_MANAGER_LINK="$machine/$kind/display-manager.service" \
+      POLKIT_RULE="$machine/$kind/polkit" LOCK_DIR="$state" STUB_UID="$EUID" PATH="$machine/bin:$STUB_BIN:$PATH" \
+      bash "$REPO_ROOT/install.sh" --de xfce --no-packages </dev/null 9<&- 2>&1)" || rc=$?
+    chmod u+rwx "$state" "$state/lock"
+    if [[ "$kind" == free ]]; then
+      [[ $rc -eq 0 && -s "$state.chown" && "$(<"$state/owner-uid")" == "$EUID" &&
+        "$(command -p stat -c %i -- "$state/lock")" == "$inode" ]] || { echo "free: rc=$rc out=$out"; return 1; }
+    else
+      [[ $rc -eq 1 && ! -e "$state.chown" && ! -e "$state/owner-uid" &&
+        "$out" == *"Cannot lock the machine login configuration in $state."*"--set-owner <user>"* ]] || { echo "held: rc=$rc out=$out"; return 1; }
+    fi
+  done
+)
+if output="$(machine_lock_takeover_case 2>&1)"; then
+  pass "a first install takes over the lock file another account left behind, but not while somebody holds it"
+else
+  fail "lock file of a stopped first install (output=$output)"
+fi
+
 if output="$(machine_login_lock_case 2>&1)"; then
   pass "a live update excludes machine login changes and releases its lock on termination, preserving PAM and rollback records"
 else

@@ -130,7 +130,7 @@ printf 'not-a-unit\n' >"$dm_blk_lock_case/dm-bad"
 : >"$STUB_LOG"
 dm_blk_lock_rc=0
 dm_blk_lock_out="$(
-  flock -x "$dm_blk_lock_case/owner" \
+  flock -x "$dm_blk_lock_case/owner/lock" \
     env -u SUDO_USER -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
       HOME="$dm_blk_lock_case/home" TARGET_HOME="$dm_blk_lock_case/home" \
       MACHINE_OWNER_FILE="$dm_blk_lock_case/owner/owner-uid" \

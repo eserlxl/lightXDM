@@ -1142,7 +1142,7 @@ assert not any("Would release machine login ownership" in a for a in d["actions"
   : >"$STUB_LOG"
   lock_rc=0
   lock_out="$(
-    flock -x "$lock_case/owner" \
+    flock -x "$lock_case/owner/lock" \
       env -u SUDO_USER -u SUDO_UID -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
         HOME="$lock_case/home" TARGET_HOME="$lock_case/home" \
         PATH="$fail_bin:$STUB_BIN:$PATH" \

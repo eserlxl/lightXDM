@@ -1617,6 +1617,11 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
   exported. `install_main` declares its own `local DESKTOP_USER`, which `resolve_desktop_user` writes.
 - **Owner state:** the module reads `EUID`, `SUDO_USER`, `MACHINE_OWNER_FILE`, `MACHINE_OWNER_UID` and
   `OWNER_NOTE`; `lib/common.sh` declares or writes the last three.
+- **Lock:** `lock_machine_owner` (`lib/common.sh`) locks the file `lock` beside the owner record, never the
+  directory, because any account that can open a file can hold its lock. The file has mode 0600 and belongs to
+  the machine login owner. `claim_install_owner` creates it, or takes over one that a stopped first install
+  left, through `sudo`; `set_machine_owner` puts a new file in its place when the owner changes; a full
+  uninstall removes it with the record.
 - **Polkit rule:** `machine_login_is_fresh` checks `POLKIT_RULE` (default
   `/etc/polkit-1/rules.d/49-nopasswd.rules`) with `is_lightxdm_polkit_rule`. A historical lightXDM rule,
   a `.lightxdm.bak` backup or a `.lightxdm.absent` marker needs explicit adoption with `--set-owner`; an

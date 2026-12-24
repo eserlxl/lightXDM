@@ -213,19 +213,21 @@ login_actor_uid() {
   fi
 }
 
-# Hold the directory exclusively from planning through publication. A login-mode
-# helper receives the same open file description on stdin across sudo. flock on
+# Hold the lock file exclusively from planning through publication. Only root and the machine
+# login owner can open it: whoever can open a file can hold its lock and keep the others waiting.
+# A login-mode helper receives the same open file description on stdin across sudo. flock on
 # that description keeps the existing lock and also checks a direct caller's fd.
 lock_machine_owner() {
-  local dir="${MACHINE_OWNER_FILE%/*}" rc=0
-  if [[ -d "$dir" ]] && root_controls_owner_path "$dir"; then
-    if [[ "$dir" -ef /dev/stdin ]]; then
+  local dir="${MACHINE_OWNER_FILE%/*}" file="${MACHINE_OWNER_FILE%/*}/lock" rc=0
+  if [[ -d "$dir" ]] && root_controls_owner_path "$dir" &&
+    { [[ -e "$file" ]] || (umask 077; : >>"$file") 2>/dev/null; } && [[ -r "$file" ]]; then
+    if [[ "$file" -ef /dev/stdin ]]; then
       exec {owner_lock_fd}<&0 </dev/null || return 1
     else
-      exec {owner_lock_fd}<"$dir" || return 1
+      exec {owner_lock_fd}<"$file" || return 1
     fi
     flock -xn "$owner_lock_fd" || rc=$?
-    if [[ $rc -eq 0 && "$dir" -ef "/dev/fd/$owner_lock_fd" ]]; then
+    if [[ $rc -eq 0 && "$file" -ef "/dev/fd/$owner_lock_fd" ]]; then
       inspect_machine_owner
       return
     fi
@@ -236,7 +238,7 @@ lock_machine_owner() {
       return 1
     fi
   fi
-  log "Cannot lock the machine login configuration in $dir. Retry the command."
+  log "Cannot lock the machine login configuration in $dir. Retry the command. If that does not help, run: sudo $(script_cmd install.sh) --set-owner <user>"
   return 1
 }
 

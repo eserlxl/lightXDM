@@ -157,13 +157,17 @@ claim_install_owner() {
   local dir="${MACHINE_OWNER_FILE%/*}"
   [[ ${claim_pending:-0} -eq 1 ]] || return 0
   claim_pending=0
-  if [[ ! -d "$dir" ]]; then
-    # For a possible first install, create the lock directory before reading PAM or the rollback records.
+  if [[ ! -r "$dir/lock" && ! -w "$dir" ]]; then
+    # For a possible first install, create the lock file before reading PAM or the rollback records.
     check_root || return 1
     # shellcheck disable=SC2154  # non_interactive is install_main's local
     authenticate_sudo "$non_interactive" "$DESKTOP_USER"
     sudo_ready=1
-    sudo install -d -m755 -- "$dir" || return 1
+    [[ -d "$dir" ]] || sudo install -d -m755 -- "$dir" || return 1
+    # An install that stopped early may have left the file to another account. Take it over only while nobody
+    # holds it; lock_machine_owner reports every failure.
+    # shellcheck disable=SC2016  # expanded by the inner root shell
+    sudo sh -c 'umask 077; exec flock -xn "$1" chown -- "$2" "$1"' _ "$dir/lock" "$install_uid" || true
   fi
   lock_machine_owner || return 1
   shared_login=0 claim_owner=0
@@ -244,7 +248,10 @@ set_machine_owner() {
   (( (8#$mode & 0555) == 0555 )) || chmod a+rx -- "$dir" || return 1
   if [[ "$MACHINE_OWNER_UID" != "$uid" ]]; then
     write_machine_owner "$uid" || return 1
+    # The owner before may still have the old lock file open.
+    rm -f -- "$dir/lock" && (umask 077; : >"$dir/lock") || return 1
   fi
+  chown -- "$uid" "$dir/lock" || return 1
   mode="$(stat -c %a -- "$MACHINE_OWNER_FILE")" || return 1
   (( (8#$mode & 0444) == 0444 )) || chmod a+r -- "$MACHINE_OWNER_FILE" || return 1
   log "Machine login owner: UID $uid."

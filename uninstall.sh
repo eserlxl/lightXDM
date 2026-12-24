@@ -607,8 +607,8 @@ main() {
     exit 0
   fi
 
-  # Save the owner record path and lock fd before the autologin subshell re-applies common.sh.
-  local owner_file="$MACHINE_OWNER_FILE" lock_fd="$owner_lock_fd"
+  # Save the owner record path before the autologin subshell re-applies common.sh.
+  local owner_file="$MACHINE_OWNER_FILE"
   # Remove the autologin drop-in and any legacy lightXDM-written override.conf (OVERRIDE_DIR
   # selects the getty@tty1 drop-in directory); a failed daemon-reload stops the uninstall.
   (
@@ -666,10 +666,10 @@ main() {
   moved_display_manager_hint "${re_enabled[@]}" >&2 || true
   if [[ ${#failed[@]} -eq 0 ]]; then
     if [[ $home_cleanup_status -eq 0 ]]; then
-      rm -f -- "$owner_file"
+      rm -f -- "$owner_file" "${owner_file%/*}/lock"
     fi
-    # Keep the directory used for flock, including between uninstall and a fresh install.
-    if [[ ! "$dm_dir" -ef "/dev/fd/$lock_fd" ]]; then
+    # Keep the directory of the owner record.
+    if [[ ! "$dm_dir" -ef "${owner_file%/*}" ]]; then
       rmdir --ignore-fail-on-non-empty "$dm_dir" 2>/dev/null || true
     fi
   fi

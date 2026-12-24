@@ -2291,7 +2291,11 @@ EOF
 printf '%s\n' "$*" >>"${SET_OWNER_SUDO_LOG:?}"
 exit 99
 EOF
-  chmod +x "$bin/getent" "$bin/sudo"
+  cat >"$bin/chown" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >"$HOME/chown.log"
+EOF
+  chmod +x "$bin/getent" "$bin/sudo" "$bin/chown"
 
   if [[ $EUID -eq 0 ]]; then
     root_runner=(bash "$REPO_ROOT/install.sh")
@@ -2542,12 +2546,15 @@ EOF
     "$(command -p stat -c %a -- "$owner")" != "644" ||
     "$err" != *"Machine login owner: unassigned."* ||
     "$err" != *"Machine login owner: UID 1001."* ||
+    "$(command -p stat -c %a -- "$dir/lock")" != 600 || "$(<"$root/home/chown.log")" != "-- 1001 $dir/lock" ||
     -n "$temps" || -s "$sudo_log" ]]; then
-    echo "live initial assign: rc=$rc out=$out err=$err temps=$temps"
+    echo "live initial assign: rc=$rc out=$out err=$err temps=$temps chown=$(<"$root/home/chown.log")"
     return 1
   fi
 
   before_inode="$(command -p stat -c %i -- "$owner")"
+  # The owner before keeps the old lock file open; a lock on it must not count any more.
+  exec 8<"$dir/lock"
   run_set_owner root "$owner" --set-owner alice
   after_inode="$(command -p stat -c %i -- "$owner")"
   temps="$(find "$dir" -maxdepth 1 -name '.owner-uid.*' 2>/dev/null | tr '\n' ' ')"
@@ -2567,10 +2574,13 @@ EOF
     "$(<"$owner")" != "1002" || "$(command -p stat -c %a -- "$owner")" != "644" ||
     "$err" != *"Machine login owner: UID 1001 (alice)."* ||
     "$err" != *"Machine login owner: UID 1002."* ||
+    "$dir/lock" -ef /dev/fd/8 || "$(command -p stat -c %a -- "$dir/lock")" != 600 ||
+    "$(<"$root/home/chown.log")" != "-- 1002 $dir/lock" ||
     -n "$temps" || -s "$sudo_log" ]]; then
-    echo "live transfer to bob: rc=$rc inodes=$before_inode/$after_inode out=$out err=$err temps=$temps"
+    echo "live transfer to bob: rc=$rc inodes=$before_inode/$after_inode out=$out err=$err temps=$temps chown=$(<"$root/home/chown.log")"
     return 1
   fi
+  exec 8<&-
 
   # %z: a run with nothing to change must not touch the modes either.
   before_inode="$(command -p stat -c '%i %z' -- "$dir" "$owner")"

@@ -49,7 +49,7 @@ To go back to an older version, run `sudo lightxdm-uninstall` while the newer ve
 
 ### Shared login settings
 
-The first full install on a clean machine records the desktop account's numeric UID in the root-owned `/etc/lightxdm/owner-uid`. That account manages login PAM, the TTY1 getty and autologin, and the record of disabled display managers. Run `lightxdm-install --de <id> --dry-run` or `lightxdm-update --dry-run` to see who owns these settings and which changes your account would make.
+The first full install on a clean machine records the desktop account's numeric UID in the root-owned `/etc/lightxdm/owner-uid`. That account manages login PAM, the TTY1 getty and autologin, and the record of disabled display managers. `/etc/lightxdm/lock` keeps two commands from changing these settings at the same time; only that account and root can open it. Run `lightxdm-install --de <id> --dry-run` or `lightxdm-update --dry-run` to see who owns these settings and which changes your account would make.
 
 From then on you type your password on TTY1 with the keymap of the text console. The end of the owner's install warns when that keymap does not fit the keyboard layout it finds for the desktop, and names the `localectl` command. It looks only where some desktops keep their layout, so no warning does not prove that the two fit.
 

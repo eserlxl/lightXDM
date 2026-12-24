@@ -644,8 +644,9 @@ EOF
     cmp -s "${login}.lightxdm.bak" "$TMP_DIR/gnome-original" || return 1
 
   STUB_SYSTEMCTL_FAIL_UNIT=sddm.service second_uninstall && return 1
-  [[ "$(<"$owner")" == "$second" && "$(<"$dm")" == sddm.service ]] || return 1
+  [[ "$(<"$owner")" == "$second" && "$(<"$dm")" == sddm.service && -f "${owner%/*}/lock" ]] || return 1
   second_uninstall || return 1
+  [[ ! -e "${owner%/*}/lock" ]] || return 1
   for file in "${shared[@]}"; do
     [[ "$file" == "$login" || ! -e "$file" ]] || return 1
   done

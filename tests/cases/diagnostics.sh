@@ -4271,6 +4271,8 @@ doctor_second_account_case() (
   printf '#!/usr/bin/env bash\n[[ "$1 $2" == "passwd testuser" ]] || exit 2\nprintf "testuser:x:%s:%s::%%s:/bin/bash\\n" "$HOME"\n' \
     "$actor" "$actor" >"$bin/getent"
   chmod +x "$bin/sudo" "$bin/getent"
+  # unshare -r maps one UID only, so the real chown cannot hand the lock file over.
+  cp "$STUB_BIN/chown" "$bin/chown"
   # $1: owner UID to record; $2: row of --doctor; $3: row of --status
   expect_rows() {
     local got json

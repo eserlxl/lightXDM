@@ -1037,6 +1037,7 @@ reset_pam_tp_fixture() {
   chmod 755 "$pam_tp_etc/lightxdm"
   printf '%s\n' "$((EUID == 0 ? 1000 : EUID))" >"$pam_tp_etc/lightxdm/owner-uid"
   chmod 644 "$pam_tp_etc/lightxdm/owner-uid"
+  : >"$pam_tp_etc/lightxdm/lock"
   write_stock_login "$pam_tp_etc/pam.d/login.lightxdm.bak"
   cp -- "$pam_tp_etc/pam.d/login.lightxdm.bak" "$pam_tp_etc/pam.d/login"
   printf '%s\n%s\n' "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" >>"$pam_tp_etc/pam.d/login"
@@ -2308,7 +2309,7 @@ for pam_tp_o_seam in publish configure_pam update_install_choices_keyring config
       run_pam_tp_env env TMPDIR="$pam_tp_o_row/tmp" PAM_TP_FAIL="$pam_tp_o_seam" PAM_TP_LOCK_LOG="$pam_tp_o_row/lock" PAM_TP_MARK="$pam_tp_o_row/mark" bash -c '
         source "$1"
         shift
-        probe() { if flock -xn "${MACHINE_OWNER_FILE%/*}" true; then echo free; else echo held; fi >>"$PAM_TP_LOCK_LOG"; }
+        probe() { if flock -xn "${MACHINE_OWNER_FILE%/*}/lock" true; then echo free; else echo held; fi >>"$PAM_TP_LOCK_LOG"; }
         eval "orig_$(declare -f publish_login_pam_file)"
         publish_login_pam_file() {
           probe
