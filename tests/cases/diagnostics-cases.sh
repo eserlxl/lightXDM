@@ -3448,16 +3448,21 @@ owner_state_caller="$((EUID == 0 ? 1000 : EUID))"
 owner_state_other="$((owner_state_caller + 1))"
 
 # Put the doctor fixture and the per-case owner record in state $1: owner, secondary, unassigned, fresh,
-# unsafe, invalid or unreadable.
+# unsafe, invalid or unreadable. Exports FAKE_SDDM_STATE: the callers run in a subshell.
 owner_state_setup() {
   reset_doctor_gnome_fixture
   rm -rf -- "$owner_state_dir"
   mkdir -p "${owner_state_file%/*}"
   chmod 755 "${owner_state_file%/*}"
+  export FAKE_SDDM_STATE=disabled
   case "$1" in
     owner) printf '%s\n' "$owner_state_caller" >"$owner_state_file" ;;
-    secondary)
-      printf '%s\n' "$owner_state_other" >"$owner_state_file"
+    secondary | unassigned)
+      if [[ "$1" == secondary ]]; then
+        printf '%s\n' "$owner_state_other" >"$owner_state_file"
+      else
+        FAKE_SDDM_STATE=enabled
+      fi
       # A broken shared PAM keyring line, a home-only Default keyring warning and a symlinked rollback copy.
       sed -i '/pam_gnome_keyring\.so auto_start/d' "$doctor_etc/pam.d/login"
       mkdir -p "$doctor_home/.local/share/keyrings"
@@ -3511,7 +3516,10 @@ d = json.loads(os.environ["OS_JSON"])
 f, caller, other, cmd = os.environ["OS_FILE"], os.environ["OS_CALLER"], os.environ["OS_OTHER"], os.environ["OS_CMD"]
 dirname = os.path.dirname(f)
 lines = txt.splitlines()
-scope = f" — owner-managed: only the machine login owner (UID {other}) can apply this"
+scopes = {
+    "secondary": f" — owner-managed: only the machine login owner (UID {other}) can apply this",
+    "unassigned": " — see Machine login owner first: lightXDM changes no shared login settings until an owner is recorded",
+}
 
 if mode == "status":
     uid = {"owner": int(caller), "secondary": int(other)}.get(state)
@@ -3573,9 +3581,15 @@ else:
     for c in shared_rows:
         gated = c["name"] in ("Display managers", "Autologin") or (
             c["name"].startswith("PAM ") and c["name"] not in ("PAM rollback copy", "PAM earlier rollback copy"))
-        assert c["detail"].endswith(scope) == (state == "secondary" and gated), c
-        assert (scope in txt) == (state == "secondary"), txt
-    if state == "secondary":
+        for scoped, scope in scopes.items():
+            assert c["detail"].endswith(scope) == (state == scoped and gated), c
+    for scoped, scope in scopes.items():
+        assert (scope in txt) == (state == scoped), txt
+    if state == "unassigned":
+        dms = [c for c in d["checks"] if c["name"] == "Display managers" and c["status"] == "fail"]
+        assert len(dms) == 1 and f"Display managers: FAIL ({dms[0]['detail']})" in lines, dms
+    if state in scopes:
+        scope = scopes[state]
         pam = [c for c in d["checks"] if c["name"] == "PAM keyring" and c["status"] == "fail"]
         assert len(pam) == 1 and f"PAM keyring: FAIL ({pam[0]['detail']})" in lines, pam
         names = {c["name"]: c for c in shared_rows}
@@ -3625,7 +3639,7 @@ doctor_owner_state_case() (
     owner_state_run "$state" --doctor --json || return 1
     [[ ! -f "$owner_state_file" ]] || chmod 644 "$owner_state_file"
     case "$state" in
-      owner | unassigned | fresh | unreadable) want_rc=0 ;;
+      owner | fresh | unreadable) want_rc=0 ;;
       *) want_rc=1 ;;
     esac
     if [[ $txt_rc -ne $want_rc || $residue_rc -ne $want_rc ]] ||
@@ -3641,9 +3655,9 @@ doctor_owner_state_case() (
 )
 owner_state_out=""
 if owner_state_out="$(doctor_owner_state_case 2>&1)"; then
-  pass "install.sh --doctor [--json] reports the machine login owner state, scopes shared-state remedies for secondary users, and stays silent for the owner"
+  pass "install.sh --doctor [--json] reports the machine login owner state, scopes shared-state remedies for secondary users, sends them to the owner row first while no owner is recorded, and stays silent for the owner"
 else
-  fail "install.sh --doctor [--json] reports the machine login owner state, scopes shared-state remedies for secondary users, and stays silent for the owner: $owner_state_out"
+  fail "install.sh --doctor [--json] reports the machine login owner state, scopes shared-state remedies for secondary users, sends them to the owner row first while no owner is recorded, and stays silent for the owner: $owner_state_out"
 fi
 rm -rf -- "$owner_state_dir"
 rm -f -- "$doctor_dir/residue.err"

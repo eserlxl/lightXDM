@@ -6,7 +6,8 @@
 # Emit a diagnostic check as prose immediately when $1==0, or buffer (name, status, detail) when $1==1.
 diag_record_check() {
   local json_mode="$1" name="$2" status="$3" detail="$4" prose_override="${5-}"
-  # run_doctor sets DIAG_OWNER_SCOPE for a secondary user: only the machine login owner can apply shared-state remedies.
+  # run_doctor sets DIAG_OWNER_SCOPE for a secondary user, as only the machine login owner can apply shared-state remedies,
+  # and while an installed machine has no owner, as nobody can apply them then.
   if [[ -n "${DIAG_OWNER_SCOPE:-}" && ( "$status" == warn || "$status" == fail ) ]]; then
     case "$name" in
       # Their sudo rm / sudo mv remedies are not gated by the owner check.
@@ -2053,6 +2054,8 @@ run_doctor() {
       if [[ $owner_fresh_rc -eq 1 ]]; then
         diag_record_check "$json_mode" "Machine login owner" "warn" "unassigned while lightXDM state is present; adopt it with: sudo $install_cmd --set-owner <user>"
         warnings=$((warnings + 1))
+        # True for a remedy that needs no owner too (sudo systemctl disable).
+        DIAG_OWNER_SCOPE=" — see Machine login owner first: lightXDM changes no shared login settings until an owner is recorded"
       fi
       ;;
     unknown-needs-root)
