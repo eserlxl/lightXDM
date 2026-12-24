@@ -3992,6 +3992,43 @@ else
   fail "copy_dotfiles on failed edit save (status=$status, output=$output)"
 fi
 
+# An explicit install of a Wayland desktop drops the pending update of ~/.xinitrc, which starts no session any more, and
+# leaves ~/.xinitrc itself alone. A preview and --update keep the file; one that cannot be removed is a warning.
+wl_drop_home="$TMP_DIR/wl_drop_home"
+wl_drop_new="$wl_drop_home/.xinitrc.lightxdm-new"
+wl_drop_report=""
+mkdir -p "$wl_drop_home"
+wl_drop_run() {
+  # shellcheck disable=SC2016  # expand inside the child shell so install.sh owns errexit
+  env -u SHELLOPTS -u SUDO_USER -u XDG_STATE_HOME -u XDG_CONFIG_HOME HOME="$wl_drop_home" PATH="$STUB_BIN:$PATH" USER=testuser \
+    bash -c 'source "$1/install.sh"; UPDATE_RUN="$2"; copy_dotfiles "$3" "$4"' bash "$REPO_ROOT" "$1" "$2" "${3:-0}" 2>&1
+}
+output="$(wl_drop_run 0 xfce)" || wl_drop_report+=" [xfce install: $output]"
+printf '# my xinitrc edit\n' >>"$wl_drop_home/.xinitrc"
+cp -- "$wl_drop_home/.xinitrc" "$TMP_DIR/wl_drop_xinitrc"
+install -m755 "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$wl_drop_new"
+output="$(wl_drop_run 0 plasma 1)" || wl_drop_report+=" [preview: $output]"
+[[ -f "$wl_drop_new" && ! -e "$wl_drop_home/.wayland-session" ]] || wl_drop_report+=" [preview changed the home: $(ls -A "$wl_drop_home")]"
+output="$(wl_drop_run 0 plasma)" || wl_drop_report+=" [plasma install: $output]"
+[[ ! -e "$wl_drop_new" && -x "$wl_drop_home/.wayland-session" ]] || wl_drop_report+=" [plasma install: files=$(ls -A "$wl_drop_home") output=$output]"
+output="$(env -u SUDO_USER -u XDG_STATE_HOME HOME="$wl_drop_home" PATH="$STUB_BIN:$PATH" bash "$REPO_ROOT/install.sh" --dotfile-updates diff 2>&1)" ||
+  wl_drop_report+=" [--dotfile-updates diff failed]"
+[[ "$output" == *"No pending *.lightxdm-new dotfile updates found."* ]] || wl_drop_report+=" [--dotfile-updates diff: $output]"
+install -m755 "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$wl_drop_new"
+output="$(wl_drop_run 1 plasma)" || wl_drop_report+=" [--update: $output]"
+[[ -f "$wl_drop_new" ]] || wl_drop_report+=" [--update dropped the file: $output]"
+rm -f -- "$wl_drop_new"
+mkdir -- "$wl_drop_new"
+output="$(wl_drop_run 0 plasma)" || wl_drop_report+=" [install over a file that stays: $output]"
+[[ "$output" == *"=> WARNING: could not remove $wl_drop_new; remove it by hand."* ]] || wl_drop_report+=" [no warning: $output]"
+rmdir -- "$wl_drop_new"
+cmp -s -- "$wl_drop_home/.xinitrc" "$TMP_DIR/wl_drop_xinitrc" || wl_drop_report+=" [~/.xinitrc changed]"
+if [[ -z "$wl_drop_report" ]]; then
+  pass "an explicit install of a Wayland desktop drops the pending update of ~/.xinitrc; a preview and --update keep it"
+else
+  fail "pending update of ~/.xinitrc and a Wayland desktop:$wl_drop_report"
+fi
+
 # A persistently masked TTY1 getty must be unmasked before enabling autologin.
 if [[ $EUID -eq 0 ]]; then
   masked_runner=(bash)

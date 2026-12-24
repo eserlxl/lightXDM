@@ -478,6 +478,10 @@ copy_dotfiles() {
         wayland_templates=("$user_home"/.config/lightxdm/.wayland-session-* "${wayland_templates[@]}")
       fi
       copy_dotfile "$preview" 755 "$template" "$user_home/.wayland-session" "${wayland_templates[@]}" || return
+      # An explicit install drops the pending update of ~/.xinitrc, which starts no session now. ~/.xinitrc itself stays.
+      if [[ "${UPDATE_RUN:-0}" != 1 && $preview -eq 0 ]]; then
+        rm -f -- "$user_home/.xinitrc.lightxdm-new" || log "WARNING: could not remove $user_home/.xinitrc.lightxdm-new; remove it by hand."
+      fi
     else
       local xinitrc_templates=("$SCRIPT_DIR"/dotfiles/.xinitrc-*)
       if [[ -e "$user_home/.xinitrc.lightxdm.bak" || -L "$user_home/.xinitrc.lightxdm.bak" ||
