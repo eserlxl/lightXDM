@@ -1862,9 +1862,11 @@ case "$cmd:$LM_FAULT" in
   chmod:stage) [[ "$1" != 644 || "${!#}" != "$OVERRIDE_DIR/"* ]] || fail=1 ;;
   mv:rename) [[ "${!#}" != "$OVERRIDE_DIR/lightxdm-autologin.conf" ]] || fail=1 ;;
   mv:pam-rename) [[ "${!#}" != "${LOGIN_FILE%/*}/stack" ]] || fail=1 ;;
+  # The rollback and its mv both get the signal, as from a Ctrl-C to the foreground group.
+  mv:second-signal) [[ ! -e "$LM_INJECTED" ]] || kill -s TERM "$PPID" "$$" ;;
   mv:restore) [[ ! -e "$LM_INJECTED" || "${!#}" != "$OVERRIDE_DIR/lightxdm-autologin.conf" ]] || fail=1 ;;
   rm:pam) [[ "${!#}" != "$PAM_KEYRING_STATE" ]] || fail=1 ;;
-  systemctl:sigterm) if [[ "$1" == daemon-reload ]]; then echo reload >>"$LM_RELOADS"; if [[ ! -e "$LM_INJECTED" ]]; then touch "$LM_INJECTED"; kill -s TERM "$PPID"; fi; fi ;;
+  systemctl:sigterm | systemctl:second-signal) if [[ "$1" == daemon-reload ]]; then echo reload >>"$LM_RELOADS"; if [[ ! -e "$LM_INJECTED" ]]; then touch "$LM_INJECTED"; kill -s TERM "$PPID"; fi; fi ;;
   systemctl:*reload | systemctl:rollback | systemctl:restore)
     if [[ "$1" == daemon-reload ]]; then
       echo reload >>"$LM_RELOADS"
@@ -1889,7 +1891,7 @@ EOF
     echo "$output"
     return 1
   fi
-  if [[ "$fault" == *reload || "$fault" == rollback || "$fault" == sigterm ]]; then
+  if [[ "$fault" == *reload || "$fault" == rollback || "$fault" == sigterm || "$fault" == second-signal ]]; then
     [[ "$(<"$LM_RELOADS")" == $'reload\nreload' ]] || { echo "$output"; return 1; }
     if [[ "$fault" == rollback && "$output" != *"rollback failed to reload"* ]]; then
       echo "$output"
@@ -1911,7 +1913,7 @@ EOF
     [[ "$pam/stack" -ef "$lm_case/original-stack" && "$(stat -c %a -- "$pam/stack")" == 640 ]] &&
     cmp -- "$choices" "$lm_case/choices.before"
 )
-for lm_fault in stage rename pam-rename pam reload offline-reload rollback restore sigterm; do
+for lm_fault in stage rename pam-rename pam reload offline-reload rollback restore sigterm second-signal; do
   if output="$(autologin_switch_failure_case "$lm_fault" 2>&1)"; then
     if [[ "$lm_fault" == restore ]]; then
       pass "autologin rollback reports the saved original when it cannot restore the drop-in"

@@ -392,6 +392,8 @@ restore_autologin_file() {
 # The snapshots sit beside their destinations so a rollback can restore each one by rename.
 finish_autologin_switch() {
   local rc="$1" i file saved getty_restored=1
+  # Ignored, not caught: the mv and rm below inherit it, so a second Ctrl-C to the whole foreground group stops nothing.
+  trap '' HUP INT TERM
   # A same-directory rename consumes the staged file, even if interrupted as mv finishes.
   if [[ -e "$staged_override" ]]; then
     restore_count=0
