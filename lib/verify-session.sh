@@ -446,8 +446,8 @@ run_verify_session() {
       keyring_reason="${keyring_reason//$'\n'/ }"
       keyring_status="fail"
       keyring_detail="$keyring_backend collection '$keyring_collection' is unavailable: ${keyring_reason:-unknown error}"
-      if [[ "$keyring_backend" == kwallet && -n "${PAM_KWALLET5_LOGIN:-}" ]]; then
-        # PAM did its part and waits for this program, which many sessions do not start.
+      if [[ "$keyring_backend" == kwallet && -n "${PAM_KWALLET5_LOGIN:-}" ]] && ! is_builtin_de_id "$de"; then
+        # PAM did its part and waits for this program, which many sessions do not start; Plasma starts it itself.
         keyring_fix="start /usr/lib/pam_kwallet_init in this session (to start it at every login, see $(doc_path kwallet-autounlock.md))"
       else
         keyring_fix="check the D-Bus user session and PAM keyring setup with: $install_cmd --doctor (restore with: $install_cmd $(pam_restore_hint "$de" "$keyring_backend"))"

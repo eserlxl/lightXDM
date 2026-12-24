@@ -568,11 +568,17 @@ PY
     fail "--verify-session --json unset + unavailable (status=$vs_status, err=$(cat "$vs_dir/json.err"), out=$vs_output)"
   fi
 
-  # 4b) An unavailable KWallet: PAM_KWALLET5_LOGIN shows that PAM did its part, so the fix is the helper nobody started.
+  # 4b) An unavailable KWallet: PAM_KWALLET5_LOGIN shows that PAM did its part, so the fix is the helper nobody started,
+  # except on Plasma, which starts the helper itself.
+  vs_custom_home="$vs_dir/home-sway"
+  mkdir -p "$vs_custom_home/state/lightxdm" "$vs_custom_home/.config/lightxdm"
+  printf 'de=sway\nno_packages=1\nkeyring=kwallet\n' >"$vs_custom_home/state/lightxdm/install-choices"
+  printf '#!/usr/bin/env bash\nexec sway\n' >"$vs_custom_home/.config/lightxdm/.wayland-session-sway"
   vs_kw_ok=1
   vs_kw_report=""
   # Whether the fix names the helper, the home (its desktop's keyring), and the variable.
-  for vs_kw_case in "10 $vs_plasma_home PAM_KWALLET5_LOGIN=/run/user/1000/kwallet5.socket" "01 $vs_plasma_home -uPAM_KWALLET5_LOGIN" \
+  for vs_kw_case in "10 $vs_custom_home PAM_KWALLET5_LOGIN=/run/user/1000/kwallet5.socket" "01 $vs_custom_home -uPAM_KWALLET5_LOGIN" \
+    "01 $vs_plasma_home PAM_KWALLET5_LOGIN=/run/user/1000/kwallet5.socket" "01 $vs_plasma_home -uPAM_KWALLET5_LOGIN" \
     "01 $vs_gnome_home PAM_KWALLET5_LOGIN=/run/user/1000/kwallet5.socket"; do
     read -r vs_kw_want vs_kw_home vs_kw_env <<<"$vs_kw_case"
     for vs_kw_mode in "" --json; do
@@ -594,16 +600,12 @@ PY
     done
   done
   if [[ $vs_kw_ok -eq 1 ]]; then
-    pass "--verify-session names pam_kwallet_init for an unavailable KWallet only when PAM_KWALLET5_LOGIN is set"
+    pass "--verify-session names pam_kwallet_init for an unavailable KWallet only in a custom session with PAM_KWALLET5_LOGIN set"
   else
     fail "--verify-session unavailable KWallet fix:$vs_kw_report"
   fi
 
   # 5) Custom .wayland-session template implies wayland and uses saved keyring=kwallet.
-  vs_custom_home="$vs_dir/home-sway"
-  mkdir -p "$vs_custom_home/state/lightxdm" "$vs_custom_home/.config/lightxdm"
-  printf 'de=sway\nno_packages=1\nkeyring=kwallet\n' >"$vs_custom_home/state/lightxdm/install-choices"
-  printf '#!/usr/bin/env bash\nexec sway\n' >"$vs_custom_home/.config/lightxdm/.wayland-session-sway"
   : >"$vs_dir/loginctl.log"
   : >"$ck_dir/busctl.log"
   set +e
