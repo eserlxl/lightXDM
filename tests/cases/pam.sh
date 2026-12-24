@@ -1747,6 +1747,72 @@ else
   fail "--pam-only --take-pacnew keyring-enabled hook reminder (note_rc=$pam_tp_f5_note_rc kr_cmd=$pam_tp_f5_kr_cmd dry_ok=$pam_tp_f5_dry_ok dry_rc=$pam_tp_f5_dry_rc live_ok=$pam_tp_f5_live_ok live_rc=$pam_tp_f5_live_rc base=$pam_tp_f5_base vs $pam_tp_f5_v2_sum choices=$pam_tp_f5_choices dry=$pam_tp_f5_dry_out live=$pam_tp_f5_live_out)"
 fi
 
+# (f6) Without --keyring or --no-keyring, the takeover for the saved desktop leaves keyring unlock off while it is off and
+# names the command that switches it on. Every other row writes the lines of its backend and says nothing about it.
+pam_tp_f6_report=""
+pam_tp_f6_note="=> Keyring unlock stays off (--no-keyring). To switch it on, run: $CMD_INSTALL"
+pam_tp_f6_lines() { grep -E 'pam_gnome_keyring|pam_kwallet5' "$pam_tp_etc/pam.d/login" || true; }
+# Each row: name|saved choices|options of the run|options of the named command (none: no note)|backend of the lines
+for pam_tp_f6_row in "GNOME|de=gnome no_packages=1 no_keyring=1||--pam-only|gnome" \
+  "saved desktop typed|de=plasma no_packages=1 no_keyring=1|--de plasma|--pam-only|kwallet" \
+  "custom|de=my-wm no_packages=1 no_keyring=1||--pam-only --keyring <backend>|gnome" \
+  "custom with a backend|de=my-wm no_packages=1 keyring=kwallet no_keyring=1||--pam-only --keyring kwallet|kwallet" \
+  "custom, --keyring typed|de=my-wm no_packages=1 no_keyring=1|--keyring kwallet||kwallet" \
+  "unlock removed|de=i3 no_packages=1 no_keyring=0||--pam-only|gnome" \
+  "unlock removed, nothing saved about it|de=gnome no_packages=1||--pam-only|gnome" \
+  "unlock on|de=plasma no_packages=1 no_keyring=0|||kwallet" "unlock on, nothing saved about it|de=i3 no_packages=1|||gnome" \
+  "another desktop|de=i3 no_packages=1 no_keyring=1|--de plasma||kwallet" "no saved choices||--de i3||gnome"; do
+  IFS='|' read -r pam_tp_f6_case pam_tp_f6_choices pam_tp_f6_opts pam_tp_f6_named pam_tp_f6_backend <<<"$pam_tp_f6_row"
+  read -r -a pam_tp_f6_args <<<"--pam-only --take-pacnew $pam_tp_f6_opts"
+  reset_pam_tp_fixture
+  mkdir -p "$pam_tp_state/lightxdm"
+  [[ -z "$pam_tp_f6_choices" ]] || tr ' ' '\n' <<<"$pam_tp_f6_choices" >"$pam_tp_state/lightxdm/install-choices"
+  # No keyring line and no record, as uninstall.sh --keyring-only and a --no-keyring install of v1.1.0 leave it.
+  [[ "$pam_tp_f6_case" != "unlock removed"* ]] || cp -- "$pam_tp_etc/pam.d/login.lightxdm.bak" "$pam_tp_etc/pam.d/login"
+  pam_tp_f6_want="$PAM_GNOME_KEYRING_AUTH"$'\n'"$PAM_GNOME_KEYRING_SESSION"
+  [[ "$pam_tp_f6_backend" == gnome ]] || pam_tp_f6_want="$PAM_KWALLET_AUTH"$'\n'"$PAM_KWALLET_SESSION"
+  pam_tp_f6_rc=0
+  pam_tp_f6_dry="$(run_pam_tp_install "${pam_tp_f6_args[@]}" --dry-run 2>&1)" || pam_tp_f6_rc=$?
+  [[ ! -s "$pam_tp_sudo_log" ]] || pam_tp_f6_rc+=", preview used sudo"
+  pam_tp_f6_out="$(run_pam_tp_install "${pam_tp_f6_args[@]}" 2>&1)" || pam_tp_f6_rc+=", live $?"
+  if [[ -z "$pam_tp_f6_named" ]]; then
+    [[ "$pam_tp_f6_dry$pam_tp_f6_out" != *"Keyring unlock stays off"* && "$pam_tp_f6_dry" == *"${pam_tp_f6_want%%$'\n'*}"* ]] ||
+      pam_tp_f6_rc+=", wrong preview or a note"
+  else
+    pam_tp_f6_named="${pam_tp_f6_named/<backend>/<gnome|kwallet>}"
+    for pam_tp_f6_text in "$pam_tp_f6_dry" "$pam_tp_f6_out"; do
+      [[ $'\n'"$pam_tp_f6_text"$'\n' == *$'\n'"$pam_tp_f6_note $pam_tp_f6_named"$'\n'* ]] || pam_tp_f6_rc+=", no note"
+    done
+    [[ "$pam_tp_f6_dry" == *"PAM keyring: skipped (--no-keyring)"* ]] || pam_tp_f6_rc+=", wrong preview"
+    [[ -z "$(pam_tp_f6_lines)" ]] || pam_tp_f6_rc+=", keyring lines written"
+    [[ "$(<"$pam_tp_state/lightxdm/install-choices")" == "${pam_tp_f6_choices// /$'\n'}" ]] || pam_tp_f6_rc+=", choices changed"
+    # The named command does what the note says.
+    read -r -a pam_tp_f6_args <<<"${pam_tp_f6_named/<gnome|kwallet>/gnome}"
+    run_pam_tp_install "${pam_tp_f6_args[@]}" >/dev/null 2>&1 || pam_tp_f6_rc+=", named command $?"
+    grep -Fxq 'no_keyring=0' "$pam_tp_state/lightxdm/install-choices" || pam_tp_f6_rc+=", unlock still off"
+  fi
+  [[ "$(pam_tp_f6_lines)" == "$pam_tp_f6_want" ]] || pam_tp_f6_rc+=", wrong lines"
+  [[ "$pam_tp_f6_case" != GNOME ]] || grep -Fxq -- "$GNOME_PAM_MARKER" "$pam_tp_etc/pam.d/login" || pam_tp_f6_rc+=", no GNOME block"
+  if [[ "$pam_tp_f6_rc" != 0 || -e "$pam_tp_etc/pam.d/login.pacnew" ]]; then
+    pam_tp_f6_report+=" [$pam_tp_f6_case: rc=$pam_tp_f6_rc dry=$pam_tp_f6_dry live=$pam_tp_f6_out]"
+  fi
+done
+# An account that does not own the login is refused; the note and its command would not help it.
+reset_pam_tp_fixture
+mkdir -p "$pam_tp_state/lightxdm"
+printf 'de=i3\nno_packages=1\nno_keyring=1\n' >"$pam_tp_state/lightxdm/install-choices"
+printf '54321\n' >"$pam_tp_etc/lightxdm/owner-uid"
+pam_tp_f6_rc=0
+pam_tp_f6_out="$(run_pam_tp_install --pam-only --take-pacnew 2>&1)" || pam_tp_f6_rc=$?
+if [[ $pam_tp_f6_rc -ne 1 || "$pam_tp_f6_out" != *"requires the machine login owner"* || "$pam_tp_f6_out" == *"Keyring unlock stays off"* ]]; then
+  pam_tp_f6_report+=" [not the owner: rc=$pam_tp_f6_rc live=$pam_tp_f6_out]"
+fi
+if [[ -z "$pam_tp_f6_report" ]]; then
+  pass "--pam-only --take-pacnew keeps keyring unlock off for the saved desktop while it is off, and only then"
+else
+  fail "--pam-only --take-pacnew while keyring unlock is off or on:$pam_tp_f6_report"
+fi
+
 # (g) .pacnew sha256 differs from packaged mtree digest: refuses live and in --dry-run, files byte-identical, no rollback copy
 reset_pam_tp_fixture
 write_tp_pacnew "$pam_tp_etc/pam.d/login.pacnew" "tampered util-linux v2"
@@ -2257,6 +2323,7 @@ pam_tp_o2_take() { # the exit status and the output go to pam_tp_o2_rc and pam_t
 }
 # Each row: name|saved choices|options of the run|options of the named command|backend whose lines the login file ends with
 for pam_tp_o2_row in "saved no-keyring|de=i3 no_packages=1 no_keyring=1|--no-keyring|--de i3 --no-keyring|" \
+  "saved no-keyring, not typed|de=i3 no_packages=1 no_keyring=1||--de i3 --no-keyring|" \
   "unsaved no-keyring|de=i3 no_packages=1|--no-keyring|--de i3 --no-keyring|" "unsaved keyring|de=i3 no_packages=1||--de i3|gnome" \
   "other desktop|de=i3 no_packages=1|--de plasma|--de plasma|kwallet" "GNOME, no saved choices||--de gnome --no-keyring|--de gnome --no-keyring|" \
   "custom desktop|de=i3 no_packages=1|--de my-wm --keyring kwallet|--de my-wm --keyring kwallet|kwallet" \

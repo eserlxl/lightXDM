@@ -898,6 +898,7 @@ Options:
                     lightXDM's lines back and remove the .pacnew last, only when the login file differs
                     from its original backup (or recorded base) solely by lightXDM's lines; refuses with
                     a diff or reason otherwise (preview with --pam-only --take-pacnew --dry-run).
+                    Keyring unlock stays off when the saved choices of that desktop hold --no-keyring
                     Verifies .pacnew against the owning package's mtree sha256 and keeps the previous login file at /etc/pam.d/login.lightxdm-pre-pacnew
   --status          show the current lightXDM configuration, login-shell hook state, dotfile state, PAM state (including
                     stale-non-gnome in --json when a current-user GNOME block remains on a non-GNOME desktop), disabled
@@ -2502,6 +2503,17 @@ install_main() {
       fi
       exit 1
     fi
+  fi
+
+  # The packaged file has none of lightXDM's lines, so a takeover would switch keyring unlock that is off back on.
+  if [[ $take_pacnew -eq 1 && $pam_only_saved -eq 1 && $no_keyring -eq 0 && -z "$keyring" && $shared_login -eq 1 &&
+    -n "$(keyring_off_opt)" ]]; then
+    local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
+    read_install_choices || true
+    no_keyring=1
+    local keyring_on_opts="--pam-only"
+    is_builtin_de_id "$de" || keyring_on_opts+=" --keyring ${SAVED_CHOICES_KEYRING:-<gnome|kwallet>}"
+    log "Keyring unlock stays off (--no-keyring). To switch it on, run: $(script_cmd install.sh) $keyring_on_opts"
   fi
 
   # The install writes dotfiles under $HOME: refuse an unsafe one before the preview and before sudo.
