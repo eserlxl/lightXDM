@@ -493,6 +493,57 @@ if [[ $doc_rc -ne 0 || "$doc_out" != *"Login shell auto-start: ok (/usr/bin/fish
   doctor_report+=" valid-fish rc=$doc_rc out=[$doc_out];"
 fi
 
+# A syntax error in the login file of zsh or fish is named in that shell's own words, with or without lightXDM's block and through
+# a link; a sound file, a file zsh does not read and a machine without the shell get no such row.
+for doc_syntax in "zsh|.zprofile|if true; then|runs nothing from there on" \
+  "fish|.config/fish/config.fish|if [ -f ~/.bashrc ]; then|runs nothing of the file"; do
+  IFS='|' read -r doc_syntax_shell doc_syntax_rel doc_syntax_line doc_syntax_effect <<<"$doc_syntax"
+  command -v "$doc_syntax_shell" >/dev/null 2>&1 || continue
+  doc_syntax_file="$doctor_home/$doc_syntax_rel"
+  doc_syntax_parse=("$doc_syntax_shell" -f -n)
+  [[ "$doc_syntax_shell" != fish ]] || doc_syntax_parse=(fish --no-config -n)
+  for doc_syntax_form in own block link sound helper unread no-shell; do
+    [[ "$doc_syntax_form" != unread || "$doc_syntax_shell" == zsh ]] || continue
+    reset_doctor_gnome_fixture
+    mkdir -p "$doctor_home/.config/fish"
+    [[ "$doc_syntax_form" != block ]] || FAKE_SHELL="/usr/bin/$doc_syntax_shell" run_doctor_cmd --setup-shell "$doc_syntax_shell" >/dev/null 2>&1
+    if [[ "$doc_syntax_form" == sound ]]; then
+      bash "$REPO_ROOT/install.sh" --shell-snippet "$doc_syntax_shell" >"$doc_syntax_file"
+    else
+      printf '%s\n' "$doc_syntax_line" >>"$doc_syntax_file"
+    fi
+    if [[ "$doc_syntax_form" == link ]]; then
+      mv -- "$doc_syntax_file" "$doctor_home/linked-login-file"
+      ln -s -- "$doctor_home/linked-login-file" "$doc_syntax_file"
+    fi
+    [[ "$doc_syntax_form" != helper ]] || printf 'if true; then\n' >"$doctor_home/.gpg-agent-gnome"
+    [[ "$doc_syntax_form" != unread ]] || printf 'ZDOTDIR=~/.config/zsh\n' >"$doctor_home/.zshenv"
+    doc_syntax_path=""
+    [[ "$doc_syntax_form" != no-shell ]] || doc_syntax_path="$doctor_nox_bin"
+    doc_rc=0
+    doc_out="$(DOCTOR_PATH="$doc_syntax_path" FAKE_SHELL="/usr/bin/$doc_syntax_shell" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+    doc_syntax_got="$(grep '^Shell syntax:' <<<"$doc_out")" || :
+    doc_syntax_err="$(LC_ALL=C "${doc_syntax_parse[@]}" "$doc_syntax_file" 2>&1)" || :
+    doc_syntax_want="Invalid $doc_syntax_shell syntax in $doc_syntax_file: ${doc_syntax_err//$'\n'/ } — repair the line it names; until then $doc_syntax_shell $doc_syntax_effect)"
+    case "$doc_syntax_form" in
+      sound | unread | no-shell) doc_syntax_want="" ;;
+      helper)
+        # One row for both: --recover repairs the first file and not the second.
+        [[ "$doc_syntax_got" != "Shell syntax: FAIL (Invalid Bash syntax in $doctor_home/.gpg-agent-gnome: "*" — inspect or restore with: $CMD_INSTALL --recover; $doc_syntax_want" ]] ||
+          doc_syntax_got="$doc_syntax_want"
+        ;;
+      *) doc_syntax_want="Shell syntax: FAIL ($doc_syntax_want" ;;
+    esac
+    if [[ "$doc_syntax_got" != "$doc_syntax_want" || ( -n "$doc_syntax_want" && ( $doc_rc -ne 1 || -z "$doc_syntax_err" ) ) ||
+      ( "$doc_syntax_form" == block && "$doc_out" != *"Doctor: FAIL (1 issue(s)"* ) ]]; then
+      doctor_ok=0
+      doctor_report+=" syntax-$doc_syntax_shell-$doc_syntax_form rc=$doc_rc want=[$doc_syntax_want] out=[$doc_out];"
+    fi
+  done
+done
+reset_doctor_gnome_fixture
+mkdir -p "$doctor_home/.config/fish"
+
 # A start block of the user's own is not cleared by a second one: the advice names the file and what to remove first. For
 # bash nothing has to go first, as --recover replaces the whole file and keeps the present one.
 printf 'eval "exec startx"\n' | tee "$doctor_home/.zprofile" "$doctor_home/.config/fish/config.fish" >"$doctor_home/.bash_profile"

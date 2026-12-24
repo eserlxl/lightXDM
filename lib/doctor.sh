@@ -739,7 +739,7 @@ keyring_predates_password_change() {
 # Helper Bash syntax and login-shell auto-start hook checks, updating run_doctor's locals
 # through dynamic scope.
 doctor_check_login_hooks() {
-  local syntax_file="" syntax_err="" syntax_issues=()
+  local syntax_file="" syntax_err="" syntax_issues=() syntax_detail=""
   for syntax_file in "$HOME/.bash_profile" "$HOME/.gpg-agent-gnome" "$HOME/.gpg-agent-kwallet"; do
     if [[ -f "$syntax_file" && -r "$syntax_file" ]]; then
       if ! syntax_err="$(LC_ALL=C bash -O extglob -n -- "$syntax_file" 2>&1)"; then
@@ -750,15 +750,35 @@ doctor_check_login_hooks() {
   if [[ ${#syntax_issues[@]} -gt 0 ]]; then
     local syntax_joined=""
     printf -v syntax_joined '%s; ' "${syntax_issues[@]}"
-    printf -v diag_msg '%s — inspect or restore with: %s' "${syntax_joined%; }" "$recover_cmd"
-    diag_record_check "$json_mode" "Shell syntax" "fail" "$diag_msg"
-    issues=$((issues + 1))
+    printf -v syntax_detail '%s — inspect or restore with: %s' "${syntax_joined%; }" "$recover_cmd"
   fi
 
   local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_PATH=""
   local SHELL_HOOK_STATUS_DISPLAY="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
   inspect_shell_hook_status
   local login_shell="$SHELL_HOOK_STATUS_LOGIN_SHELL"
+  # The zsh or fish login file belongs to the user and --recover never touches it, so its part names the line to repair.
+  # shortcut: zsh accepts some open constructs without a word, such as a here-document without its end; only zsh could tell.
+  local parser=() syntax_effect=""
+  case "$SHELL_HOOK_STATUS_KIND" in
+    zsh)
+      # When a zshenv file sets ZDOTDIR, zsh reads another file than this one.
+      unseen_zdotdir_note >/dev/null || parser=(zsh -f -n)
+      syntax_effect="zsh runs nothing from there on"
+      ;;
+    fish) parser=(fish --no-config -n) syntax_effect="fish runs nothing of the file" ;;
+  esac
+  if [[ ${#parser[@]} -gt 0 && -f "$SHELL_HOOK_STATUS_PATH" && -r "$SHELL_HOOK_STATUS_PATH" ]] &&
+    command -v "${parser[0]}" >/dev/null 2>&1 &&
+    ! syntax_err="$(LC_ALL=C "${parser[@]}" "$SHELL_HOOK_STATUS_PATH" 2>&1)"; then
+    printf -v diag_msg 'Invalid %s syntax in %s: %s — repair the line it names; until then %s' \
+      "${parser[0]}" "$SHELL_HOOK_STATUS_PATH" "${syntax_err//$'\n'/ }" "$syntax_effect"
+    syntax_detail+="${syntax_detail:+; }$diag_msg"
+  fi
+  if [[ -n "$syntax_detail" ]]; then
+    diag_record_check "$json_mode" "Shell syntax" "fail" "$syntax_detail"
+    issues=$((issues + 1))
+  fi
   if [[ $installed_any -eq 1 ]]; then
     local doc_hook_kind="$SHELL_HOOK_STATUS_KIND" doc_env_name="" doc_env_val="" doc_hook_display="$SHELL_HOOK_STATUS_DISPLAY"
     # For a refused home (unset, not a directory, or a link main did not follow) the Home directory check says
