@@ -339,8 +339,8 @@ PY
   rm -rf "$past_dir"
 fi
 
-# Recorded installed-dotfiles hashes: editing or deleting ~/.config/lightxdm templates does not
-# archive lightXDM's unedited dotfiles, while pre-existing ~/.wayland-session is still backed up.
+# Recorded installed-dotfiles hashes: editing a ~/.config/lightxdm template does not archive lightXDM's
+# unedited dotfiles, deleting it does, and pre-existing ~/.wayland-session is still backed up.
 rec_dir="$TMP_DIR/recorded_dotfiles_case"
 mkdir -p "$rec_dir"
 
@@ -357,10 +357,10 @@ for state_case in relative remembered supplied; do
     fi
     mkdir -p "$ZDOTDIR" "$state_fixture/write" "$state_fixture/read" "$state_fixture/caller"
     cd "$state_fixture/write" || exit 1
-    printf '# installed custom launcher\n' >"$HOME/.xinitrc"
-    : >"$HOME/.xinitrc.lightxdm.absent"
+    printf '# installed older profile\n' >"$HOME/.bash_profile"
+    : >"$HOME/.bash_profile.lightxdm.absent"
     printf '# keep my profile\n' >"$ZDOTDIR/.zprofile"
-    save_install_choices i3 1 && record_dotfile "$HOME/.xinitrc" && apply_shell_hook zsh >/dev/null || exit 1
+    save_install_choices i3 1 && record_dotfile "$HOME/.bash_profile" && apply_shell_hook zsh >/dev/null || exit 1
     [[ ! -e relative && -f "$state/installed-dotfiles" && -f "$state/installed-shell-hooks" ]] || exit 1
     printf '1\n' >"$state/startx-attempts"
     cd "$state_fixture/read" || exit 1
@@ -385,11 +385,11 @@ removed = {f["path"] for f in state["files"] if f["status"] == "remove"}
 for name in ("installed-dotfiles", "install-choices", "startx-attempts", "installed-shell-hooks"):
     assert f"{sys.argv[2]}/{name}" in removed, removed
 PY
-    [[ -f "$state/startx-attempts" && -f "$HOME/.xinitrc" ]] || exit 1
+    [[ -f "$state/startx-attempts" && -f "$HOME/.bash_profile" ]] || exit 1
     # shellcheck disable=SC2016  # The child shell runs the same target-user cleanup as the live uninstall.
     HOME="$state_fixture/caller" bash -ec 'source "$1/uninstall.sh"; target_uid=$EUID; target_gid=$(id -g); uninstall_home' \
       _ "$REPO_ROOT" >/dev/null || exit 1
-    [[ ! -e "$HOME/.xinitrc" && ! -e "$HOME/.xinitrc.lightxdm-edited" && ! -e "$HOME/.lightxdm-state-home" &&
+    [[ ! -e "$HOME/.bash_profile" && ! -e "$HOME/.bash_profile.lightxdm-edited" && ! -e "$HOME/.lightxdm-state-home" &&
       "$(<"$HOME/custom zsh/.zprofile")" == '# keep my profile' && ! -e relative ]] || exit 1
     if [[ "$state_case" == remembered ]]; then
       [[ "$(<"$state/unrelated/file")" == keep && ! -e "$state/installed-dotfiles" && ! -e "$state/install-choices" &&
@@ -412,6 +412,10 @@ printf '#!/bin/sh\nexec dwm # v1\n' >"$rec_home1/.config/lightxdm/.xinitrc-dwm"
   export USER="testuser"
   unset XDG_STATE_HOME
   copy_dotfiles dwm >/dev/null
+  save_install_choices dwm 1
+  # Only a start script has a template that the user can delete.
+  printf '# an older profile\n' >"$HOME/.bash_profile"
+  record_dotfile "$HOME/.bash_profile"
 )
 printf '#!/bin/sh\nexec dwm # v2\n' >"$rec_home1/.config/lightxdm/.xinitrc-dwm"
 rec_v2_hash="$(sha256sum < "$rec_home1/.config/lightxdm/.xinitrc-dwm")"
@@ -421,6 +425,12 @@ rec_v2_hash="$(sha256sum < "$rec_home1/.config/lightxdm/.xinitrc-dwm")"
   unset XDG_STATE_HOME
   copy_dotfiles dwm >/dev/null
 )
+if [[ "$(sha256sum <"$rec_home1/.xinitrc")" == "$rec_v2_hash" ]] && ! compgen -G "$rec_home1/.*.lightxdm-edited*" >/dev/null &&
+  cmp -s "$rec_home1/.bash_profile" "$REPO_ROOT/dotfiles/.bash_profile"; then
+  pass "copy_dotfiles replaces unedited custom-template ~/.xinitrc after template edit without .lightxdm-edited"
+else
+  fail "copy_dotfiles recorded custom-template reinstall after an edit ($(ls -A "$rec_home1"))"
+fi
 rm -f "$rec_home1/.config/lightxdm/.xinitrc-dwm"
 (
   export HOME="$rec_home1"
@@ -428,11 +438,10 @@ rm -f "$rec_home1/.config/lightxdm/.xinitrc-dwm"
   unset XDG_STATE_HOME
   copy_dotfiles xfce >/dev/null
 )
-if [[ -f "$rec_home1/.xinitrc" && ! -e "$rec_home1/.xinitrc.lightxdm-edited" ]] &&
-  ! compgen -G "$rec_home1/.xinitrc.lightxdm-edited*" >/dev/null &&
-  [[ "$rec_v2_hash" != "$(sha256sum < "$REPO_ROOT/dotfiles/.xinitrc-xfce")" ]] &&
+if [[ "$(compgen -G "$rec_home1/.*.lightxdm-edited*")" == "$rec_home1/.xinitrc.lightxdm-edited" ]] &&
+  [[ "$rec_v2_hash" == "$(sha256sum < "$rec_home1/.xinitrc.lightxdm-edited")" ]] &&
   cmp -s "$rec_home1/.xinitrc" "$REPO_ROOT/dotfiles/.xinitrc-xfce"; then
-  pass "copy_dotfiles replaces unedited custom-template ~/.xinitrc after template edit or deletion without .lightxdm-edited"
+  pass "copy_dotfiles saves an unedited custom-template ~/.xinitrc as .lightxdm-edited after template deletion"
 else
   fail "copy_dotfiles recorded custom-template reinstall ($(ls -A "$rec_home1"))"
 fi
@@ -474,11 +483,57 @@ rm -f "$rec_home3/.config/lightxdm/.wayland-session-sway"
   copy_dotfiles xfce >/dev/null
 )
 if [[ ! -e "$rec_home3/.wayland-session" && -f "$rec_home3/.wayland-session.lightxdm.absent" ]] &&
-  ! compgen -G "$rec_home3/.wayland-session.lightxdm-edited*" >/dev/null; then
-  pass "copy_dotfiles X11 switch removes lightXDM-installed ~/.wayland-session after user template deletion without .lightxdm-edited"
+  [[ "$(compgen -G "$rec_home3/.*.lightxdm-edited*")" == "$rec_home3/.wayland-session.lightxdm-edited" ]] &&
+  cmp -s "$rec_home3/.wayland-session.lightxdm-edited" <(printf '#!/bin/sh\nexec sway # v1\n'); then
+  pass "copy_dotfiles X11 switch saves lightXDM-installed ~/.wayland-session as .lightxdm-edited after user template deletion"
 else
   fail "copy_dotfiles Wayland-to-X11 switch after template deletion ($(ls -A "$rec_home3"))"
 fi
+
+# --update and --dotfile-updates accept put other text over the last copy of a deleted template, too. The text goes into one
+# copy, or into none while the backup of the user's original or an earlier copy holds it. The template of the saved desktop
+# says nothing about a script that names another desktop, as after --recover --de dwm.
+for rec_way in update accept backed-up copied other-desktop; do
+  rec_home="$rec_dir/home_last_$rec_way"
+  mkdir -p "$rec_home/.config/lightxdm"
+  printf '#!/bin/sh\nexec startxfce4 # mine\n' >"$rec_home/.config/lightxdm/.xinitrc-xfce"
+  [[ "$rec_way" != backed-up ]] || cp "$rec_home/.config/lightxdm/.xinitrc-xfce" "$rec_home/.xinitrc"
+  status=0
+  output="$(
+    exec 2>&1
+    export HOME="$rec_home" USER=testuser
+    unset XDG_STATE_HOME
+    copy_dotfiles xfce && save_install_choices xfce 1 && mv "$HOME/.config/lightxdm/.xinitrc-xfce" "$HOME/mine" || exit 1
+    if [[ "$rec_way" == copied ]]; then
+      cp "$HOME/mine" "$HOME/.xinitrc.lightxdm-edited"
+    elif [[ "$rec_way" == other-desktop ]]; then
+      tee "$HOME/.xinitrc" <"$REPO_ROOT/dotfiles/.xinitrc-xfce" >"$HOME/.config/lightxdm/.xinitrc-xfce"
+      printf '#!/bin/sh\nexport DESKTOP_SESSION=dwm\nexec dwm # mine\n' >"$HOME/.config/lightxdm/.xinitrc-dwm"
+      copy_dotfiles dwm && mv "$HOME/.config/lightxdm/.xinitrc-dwm" "$HOME/mine" || exit 1
+    fi
+    if [[ "$rec_way" == accept ]]; then
+      cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$HOME/.xinitrc.lightxdm-new"
+      run_dotfile_updates accept 1 && run_dotfile_updates accept
+    else
+      UPDATE_RUN=1 copy_dotfiles xfce 1 && UPDATE_RUN=1 copy_dotfiles xfce
+    fi
+  )" || status=$?
+  case "$rec_way" in
+    update | other-desktop)
+      rec_want="Save edited $rec_home/.xinitrc to $rec_home/.xinitrc.lightxdm-edited" rec_copy=.xinitrc.lightxdm-edited
+      ;;
+    copied) rec_want="" rec_copy=.xinitrc.lightxdm-edited ;;
+    accept) rec_want="preserving existing file before replacing" rec_copy=.xinitrc.lightxdm-edited ;;
+    backed-up) rec_want="" rec_copy=.xinitrc.lightxdm.bak ;;
+  esac
+  rec_copies="$(cd "$rec_home" && compgen -G '.*.lightxdm[-.][eb]*')" || true
+  if [[ $status -eq 0 && "$output" == *"$rec_want"* && "$rec_copies" == "$rec_copy" ]] &&
+    cmp -s "$rec_home/$rec_copy" "$rec_home/mine" && cmp -s "$rec_home/.xinitrc" "$REPO_ROOT/dotfiles/.xinitrc-xfce"; then
+    pass "the last copy of a deleted template is in one saved file after new text took its place ($rec_way)"
+  else
+    fail "last copy of a deleted template, $rec_way (status=$status, copies=$rec_copies, output=$output)"
+  fi
+done
 
 rec_sym_home="$rec_dir/home_symlink"
 mkdir -p "$rec_sym_home/.local/state/lightxdm"
@@ -598,6 +653,8 @@ else
     export USER="testuser"
     unset XDG_STATE_HOME
     copy_dotfiles dwm >/dev/null
+    printf '# an older profile\n' >"$HOME/.bash_profile"
+    record_dotfile "$HOME/.bash_profile"
   )
   printf '#!/bin/sh\nexec dwm # v2\n' >"$rec_u_home/.config/lightxdm/.xinitrc-dwm"
   set +e
@@ -625,10 +682,13 @@ else
   rec_nm_status=$?
   set -e
 
-  if [[ $rec_u_status -eq 0 && ! -e "$rec_u_home/.xinitrc" && ! -e "$rec_u_home/.xinitrc.lightxdm.absent" ]] &&
-    ! compgen -G "$rec_u_home/.xinitrc.lightxdm-edited*" >/dev/null &&
+  # For a start script the record is not enough: a changed or deleted template can leave it the last copy of the user's text.
+  if [[ $rec_u_status -eq 0 && ! -e "$rec_u_home/.xinitrc" && ! -e "$rec_u_home/.xinitrc.lightxdm.absent" &&
+    ! -e "$rec_u_home/.bash_profile" ]] &&
+    [[ "$(compgen -G "$rec_u_home/.*.lightxdm-edited*")" == "$rec_u_home/.xinitrc.lightxdm-edited" ]] &&
+    cmp -s "$rec_u_home/.xinitrc.lightxdm-edited" <(printf '#!/bin/sh\nexec dwm # v1\n') &&
     [[ $rec_nm_status -eq 0 && -f "$rec_nm_home/.xinitrc" && "$rec_nm_out" == *"Keeping $rec_nm_home/.xinitrc"* ]]; then
-    pass "uninstall.sh honors recorded installed-dotfiles hashes with markers and keeps markerless dotfiles"
+    pass "uninstall.sh honors recorded installed-dotfiles hashes with markers, saves such a start script and keeps markerless dotfiles"
   else
     fail "uninstall.sh recorded installed-dotfiles hashes (marked=$rec_u_status:$rec_u_out | nomarker=$rec_nm_status:$rec_nm_out)"
   fi

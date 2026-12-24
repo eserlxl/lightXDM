@@ -443,6 +443,36 @@ for ls_start_case in own own-private waiting unnamed unnamed-not-recorded unname
   done
 done
 
+# A new template for the saved desktop makes the installed script of the deleted one an older version, so --init-template saves
+# that script first. A template of another desktop changes nothing for it.
+for ls_init_case in saved other-desktop no-copy; do
+  rm -f -- "$ls_start_home"/.xinitrc* "$ls_start_home/.config/lightxdm/".xinitrc-*
+  printf '# my line\n' >"$ls_start_home/.xinitrc"
+  : >"$ls_start_home/.xinitrc.lightxdm.absent"
+  ls_start_sum="$(sha256sum <"$ls_start_home/.xinitrc")"
+  printf '%s  .xinitrc\n' "${ls_start_sum%% *}" >"$ls_dir/state/lightxdm/installed-dotfiles"
+  printf 'de=openbox\nno_packages=1\n' >"$ls_dir/state/lightxdm/install-choices"
+  ls_init_id=openbox ls_init_want="0 .xinitrc-openbox .xinitrc.lightxdm-edited"
+  mkdir -p "$ls_dir/no-copy-bin"
+  case "$ls_init_case" in
+    other-desktop) ls_init_id=dwm ls_init_want="0 .xinitrc-dwm " ;;
+    no-copy)
+      ls_init_want="1  "
+      printf '#!/bin/sh\nexit 1\n' >"$ls_dir/no-copy-bin/cp"
+      chmod 755 "$ls_dir/no-copy-bin/cp"
+      ;;
+  esac
+  ls_init_rc=0
+  ls_init_out="$(HOME="$ls_start_home" XDG_STATE_HOME="$ls_dir/state" PATH="$ls_dir/no-copy-bin:$STUB_BIN:$PATH" LC_ALL=C \
+    bash "$REPO_ROOT/install.sh" --init-template --de "$ls_init_id" 2>&1)" || ls_init_rc=$?
+  ls_init_copy="$(cd "$ls_start_home" && compgen -G '.xinitrc.lightxdm-edited*')" || true
+  if [[ "$ls_init_rc $(ls -A "$ls_start_home/.config/lightxdm") $ls_init_copy" != "$ls_init_want" ]] ||
+    { [[ -n "$ls_init_copy" ]] && ! cmp -s "$ls_start_home/$ls_init_copy" "$ls_start_home/.xinitrc"; } ||
+    [[ "$ls_init_case" == no-copy && "$ls_init_out" != *"Could not save a copy of $ls_start_home/.xinitrc"* ]]; then
+    ls_report+=" [new template, $ls_init_case: rc=$ls_init_rc, copy=$ls_init_copy, out=$ls_init_out]"
+  fi
+done
+
 # 2b) As the --install-session gate does, a missing startx makes X11 entries unavailable (a built-in one
 # keeps its --de hint) and a missing Plasma wrapper target makes a Wayland entry unavailable
 ls_nostartx_bin="$ls_dir/nostartx_bin"

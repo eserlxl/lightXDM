@@ -225,7 +225,8 @@ matches_lightxdm_template() {
       fi
     fi
   done
-  if [[ "$mode" != "--bundled-only" ]]; then
+  # A start script that only the record knows came from a template of the user that is changed or gone: it can be the last copy.
+  if [[ "$mode" != "--bundled-only" && "$name" != .xinitrc && "$name" != .wayland-session ]]; then
     recorded_sum="${3:-$(recorded_dotfile_sum "$dotfile" "${4:-}")}"
     if [[ -n "$recorded_sum" ]]; then
       if path_sum="$({ sha256sum < "$path"; } 2>/dev/null)" && [[ -n "$path_sum" ]]; then

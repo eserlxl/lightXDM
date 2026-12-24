@@ -52,7 +52,7 @@ preserve_dotfile() {
     done
     recorded_sum="$(recorded_dotfile_sum "$target")"
     if [[ -e "$backup" || -L "$backup" || -e "$absent" || -L "$absent" ]]; then
-      if [[ -n "$recorded_sum" && "${target_sum%% *}" == "$recorded_sum" ]]; then
+      if [[ -n "$recorded_sum" && "${target_sum%% *}" == "$recorded_sum" ]] && ! is_last_start_script "$target"; then
         return 0
       fi
     fi
@@ -233,6 +233,27 @@ holds_template_text() {
   return 1
 }
 
+# Print the desktop that start script $1 names in its last DESKTOP_SESSION line, nothing when it names none.
+start_script_de() {
+  LC_ALL=C sed -n "s/^[[:space:]]*export DESKTOP_SESSION=[\"']*\([^\"'[:space:];]*\).*/\1/p" "$1" | tail -n 1
+}
+
+# Whether home dotfile $1 is a start script that lightXDM installed from a template of the user that is gone, so that no
+# other file has its text. It counts as an older version of the saved desktop's template while both name the same desktop.
+is_last_start_script() {
+  local rel sum file saved_de
+  rel="$(_home_relpath "$1")"
+  [[ "$rel" == .xinitrc || "$rel" == .wayland-session ]] && [[ -f "$1" && ! -L "$1" && -r "$1" ]] || return 1
+  sum="$(recorded_dotfile_sum "$1")"
+  [[ -n "$sum" && "$(sha256sum <"$1")" == "$sum  -" ]] && ! holds_template_text "$1" "$rel" || return 1
+  for file in "$1.lightxdm.bak" "$1.lightxdm-edited"*; do
+    ! cmp -s -- "$1" "$file" || return 1
+  done
+  saved_de="$(saved_install_de 2>/dev/null)" || return 0
+  file="$HOME/.config/lightxdm/$rel-$saved_de"
+  [[ ! -e "$file" || "$(start_script_de "$1")" != "$(start_script_de "$file" 2>/dev/null)" ]]
+}
+
 # Load a regular record into the caller's empty array $2. mapfile alone takes a read error for the end of the file, so cat
 # reads it first. Do not go back to `wait "$!"` on a process substitution: bash sometimes loses its status on a busy host.
 read_record_lines() {
@@ -347,7 +368,7 @@ remove_pending_dotfile() {
 # stays removed; one this lightXDM version adds for the first time is installed.
 update_dotfile() {
   local preview="$1" mode="$2" source="$3" target="$4"
-  local new="${target}.lightxdm-new" absent="${target}.lightxdm.absent"
+  local new="${target}.lightxdm-new" absent="${target}.lightxdm.absent" last=0
   if ! home_target_parent_is_safe "$target"; then
     if [[ "$preview" == 1 ]]; then
       printf 'Dotfile: %s (skipped: unsafe parent directory; --update)\n' "$target"
@@ -369,14 +390,18 @@ update_dotfile() {
   fi
   if [[ ! -e "$target" && ! -L "$target" ]] || dotfile_unchanged "$target" "$source"; then
     check_dotfile_copyable "$target" || return
+    ! is_last_start_script "$target" || last=1
     if [[ "$preview" == 1 ]]; then
       printf 'Dotfile: %s\n' "$target"
+      [[ $last -eq 0 ]] || save_edited_dotfile_copy "$target" 1
       save_edited_pending_dotfile 1 "$target"
       return
     fi
     [[ ! -e "$absent" && ! -L "$absent" ]] || absent=""
     if [[ ! -e "$target" ]]; then
       preserve_dotfile "$target" "$source" || return
+    elif [[ $last -eq 1 ]]; then
+      save_edited_dotfile_copy "$target" || return
     fi
     write_dotfile "$mode" "$source" "$target" "$absent" || return
     record_dotfile "$target" || log "WARNING: Could not record $target in $(dotfile_record_file)."
@@ -596,7 +621,7 @@ dotfile_update_needs_preservation() {
   # A per-path record wins over historical templates, matching dotfile_match_state.
   recorded_sum="$(recorded_dotfile_sum "$target")"
   if [[ -n "$recorded_sum" ]]; then
-    if [[ "${target_sum%% *}" == "$recorded_sum" ]]; then
+    if [[ "${target_sum%% *}" == "$recorded_sum" ]] && ! is_last_start_script "$target"; then
       return 1
     fi
     return 0

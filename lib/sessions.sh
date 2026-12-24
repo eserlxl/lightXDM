@@ -1023,6 +1023,13 @@ init_xinitrc_template() {
     mkdir -p -- "${dest%/*}" || return 1
   else
     mkdir -p -- "$HOME/.config/lightxdm" || return 1
+    # With the new template there, the next install or update takes the installed script for an older version of it.
+    local start="$HOME/${dest##*/}"
+    start="${start%"-$id"}"
+    if [[ "$(saved_install_de 2>/dev/null)" == "$id" ]] && is_last_start_script "$start" && ! save_edited_dotfile_copy "$start"; then
+      log "Could not save a copy of $start, the last one of your own script, so $dest was not created."
+      return 1
+    fi
   fi
   case "$id" in
     plasma | gnome | budgie)
@@ -1165,7 +1172,7 @@ init_template_command() {
       for file in "${files[@]}"; do
         [[ -f "$HOME/$file" && ! -L "$HOME/$file" && -r "$HOME/$file" ]] || continue
         start="${file%.lightxdm-new}"
-        named="$(LC_ALL=C sed -n "s/^[[:space:]]*export DESKTOP_SESSION=[\"']*\([^\"'[:space:];]*\).*/\1/p" "$HOME/$file" | tail -n 1)" || continue
+        named="$(start_script_de "$HOME/$file")" || continue
         # Under another name, or none, a script counts when lightXDM wrote it for this session type and no template has its text.
         if [[ "$named" != "$2" ]]; then
           [[ " $fits " == *" $start "* ]] || continue
