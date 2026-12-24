@@ -319,10 +319,11 @@ done
 # backup and shows no .pacnew since but a util-linux upgrade logged within a minute after the file's ctime
 # (a silent upgrade after a hand removal), as --update leaves it; a .pacnew logged since, an earlier one
 # with no package change since, or an earlier one merged after the upgrade the hook's reminder followed
-# keeps the replacement.
-mkdir -p "$status_cmd_dir/pacnew_home/.local/state/lightxdm" \
+# keeps the replacement. With the saved no_keyring=1 the update has no recorded line to put back.
+mkdir -p "$status_cmd_dir/pacnew_home/.local/state/lightxdm" "$status_cmd_dir/pacnew_off_home/.local/state/lightxdm" \
   "$status_cmd_dir/pacnew_plasma_home/.local/state/lightxdm"
 printf '%s\n' 'de=i3' 'no_packages=1' >"$status_cmd_dir/pacnew_home/.local/state/lightxdm/install-choices"
+printf '%s\n' 'de=i3' 'no_packages=1' 'no_keyring=1' >"$status_cmd_dir/pacnew_off_home/.local/state/lightxdm/install-choices"
 printf '%s\n' 'de=plasma' 'no_packages=1' >"$status_cmd_dir/pacnew_plasma_home/.local/state/lightxdm/install-choices"
 printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' >"$status_cmd_dir/pacnew_login.lightxdm.bak"
 printf 'kwallet\n' >"$status_cmd_dir/state/pam-keyring-kwallet"
@@ -346,6 +347,7 @@ for status_pac_case in \
   "gnome-hook-reminder|$status_cmd_dir/pacnew_home|$status_cmd_dir/state/pam-keyring|$status_cmd_dir/pacnew_login [unmodified]|--de i3 --no-packages|--de i3 --no-packages|1|$status_cmd_dir/pacman-hook.log" \
   "gnome-silent-upgrade|$status_cmd_dir/pacnew_home|$status_cmd_dir/state/pam-keyring|$status_cmd_dir/pacnew_login [unmodified]|--de i3 --no-packages --no-keyring|--de i3 --no-packages --no-keyring|0|$status_cmd_dir/pacman-silent.log" \
   "gnome-hand|$status_cmd_dir/pacnew_home|$status_cmd_dir/state/pam-keyring|$status_cmd_dir/pacnew_login [modified]|--de i3 --no-packages --no-keyring|--de i3 --no-packages --no-keyring|0" \
+  "gnome-merge-off|$status_cmd_dir/pacnew_off_home|$status_cmd_dir/state/pam-keyring|$status_cmd_dir/pacnew_login [unmodified]|--de i3 --no-packages --no-keyring|--de i3 --no-packages --no-keyring|0" \
   "kwallet-merge|$status_cmd_dir/pacnew_plasma_home|$status_cmd_dir/state/pam-keyring-kwallet|$status_cmd_dir/pacnew_login [unmodified]|--de plasma --no-packages|--de plasma --no-packages|1" \
   "kwallet-hand|$status_cmd_dir/pacnew_plasma_home|$status_cmd_dir/state/pam-keyring-kwallet|$status_cmd_dir/pacnew_login [modified]|--de plasma --no-packages --no-keyring|--de plasma --no-packages --no-keyring|0"; do
   IFS='|' read -r status_pac_name status_pac_home status_pac_pam status_pac_backup status_pac_expected_str status_pac_expected_args status_pac_replaced status_pac_log <<<"$status_pac_case"
@@ -412,8 +414,10 @@ PY
   fi
 done
 
-# When lightxdm-update is on PATH (with or without a waiting .pacnew), the replaced-login line names it.
-for status_rep_pacnew in 0 1; do
+# When lightxdm-update is on PATH (with or without a waiting .pacnew), the replaced-login line names it. A waiting .pacnew
+# counts with the saved no_keyring=1 too.
+for status_rep_case in "0 pacnew_home" "1 pacnew_home" "1 pacnew_off_home"; do
+  read -r status_rep_pacnew status_rep_home <<<"$status_rep_case"
   if [[ $status_rep_pacnew -eq 1 ]]; then
     : >"$status_cmd_dir/pacnew_login.pacnew"
     status_rep_expect="PAM pacnew: $status_cmd_dir/pacnew_login.pacnew waiting; $status_cmd_dir/pacnew_login looks package-replaced (run lightxdm-update)"
@@ -424,7 +428,7 @@ for status_rep_pacnew in 0 1; do
   set +e
   status_rep_out="$(
     env -u XDG_STATE_HOME -u STATUS_GETTY_STATE -u STATUS_DM_STATE \
-      HOME="$status_cmd_dir/pacnew_home" \
+      HOME="$status_cmd_dir/$status_rep_home" \
       USER=statususer \
       PATH="$status_cmd_dir/update_bin:$status_no_update_path" \
       STATUS_SUDO_LOG="$status_sudo_log" \
@@ -441,7 +445,7 @@ for status_rep_pacnew in 0 1; do
   status_rep_rc=$?
   status_rep_json="$(
     env -u XDG_STATE_HOME -u STATUS_GETTY_STATE -u STATUS_DM_STATE \
-      HOME="$status_cmd_dir/pacnew_home" \
+      HOME="$status_cmd_dir/$status_rep_home" \
       USER=statususer \
       PATH="$status_cmd_dir/update_bin:$status_no_update_path" \
       STATUS_SUDO_LOG="$status_sudo_log" \
@@ -466,7 +470,7 @@ assert d["pam"]["pacnew_waiting"] is (os.environ["EXPECT_WAITING"] == "1"), d["p
 assert d["pam"]["pacnew_package_replaced"] is True, d["pam"]
 PY
   then
-    status_cmd_report+=" [pacnew-replaced pacnew=$status_rep_pacnew: rc=$status_rep_rc/$status_rep_json_rc, out=$status_rep_out, json=$status_rep_json]"
+    status_cmd_report+=" [pacnew-replaced pacnew=$status_rep_pacnew $status_rep_home: rc=$status_rep_rc/$status_rep_json_rc, out=$status_rep_out, json=$status_rep_json]"
   fi
 done
 rm -f "$status_cmd_dir/pacnew_login.pacnew"

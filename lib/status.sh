@@ -1466,8 +1466,10 @@ status_collect_pam() {
   if [[ -e "${LOGIN_FILE}.pacnew" || -L "${LOGIN_FILE}.pacnew" ]]; then
     pacnew_waiting=1
   fi
-  # As --update decides (start_update_run): pacman's log can rule out a merge.
-  if [[ ( ( "$pam_record_kind" == gnome || "$pam_record_kind" == kwallet ) && "$keyring_status_id" == none ) ||
+  # As --update decides (start_update_run): pacman's log can rule out a merge, and with the saved --no-keyring it puts no
+  # recorded line back.
+  if [[ ( ( "$pam_record_kind" == gnome || "$pam_record_kind" == kwallet ) && "$keyring_status_id" == none &&
+    -z "$(keyring_off_opt)" ) ||
     $pacnew_waiting -eq 1 ]] && login_file_replaced_by_package 1 && { login_pacnew_logged 1 || [[ $? -ne 1 ]]; }; then
     pacnew_replaced=1
   fi
