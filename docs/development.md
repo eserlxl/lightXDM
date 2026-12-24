@@ -232,8 +232,8 @@ Hand-kept places to check when adding an install option:
 
 The rules the privilege audit checked, each with what pins it:
 
-- **Shell scripts under sudo:** `machine_login_is_fresh` (`lib/owner.sh`) and
-  `legacy_pam_backup_candidate` (`lib/pam.sh`) pass a single-quoted script to `sudo sh -c` and
+- **Shell scripts under sudo:** `machine_login_is_fresh` and `claim_install_owner` (`lib/owner.sh`)
+  and `legacy_pam_backup_candidate` (`lib/pam.sh`) pass a single-quoted script to `sudo sh -c` and
   hand every value in as a positional argument; there is no other `sudo sh -c`, `sudo bash -c` or
   `eval` as root.
 - **`authenticate_sudo` (`install.sh`):** it uses `sudo -n` under `--non-interactive` and runs no
@@ -449,7 +449,7 @@ the bundled X11 launchers (`dotfiles/.xinitrc-*`), has no section of its own.
 | `is_lightxdm_polkit_rule` | `machine_login_is_fresh` (`lib/owner.sh`), `polkit_rule_match_status` (`uninstall.sh`, called by `shared_login_state_present` and `plan_polkit_rollback`) | Reads `LIGHTXDM_OLD_POLKIT_HASHES` to identify regular, readable, non-symlink rules (returns `0` match, `1` non-match, `2` hashing failure) |
 | `check_state_file_parents` | `ensure_safe_state_dir` (`lib/pam.sh`), `check_install_pam_state_target` (`lib/login-mode.sh`), `main` (`uninstall.sh`), `publish_autologin` (`enable-autologin.sh`) | None (calls `log`) |
 | `root_controls_owner_path` | `inspect_machine_owner`, `lock_machine_owner` | None |
-| `inspect_machine_owner` | `lock_machine_owner`, `require_machine_owner` (`lib/common.sh`), `plan_install_owner` and `set_machine_owner` (`lib/owner.sh`), `status_reproduce_args` and `inspect_machine_owner_status` (`lib/status.sh`), `main` (`uninstall.sh`) | Reads `MACHINE_OWNER_FILE`; writes `MACHINE_OWNER_UID`, `OWNER_NOTE`; calls `root_controls_owner_path`, `script_cmd` |
+| `inspect_machine_owner` | `lock_machine_owner`, `require_machine_owner` (`lib/common.sh`), `plan_install_owner`, `claim_install_owner` and `set_machine_owner` (`lib/owner.sh`), `status_reproduce_args` and `inspect_machine_owner_status` (`lib/status.sh`), `main` (`uninstall.sh`) | Reads `MACHINE_OWNER_FILE`; writes `MACHINE_OWNER_UID`, `OWNER_NOTE`; calls `root_controls_owner_path`, `script_cmd` |
 | `login_actor_uid` | `plan_install_owner` (`lib/owner.sh`), `status_reproduce_args` and `inspect_machine_owner_status` (`lib/status.sh`), `run_doctor` (`lib/doctor.sh`), `main` (`uninstall.sh`), `change_autologin` (`enable-autologin.sh`) | Reads `EUID`, `SUDO_UID`, `SUDO_USER` |
 | `lock_machine_owner` | `require_machine_owner` (`lib/common.sh`), `plan_install_owner`, `claim_install_owner` and `set_machine_owner` (`lib/owner.sh`), `main` (`uninstall.sh`) | Reads `MACHINE_OWNER_FILE`; writes caller-local `owner_lock_fd`; creates the missing `lock` beside that file; calls `root_controls_owner_path`, `inspect_machine_owner`, `script_cmd`, `log` |
 | `machine_owner_matches` | `require_machine_owner` (`lib/common.sh`), `plan_install_owner` and `claim_install_owner` (`lib/owner.sh`), `status_reproduce_args` and `inspect_machine_owner_status` (`lib/status.sh`), `main` (`uninstall.sh`) | Reads `MACHINE_OWNER_UID` |
@@ -1621,9 +1621,10 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
   `OWNER_NOTE`; `lib/common.sh` declares or writes the last three.
 - **Lock:** `lock_machine_owner` (`lib/common.sh`) locks the file `lock` beside the owner record, never the
   directory, because any account that can open a file can hold its lock. The file has mode 0600 and belongs to
-  the machine login owner. `claim_install_owner` creates it, or takes over one that a stopped first install
-  left, through `sudo`; `set_machine_owner` puts a new file in its place when the owner changes; a full
-  uninstall removes it with the record.
+  the machine login owner. `claim_install_owner` creates it, or replaces one that a stopped first install
+  left, through `sudo`; `set_machine_owner` replaces it when it does not belong to the new owner or has another
+  mode; a full uninstall removes it with the record. A lock file never changes its account, because an account
+  that had it open could still hold its lock: a replacement is a new file, moved into place when it is complete.
 - **Polkit rule:** `machine_login_is_fresh` checks `POLKIT_RULE` (default
   `/etc/polkit-1/rules.d/49-nopasswd.rules`) with `is_lightxdm_polkit_rule`. A historical lightXDM rule,
   a `.lightxdm.bak` backup or a `.lightxdm.absent` marker needs explicit adoption with `--set-owner`; an
@@ -1651,9 +1652,9 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
 | `resolve_desktop_user` | `plan_install_owner`, `run_guided_wizard` (`lib/guided.sh`) | Reads `EUID`; writes `DESKTOP_USER` (`install_main`'s local copy); calls `desktop_user`, `log` (`lib/common.sh`) |
 | `machine_login_is_fresh` | `plan_install_owner`, `claim_install_owner`, `run_doctor` (`lib/doctor.sh`) | Reads `DM_STATE_FILE`, `PAM_KEYRING_STATE`, `PAM_LOGIN_BASE_STATE`, `GNOME_SESSION_TYPE_DEST`, `LOGIN_FILE`, `AUTOLOGIN_DROPIN_DIR`, `POLKIT_RULE`, `LIGHTXDM_KEYRING_LINES`, `GNOME_PAM_MARKER`. Calls `install_choices_file` (`lib/choices.sh`), `pam_path_needs_sudo` and `read_pam_file` (`lib/pam.sh`), `is_legacy_autologin_override` and `is_lightxdm_polkit_rule` (`lib/common.sh`) |
 | `plan_install_owner` | `run_install_mode` and `install_main` (`install.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`), `run_login_mode` (`lib/login-mode.sh`), `run_fix` (`lib/repair.sh`) | Reads `UPDATE_RUN`, `MACHINE_OWNER_UID`; reads and writes caller-local `install_uid`, `shared_login`, `claim_owner`, `claim_pending`; writes `OWNER_NOTE`; calls `resolve_desktop_user`, `machine_login_is_fresh`, `login_actor_uid`, `inspect_machine_owner`, `machine_owner_matches`, `lock_machine_owner` (`lib/common.sh`) |
-| `claim_install_owner` | `install_main` (`install.sh`) | Reads `install_uid`, `non_interactive`, `DESKTOP_USER`, `MACHINE_OWNER_FILE`, `MACHINE_OWNER_UID`; reads and writes `claim_pending`, `sudo_ready`; writes `shared_login`, `claim_owner`, `OWNER_NOTE`; calls `machine_login_is_fresh`, `authenticate_sudo` (`install.sh`), `check_root`, `lock_machine_owner`, `machine_owner_matches` (`lib/common.sh`) |
+| `claim_install_owner` | `install_main` (`install.sh`) | Reads `install_uid`, `non_interactive`, `DESKTOP_USER`, `MACHINE_OWNER_FILE`, `MACHINE_OWNER_UID`; reads and writes `claim_pending`, `sudo_ready`; writes `shared_login`, `claim_owner`, `OWNER_NOTE`; calls `machine_login_is_fresh`, `authenticate_sudo` (`install.sh`), `check_root`, `inspect_machine_owner`, `lock_machine_owner`, `machine_owner_matches` (`lib/common.sh`) |
 | `write_machine_owner` (subshell) | `set_machine_owner`, `apply_install` (`install.sh`, with a `sudo` prefix) | Reads `MACHINE_OWNER_FILE` |
-| `set_machine_owner` | `install_main` (`install.sh`, `--set-owner`, through `set_owner_cli_case` in `tests/cases/state-and-owner.sh`) | Reads `EUID`, `MACHINE_OWNER_FILE`, `MACHINE_OWNER_UID`, `OWNER_NOTE`; calls `getent passwd` (treating rc 2 as a missing account and any other non-zero exit as a verification failure before any write or `sudo`), `chmod` on the live root path (`a+rx` on the owner directory before the write, `a+r` on the record after it), `write_machine_owner`, `inspect_machine_owner`, `lock_machine_owner`, `script_cmd`, `log` (`lib/common.sh`) |
+| `set_machine_owner` | `install_main` (`install.sh`, `--set-owner`, through `set_owner_cli_case` in `tests/cases/state-and-owner.sh`) | Reads `EUID`, `MACHINE_OWNER_FILE`, `MACHINE_OWNER_UID`, `OWNER_NOTE`; calls `getent passwd` (treating rc 2 as a missing account and any other non-zero exit as a verification failure before any write or `sudo`), `chmod` on the live root path (`a+rx` on the owner directory before the write, `a+r` on the record after it), `chown` on a new lock file, `write_machine_owner`, `inspect_machine_owner`, `lock_machine_owner`, `script_cmd`, `log` (`lib/common.sh`) |
 
 ### `lib/verify-session.sh` (session and keyring verification)
 

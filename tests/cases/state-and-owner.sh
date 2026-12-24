@@ -2291,11 +2291,24 @@ EOF
 printf '%s\n' "$*" >>"${SET_OWNER_SUDO_LOG:?}"
 exit 99
 EOF
+  # The real chown needs the accounts: here the content of a lock file names its owner. The lock in place must stay
+  # held until the new one is complete.
   cat >"$bin/chown" <<'EOF'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >"$HOME/chown.log"
+printf '%s' "$2" >"$3"
+! flock -xn "${MACHINE_OWNER_FILE%/*}/lock" true || : >"$HOME/lock-was-free"
 EOF
-  chmod +x "$bin/getent" "$bin/sudo" "$bin/chown"
+  cat >"$bin/stat" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$*" == "-c %u %a -- ${MACHINE_OWNER_FILE%/*}/lock" ]]; then
+  uid="$(<"$4")"
+  printf '%s %s\n' "${uid:-0}" "$(command -p stat -c %a -- "$4")"
+  exit 0
+fi
+PATH="${PATH#*:}"
+exec stat "$@"
+EOF
+  chmod +x "$bin/getent" "$bin/sudo" "$bin/chown" "$bin/stat"
 
   if [[ $EUID -eq 0 ]]; then
     root_runner=(bash "$REPO_ROOT/install.sh")
@@ -2539,16 +2552,16 @@ EOF
   umask 077
   run_set_owner root "$owner" --set-owner alice
   umask "$old_umask"
-  temps="$(find "$dir" -maxdepth 1 -name '.owner-uid.*' 2>/dev/null | tr '\n' ' ')"
+  temps="$(find "$dir" -maxdepth 1 -name '*.??????' 2>/dev/null | tr '\n' ' ')"
   if [[ $rc -ne 0 || -n "$out" || ! -f "$owner" || -L "$owner" ||
     "$(<"$owner")" != "1001" ||
     "$(command -p stat -c %a -- "$dir")" != "755" ||
     "$(command -p stat -c %a -- "$owner")" != "644" ||
     "$err" != *"Machine login owner: unassigned."* ||
     "$err" != *"Machine login owner: UID 1001."* ||
-    "$(command -p stat -c %a -- "$dir/lock")" != 600 || "$(<"$root/home/chown.log")" != "-- 1001 $dir/lock" ||
+    "$(command -p stat -c %a -- "$dir/lock")" != 600 || "$(<"$dir/lock")" != 1001 || -e "$root/home/lock-was-free" ||
     -n "$temps" || -s "$sudo_log" ]]; then
-    echo "live initial assign: rc=$rc out=$out err=$err temps=$temps chown=$(<"$root/home/chown.log")"
+    echo "live initial assign: rc=$rc out=$out err=$err temps=$temps lock=$(<"$dir/lock")"
     return 1
   fi
 
@@ -2569,18 +2582,26 @@ EOF
 
   run_set_owner root "$owner" --set-owner bob
   after_inode="$(command -p stat -c %i -- "$owner")"
-  temps="$(find "$dir" -maxdepth 1 -name '.owner-uid.*' 2>/dev/null | tr '\n' ' ')"
+  temps="$(find "$dir" -maxdepth 1 -name '*.??????' 2>/dev/null | tr '\n' ' ')"
   if [[ $rc -ne 0 || -n "$out" || "$after_inode" == "$before_inode" ||
     "$(<"$owner")" != "1002" || "$(command -p stat -c %a -- "$owner")" != "644" ||
     "$err" != *"Machine login owner: UID 1001 (alice)."* ||
     "$err" != *"Machine login owner: UID 1002."* ||
     "$dir/lock" -ef /dev/fd/8 || "$(command -p stat -c %a -- "$dir/lock")" != 600 ||
-    "$(<"$root/home/chown.log")" != "-- 1002 $dir/lock" ||
+    "$(<"$dir/lock")" != 1002 || -e "$root/home/lock-was-free" ||
     -n "$temps" || -s "$sudo_log" ]]; then
-    echo "live transfer to bob: rc=$rc inodes=$before_inode/$after_inode out=$out err=$err temps=$temps chown=$(<"$root/home/chown.log")"
+    echo "live transfer to bob: rc=$rc inodes=$before_inode/$after_inode out=$out err=$err temps=$temps lock=$(<"$dir/lock")"
     return 1
   fi
   exec 8<&-
+
+  # The command that a failed lock names repairs a lock file that has the wrong mode.
+  chmod 644 "$dir/lock"
+  run_set_owner root "$owner" --set-owner bob
+  if [[ $rc -ne 0 || "$(command -p stat -c %a -- "$dir/lock")" != 600 || "$(<"$dir/lock")" != 1002 ]]; then
+    echo "live lock mode: rc=$rc out=$out err=$err mode=$(command -p stat -c %a -- "$dir/lock") lock=$(<"$dir/lock")"
+    return 1
+  fi
 
   # %z: a run with nothing to change must not touch the modes either.
   before_inode="$(command -p stat -c '%i %z' -- "$dir" "$owner")"

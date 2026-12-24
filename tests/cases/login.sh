@@ -1724,16 +1724,20 @@ EOF
     grep -Fxq "$PAM_GNOME_KEYRING_AUTH" "$login" && grep -Fxq "$gnome_marker" "$login" &&
     cmp -s "$login.lightxdm.bak" "$TMP_DIR/gnome-original"
 )
-# A first install that stopped early leaves the lock file to its account. Another account's first install takes the
-# same file over through sudo, but not while somebody holds it.
+# A first install that stopped early leaves the lock file to its account. Another account's first install puts a new
+# file in its place through sudo, but not while somebody holds the old one, and not once an owner is recorded.
 machine_lock_takeover_case() (
-  local machine="$TMP_DIR/machine-lock-takeover" state inode out kind rc
+  local machine="$TMP_DIR/machine-lock-takeover" state out kind rc
   mkdir -p "$machine/bin"
   # Root is not bound by the modes that stand for "belongs to another account" here.
   cat >"$machine/bin/sudo" <<'EOF'
 #!/usr/bin/env bash
 [[ "${1:-}" != -n ]] || shift
-[[ "${1:-}" != -v ]] || exit 0
+if [[ "${1:-}" == -v ]]; then
+  # The other account finishes its own install while this prompt waits.
+  [[ "$LOCK_DIR" != */finished/* ]] || (chmod u+w "$LOCK_DIR"; umask 022; echo 2001 >"$LOCK_DIR/owner-uid"; chmod u-w "$LOCK_DIR")
+  exit 0
+fi
 [[ "$*" != *"$LOCK_DIR/lock"* ]] || chmod u+rwx "$LOCK_DIR" "$LOCK_DIR/lock"
 rc=0
 "$@" || rc=$?
@@ -1742,23 +1746,28 @@ exit "$rc"
 EOF
   cat >"$machine/bin/chown" <<'EOF'
 #!/usr/bin/env bash
-[[ "$*" != "-- $STUB_UID $LOCK_DIR/lock" ]] || echo taken >>"$LOCK_DIR.chown"
+[[ "$*" != "-- $STUB_UID $LOCK_DIR/lock"* ]] || echo taken >>"$LOCK_DIR.chown"
+EOF
+  cat >"$machine/bin/flock" <<'EOF'
+#!/usr/bin/env bash
+# A third account's first install replaces the file after this one opened it.
+[[ "$* $LOCK_DIR" != "-xn 9 "*/swapped/* ]] || { : >"$LOCK_DIR/new" && mv -f "$LOCK_DIR/new" "$LOCK_DIR/lock"; }
+PATH="${PATH#*:}"
+exec flock "$@"
 EOF
   cat >"$machine/bin/systemctl" <<'EOF'
 #!/bin/bash
 [[ "$1" != is-enabled || "$2" != getty@tty1.service ]] || echo enabled
 EOF
   chmod +x "$machine/bin"/*
-  for kind in free held; do
+  for kind in free held swapped finished; do
     state="$machine/$kind/etc/lightxdm"
     mkdir -p "$state" "$machine/$kind/home"
     cp "$TMP_DIR/gnome-original" "$machine/$kind/etc/login"
     : >"$state/lock"
-    inode="$(command -p stat -c %i -- "$state/lock")"
-    if [[ "$kind" == held ]]; then
-      exec 9<"$state/lock"
-      flock -xn 9 || return 1
-    fi
+    # The other account still has its file open; a lock on it must not count any more once the file is replaced.
+    exec 9<"$state/lock"
+    [[ "$kind" != held ]] || flock -xn 9 || return 1
     chmod 000 "$state/lock"
     chmod 555 "$state"
     rc=0
@@ -1769,18 +1778,26 @@ EOF
       AUTOLOGIN_DROPIN_DIR="$machine/$kind/getty.d" DISPLAY_MANAGER_LINK="$machine/$kind/display-manager.service" \
       POLKIT_RULE="$machine/$kind/polkit" LOCK_DIR="$state" STUB_UID="$EUID" PATH="$machine/bin:$STUB_BIN:$PATH" \
       bash "$REPO_ROOT/install.sh" --de xfce --no-packages </dev/null 9<&- 2>&1)" || rc=$?
-    chmod u+rwx "$state" "$state/lock"
-    if [[ "$kind" == free ]]; then
-      [[ $rc -eq 0 && -s "$state.chown" && "$(<"$state/owner-uid")" == "$EUID" &&
-        "$(command -p stat -c %i -- "$state/lock")" == "$inode" ]] || { echo "free: rc=$rc out=$out"; return 1; }
-    else
-      [[ $rc -eq 1 && ! -e "$state.chown" && ! -e "$state/owner-uid" &&
-        "$out" == *"Cannot lock the machine login configuration in $state."*"--set-owner <user>"* ]] || { echo "held: rc=$rc out=$out"; return 1; }
-    fi
+    chmod u+rwx "$state"
+    case "$kind" in
+      free)
+        [[ $rc -eq 0 && -s "$state.chown" && "$(<"$state/owner-uid")" == "$EUID" && ! "$state/lock" -ef /dev/fd/9 &&
+          "$(command -p stat -c %a -- "$state/lock")" == 600 ]]
+        ;;
+      held | swapped)
+        [[ $rc -eq 1 && ! -e "$state.chown" && ! -e "$state/owner-uid" &&
+          "$out" == *"Cannot lock the machine login configuration in $state."*"--set-owner <user>"* ]]
+        ;;
+      finished)
+        [[ $rc -eq 0 && ! -e "$state.chown" && "$(<"$state/owner-uid")" == 2001 && "$state/lock" -ef /dev/fd/9 &&
+          "$out" == *"Shared login configuration is skipped for "* && "$out" != *"Cannot lock"* ]]
+        ;;
+    esac || { echo "$kind: rc=$rc out=$out"; return 1; }
+    [[ -z "$(find "$state" -name 'lock.*')" ]] || { echo "$kind: a staged lock file stays"; return 1; }
   done
 )
 if output="$(machine_lock_takeover_case 2>&1)"; then
-  pass "a first install takes over the lock file another account left behind, but not while somebody holds it"
+  pass "a first install replaces the lock file another account left behind, but not one that is held or belongs to an owner"
 else
   fail "lock file of a stopped first install (output=$output)"
 fi

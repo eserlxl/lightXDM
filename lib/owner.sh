@@ -164,12 +164,21 @@ claim_install_owner() {
     authenticate_sudo "$non_interactive" "$DESKTOP_USER"
     sudo_ready=1
     [[ -d "$dir" ]] || sudo install -d -m755 -- "$dir" || return 1
-    # An install that stopped early may have left the file to another account. Take it over only while nobody
-    # holds it; lock_machine_owner reports every failure.
+    # An install that stopped early may have left the file to another account. Replace it only while nobody holds
+    # it and no owner is recorded. Never chown it: that account may still have it open and could hold its lock.
+    # lock_machine_owner reports every failure.
     # shellcheck disable=SC2016  # expanded by the inner root shell
-    sudo sh -c 'umask 077; exec flock -xn "$1" chown -- "$2" "$1"' _ "$dir/lock" "$install_uid" || true
+    sudo sh -c 'umask 077; exec 9>>"$1"
+      flock -xn 9 && [ "$1" -ef /dev/fd/9 ] && [ ! -e "$3" ] && [ ! -L "$3" ] &&
+        staged="$(mktemp -- "$1.XXXXXX")" || exit 1
+      chown -- "$2" "$staged" && mv -Tf -- "$staged" "$1" || rm -f -- "$staged"
+    ' _ "$dir/lock" "$install_uid" "$MACHINE_OWNER_FILE" || true
   fi
-  lock_machine_owner || return 1
+  # Another account may have become the owner while the sudo prompt waited.
+  inspect_machine_owner
+  if [[ "$MACHINE_OWNER_UID" == none ]] || machine_owner_matches "$install_uid"; then
+    lock_machine_owner || return 1
+  fi
   shared_login=0 claim_owner=0
   if machine_owner_matches "$install_uid"; then
     shared_login=1
@@ -211,7 +220,7 @@ write_machine_owner() (
 )
 
 set_machine_owner() {
-  local user="$1" preview="$2" entry="" name="" uid="" mode="" dir="${MACHINE_OWNER_FILE%/*}" getent_rc=0
+  local user="$1" preview="$2" entry="" name="" uid="" mode="" staged="" dir="${MACHINE_OWNER_FILE%/*}" getent_rc=0
   entry="$(getent passwd "$user" 2>/dev/null)" || getent_rc=$?
   if [[ $getent_rc -ne 0 ]]; then
     if [[ $getent_rc -eq 2 ]]; then
@@ -248,11 +257,17 @@ set_machine_owner() {
   (( (8#$mode & 0555) == 0555 )) || chmod a+rx -- "$dir" || return 1
   if [[ "$MACHINE_OWNER_UID" != "$uid" ]]; then
     write_machine_owner "$uid" || return 1
-    # The owner before may still have the old lock file open.
-    rm -f -- "$dir/lock" && (umask 077; : >"$dir/lock") || return 1
   fi
-  chown -- "$uid" "$dir/lock" || return 1
   mode="$(stat -c %a -- "$MACHINE_OWNER_FILE")" || return 1
   (( (8#$mode & 0444) == 0444 )) || chmod a+r -- "$MACHINE_OWNER_FILE" || return 1
+  if [[ "$(stat -c '%u %a' -- "$dir/lock")" != "$uid 600" ]]; then
+    # A new file, because the owner before may still have the old one open. As the last step, because another
+    # command can lock the new file as soon as it is in place.
+    staged="$(mktemp -- "$dir/lock.XXXXXX")" || return 1
+    if ! chown -- "$uid" "$staged" || ! mv -Tf -- "$staged" "$dir/lock"; then
+      rm -f -- "$staged"
+      return 1
+    fi
+  fi
   log "Machine login owner: UID $uid."
 }
