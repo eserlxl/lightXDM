@@ -320,10 +320,11 @@ for ls_init_case in "missingcmd| --wayland --de missingcmd" "openbox| --de openb
 done
 # When a script of the saved custom desktop is still in the home folder, all five name the command that copies it back. The
 # script names its desktop; one with another name or none counts when lightXDM wrote it for this session type and no template
-# has its text any more. An update that waits beside the start file comes first. Every other file keeps the --init-template text.
+# has its text any more. An update that waits beside the start file comes first, unless it is empty. Every other file keeps the
+# --init-template text.
 ls_start_home="$ls_dir/start home"
 mkdir -p "$ls_start_home"
-for ls_start_case in own own-private waiting unnamed unnamed-not-recorded unnamed-wrong-type wayland-entry no-entry no-entry-both \
+for ls_start_case in own own-private waiting waiting-empty unnamed unnamed-not-recorded unnamed-wrong-type wayland-entry no-entry no-entry-both \
   no-entry-own-xinitrc no-entry-unnamed link unreadable other-desktop not-saved other-name other-name-waiting bundled \
   other-template unnamed-other-template stopped-switch old-xinitrc old-xinitrc-no-entry x11-entry x11-entry-other-pending \
   stopped-builtin stopped-builtin-launcher; do
@@ -352,6 +353,7 @@ for ls_start_case in own own-private waiting unnamed unnamed-not-recorded unname
       printf '# the newer template, private\n' >"$ls_start_home/$ls_start_file"
       chmod 700 "$ls_start_home/$ls_start_file"
       ;;
+    waiting-empty) : >"$ls_start_home/.xinitrc.lightxdm-new" ;;
     unnamed*)
       printf '# my line\n' >"$ls_start_home/.xinitrc"
       if [[ "$ls_start_case" == unnamed ]]; then

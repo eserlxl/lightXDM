@@ -1190,7 +1190,7 @@ init_template_command() {
       # A Wayland desktop never starts ~/.xinitrc: one that names it is left from an earlier X11 template.
       [[ -z "$flag" ]] || files=(.wayland-session{.lightxdm-new,})
       for file in "${files[@]}"; do
-        [[ -f "$HOME/$file" && ! -L "$HOME/$file" && -r "$HOME/$file" ]] || continue
+        [[ -f "$HOME/$file" && ! -L "$HOME/$file" && -r "$HOME/$file" && -s "$HOME/$file" ]] || continue
         start="${file%.lightxdm-new}"
         named="$(start_script_de "$HOME/$file")" || continue
         # Under another name, or none, a script counts when lightXDM wrote it for this session type and no template has its text.
