@@ -1091,7 +1091,7 @@ status_print_prose() {
     elif [[ $pacnew_replaced -eq 1 ]]; then
       printf 'PAM pacnew: %s looks package-replaced (run %s)\n' "$LOGIN_FILE" "$pacnew_update_cmd"
     else
-      printf 'PAM pacnew: %s.pacnew waiting (run %s after merging if needed, or preview automatic takeover with: %s --pam-only --take-pacnew --dry-run)\n' "$LOGIN_FILE" "$pacnew_update_cmd" "$(script_cmd install.sh)"
+      printf 'PAM pacnew: %s.pacnew waiting (run %s after merging if needed, or preview automatic takeover with: %s %s)\n' "$LOGIN_FILE" "$pacnew_update_cmd" "$(script_cmd install.sh)" "$(take_pacnew_preview_opts)"
     fi
   fi
   local rollback_copy="${LOGIN_FILE}.lightxdm-pre-pacnew" rollback_dir="${LOGIN_FILE%/*}" rollback_prev

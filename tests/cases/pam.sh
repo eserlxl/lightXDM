@@ -1333,6 +1333,22 @@ printf 'de=gnome\nno_packages=1\nno_keyring=1\n' >"$pam_tp_state/lightxdm/instal
 cp -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/fnk_login_orig"
 cp -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/fnk_v2"
 pam_tp_fnk_v2_sum="$(sha256sum <"$pam_tp_dir/fnk_v2" | awk '{print $1}')"
+# --status and --doctor name the same preview; without the saved choice the missing keyring lines and record decide.
+pam_tp_fnk_hint_report=""
+for pam_tp_fnk_hint_choices in $'de=gnome\nno_packages=1\n' $'de=gnome\nno_packages=1\nno_keyring=1\n'; do
+  printf '%s' "$pam_tp_fnk_hint_choices" >"$pam_tp_state/lightxdm/install-choices"
+  for pam_tp_fnk_hint_mode in --status --doctor; do
+    pam_tp_fnk_hint_out="$(run_pam_tp_install "$pam_tp_fnk_hint_mode" 2>&1)" || true
+    if [[ "$pam_tp_fnk_hint_out" != *"preview automatic takeover with: "*"install.sh --pam-only --take-pacnew --no-keyring --dry-run)"* ]]; then
+      pam_tp_fnk_hint_report+=" [$pam_tp_fnk_hint_mode, choices ${pam_tp_fnk_hint_choices//$'\n'/ }: $pam_tp_fnk_hint_out]"
+    fi
+  done
+done
+if [[ -z "$pam_tp_fnk_hint_report" ]]; then
+  pass "--status and --doctor keep --no-keyring in the --take-pacnew preview they name when keyring unlock is off"
+else
+  fail "--take-pacnew preview named without keyring unlock:$pam_tp_fnk_hint_report"
+fi
 pam_tp_fnk_note_rc=0
 pam_tp_fnk_note_out="$(env LOGIN_FILE="$pam_tp_etc/pam.d/login" \
   PAM_KEYRING_STATE="$pam_tp_etc/lightxdm/pam-keyring" \

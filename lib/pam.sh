@@ -589,16 +589,24 @@ pam_restore_hint() {
   printf '%s\n' "$hint"
 }
 
-# Keep the desktop id and its keyring policy in GNOME session-type repair hints.
-gnome_pam_restore_cmd() {
-  local hint="--pam-only --de ${1:-gnome}"
+# Print " --no-keyring" when keyring unlock is off: a hinted command without it would switch keyring unlock on.
+keyring_off_opt() {
   # shellcheck disable=SC2034  # scoped for read_install_choices in lib/choices.sh
   local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
   read_install_choices || true
   if [[ "$SAVED_CHOICES_NO_KEYRING" == 1 ]] || keyring_unlock_removed; then
-    hint+=" --no-keyring"
+    printf ' --no-keyring'
   fi
-  printf '%s\n' "$hint"
+}
+
+# Keep the desktop id and its keyring policy in GNOME session-type repair hints.
+gnome_pam_restore_cmd() {
+  printf '%s\n' "--pam-only --de ${1:-gnome}$(keyring_off_opt)"
+}
+
+# Options of the takeover preview that --status and --doctor name for a waiting .pacnew.
+take_pacnew_preview_opts() {
+  printf '%s\n' "--pam-only --take-pacnew$(keyring_off_opt) --dry-run"
 }
 
 pam_write_failed() {
