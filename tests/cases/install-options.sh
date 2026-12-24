@@ -776,6 +776,18 @@ else
   fail "main wheel-dev group hint (status=$status, log=$log_content, output=$output)"
 fi
 
+# sudo -n cannot ask for the password, so --non-interactive names sudo -v before the wheel advice; $output is the run without it.
+set +e
+unattended_out="$(run_main_with_stubs "$id_wheel_dev_dir:$sudo_fail_dir" --no-packages --non-interactive --de i3 2>&1)"
+status=$?
+set -e
+if [[ $status -eq 1 && "$output" != *"--non-interactive"* && ! -s "$STUB_LOG" &&
+  "$unattended_out" == *"Failed to authenticate with sudo."*"--non-interactive never asks for a password: run 'sudo -v' first"*"is not in the 'wheel' group"*"uncomment %wheel"* ]]; then
+  pass "main names sudo -v when --non-interactive cannot authenticate, and not without the option"
+else
+  fail "main --non-interactive sudo advice (status=$status, log=$(<"$STUB_LOG"), without=$output, with=$unattended_out)"
+fi
+
 id_unset_user_dir="$TMP_DIR/id_unset_user"
 mkdir -p "$id_unset_user_dir"
 cat >"$id_unset_user_dir/id" <<'EOF'

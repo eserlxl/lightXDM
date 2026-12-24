@@ -271,6 +271,9 @@ authenticate_sudo() {
   log "Requesting sudo credentials upfront (sudo -v)..." || exit 1
   if ! sudo -v; then
     log "ERROR: Failed to authenticate with sudo. Exiting."
+    if [[ $non_interactive -eq 1 ]]; then
+      log "--non-interactive never asks for a password: run 'sudo -v' first in this terminal, or leave the option out."
+    fi
     if ! grep -qx wheel < <(id -nG "$real_user" | tr ' ' '\n'); then
       log "User '$real_user' is not in the 'wheel' group. Add the user to the wheel group as root, then log out and back in: su -c 'usermod -aG wheel $real_user'"
     fi
