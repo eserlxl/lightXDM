@@ -89,7 +89,14 @@ select_de_from_menu() {
 
 # Prompt user to select a DE
 prompt_de_selection() {
+  local _CUSTOM_SESSION_ENTRIES=() _CUSTOM_SESSION_TYPES=() _CUSTOM_SESSION_NAMES=() _CUSTOM_SESSION_LABELS=()
+  local _CUSTOM_SESSION_NO_STARTX="" ready=""
   log "No supported desktop environment detected."
+  collect_ready_custom_sessions
+  if [[ ${#_CUSTOM_SESSION_LABELS[@]} -gt 0 ]]; then
+    printf -v ready '%s, ' "${_CUSTOM_SESSION_LABELS[@]}"
+    log "Ready custom session(s) found: ${ready%, }. To set one up instead, choose Quit and run: $(script_cmd install.sh) --guided (or --list-sessions)."
+  fi
   select_de_from_menu "Please select a desktop environment to install: " \
     xfce lxqt lxde mate cinnamon i3 plasma gnome budgie
 }

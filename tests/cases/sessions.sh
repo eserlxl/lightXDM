@@ -4564,6 +4564,38 @@ else
   fail "prompt_de_selection retry 99->2 (status=$status, output=$output)"
 fi
 
+# A ready custom session is named on stderr before the menu, stdout stays the chosen id; without one stderr is the
+# sentence and the menu alone. The scan leaves no _CUSTOM_SESSION_* name behind.
+menu_ready_root="$TMP_DIR/menu_ready_root"
+menu_ready_entry="$menu_ready_root/usr/share/wayland-sessions/menu-wm.desktop"
+mkdir -p "$menu_ready_root/usr/bin" "${menu_ready_entry%/*}" "$TMP_DIR/menu_empty_root" "$TMP_DIR/menu_ready_home"
+printf '#!/bin/sh\nexit 0\n' >"$menu_ready_root/usr/bin/menu-wm"
+chmod +x "$menu_ready_root/usr/bin/menu-wm"
+printf '[Desktop Entry]\nName=Menu WM\nExec=/usr/bin/menu-wm\n' >"$menu_ready_entry"
+menu_ready_report=""
+for menu_ready_case in empty ready; do
+  {
+    log "No supported desktop environment detected."
+    [[ "$menu_ready_case" == empty ]] || log "Ready custom session(s) found: Menu WM ($menu_ready_entry). To set one up instead, choose Quit and run: $(script_cmd install.sh) --guided (or --list-sessions)."
+    select_de_from_menu "Please select a desktop environment to install: " "${menu_ids[@]}" <<<1 >/dev/null
+  } 2>"$menu_out.want"
+  status=0
+  (
+    unset "${!_CUSTOM_SESSION_@}"
+    HOME="$TMP_DIR/menu_ready_home" SESSION_ROOT="$TMP_DIR/menu_${menu_ready_case}_root" \
+      prompt_de_selection <<<1 >"$menu_out" 2>"$menu_out.err" || exit
+    [[ -z "${!_CUSTOM_SESSION_@}" ]] || exit 9
+  ) || status=$?
+  if [[ $status -ne 0 || "$(<"$menu_out")" != xfce ]] || ! cmp -s "$menu_out.err" "$menu_out.want"; then
+    menu_ready_report+=" $menu_ready_case: status=$status stdout=$(<"$menu_out") stderr=$(<"$menu_out.err");"
+  fi
+done
+if [[ -z "$menu_ready_report" ]]; then
+  pass "prompt_de_selection names a ready custom session and --guided on stderr only, and nothing new without one"
+else
+  fail "prompt_de_selection ready custom session:$menu_ready_report"
+fi
+
 : >"$STUB_LOG"
 set +e
 output="$(STUB_DETECTED_DE=unknown STUB_REAL_PROMPT=1 run_main_with_stubs "$sudo_pw_dir" <<<"2" 2>&1)"
