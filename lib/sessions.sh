@@ -1393,10 +1393,12 @@ check_session_commands() {
     session_line="$_UWSM_WRAPPED_EXEC_LINE"
   fi
   session_command="$(missing_session_program "$session_line")" || return 0
+  # An installed ~/.wayland-session names no desktop, so there only the programs of the bundled templates count.
   case "$base:$session_command" in
-    .wayland-session-plasma:/*) package="plasma-workspace"; install_package="plasma-desktop" ;;
-    .wayland-session-gnome:/*) package="gnome-session" ;;
-    .wayland-session-budgie:/*) package="budgie-desktop" ;;
+    .wayland-session-plasma:/* | .wayland-session:/usr/lib/plasma-dbus-run-session-if-needed | .wayland-session:/usr/bin/startplasma-wayland)
+      package="plasma-workspace"; install_package="plasma-desktop" ;;
+    .wayland-session-gnome:/* | .wayland-session:/usr/bin/gnome-session) package="gnome-session" ;;
+    .wayland-session-budgie:/* | .wayland-session:/usr/bin/startbudgielabwc) package="budgie-desktop" ;;
     .xinitrc*:startxfce4) package="xfce4-session" ;;
     .xinitrc*:startlxqt) package="lxqt-session" ;;
     .xinitrc*:startlxde) package="lxde-common" ;;

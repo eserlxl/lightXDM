@@ -1441,6 +1441,10 @@ doctor_check_session() {
     else
       local diag_err="" cmd_ok=1
       if ! diag_err="$(check_template_syntax "$active_launcher" 2>&1)"; then
+        # --recover stops on a template that is broken itself (Session template) or whose programs are missing.
+        if [[ -z "$de" ]] || (validate_repair_target_de --recover "$de") >/dev/null 2>&1; then
+          diag_err+=" — inspect or restore with: $recover_cmd"
+        fi
         diag_record_check "$json_mode" "Session syntax" "fail" "${diag_err#=> }"
         issues=$((issues + 1))
         cmd_ok=0

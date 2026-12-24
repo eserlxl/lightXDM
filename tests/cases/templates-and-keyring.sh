@@ -3078,6 +3078,31 @@ for wl_check_spec in "gnome|/usr/bin/gnome-session|gnome-session" "budgie|/usr/b
   fi
 done
 
+# The installed ~/.wayland-session names no desktop: the programs of the bundled templates still name their package, with
+# the wrapper of Plasma there or not, and any other program keeps the generic text.
+mkdir -p "$wl_chk_dir/installed" "$wl_chk_dir/wrapper_root/usr/lib"
+cp "$wl_chk_dir/bin/compositor" "$wl_chk_dir/wrapper_root/usr/lib/plasma-dbus-run-session-if-needed"
+wl_inst_report=""
+for wl_check_spec in "plasma|empty_root|/usr/lib/plasma-dbus-run-session-if-needed (normally provided by plasma-workspace). Install plasma-desktop and re-run." \
+  "plasma|wrapper_root|/usr/bin/startplasma-wayland (normally provided by plasma-workspace). Install plasma-desktop and re-run." \
+  "gnome|empty_root|/usr/bin/gnome-session (normally provided by gnome-session). Install gnome-session and re-run." \
+  "budgie|empty_root|/usr/bin/startbudgielabwc (normally provided by budgie-desktop). Install budgie-desktop and re-run." \
+  "custom|empty_root|/usr/bin/sway. Install your session and ensure /usr/bin/sway exists and is executable, then re-run."; do
+  IFS='|' read -r wl_check_de wl_check_root wl_check_want <<<"$wl_check_spec"
+  if [[ "$wl_check_de" == custom ]]; then
+    printf '#!/bin/bash\nexec /usr/bin/sway\n' >"$wl_chk_dir/installed/.wayland-session"
+  else
+    cp "$REPO_ROOT/dotfiles/.wayland-session-$wl_check_de" "$wl_chk_dir/installed/.wayland-session"
+  fi
+  wl_inst_out="$(SESSION_ROOT="$wl_chk_dir/$wl_check_root" PATH="$wl_chk_nostartx_bin" check_session_commands "$wl_chk_dir/installed/.wayland-session" 2>&1)" || true
+  [[ "$wl_inst_out" == "=> Missing command: $wl_check_want" ]] || wl_inst_report+=" $wl_check_de/$wl_check_root: [$wl_inst_out];"
+done
+if [[ -z "$wl_inst_report" ]]; then
+  pass "check_session_commands names the package of a bundled session's missing program for the installed ~/.wayland-session too"
+else
+  fail "check_session_commands installed ~/.wayland-session:$wl_inst_report"
+fi
+
 # Standalone CLI tests for enable-autologin.sh --disable --require-password.
 autologin_require_password_case() (
   local root="$TMP_DIR/autologin_require_password" bin="$TMP_DIR/autologin_require_password/bin"

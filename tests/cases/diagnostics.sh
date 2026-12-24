@@ -247,6 +247,19 @@ if [[ $doc_rc -ne 0 || "$doc_out" != *"Session launcher: ok"* || "$doc_out" != *
   doctor_report+=" healthy-x11 rc=$doc_rc out=[$doc_out];"
 fi
 
+# Invalid bash syntax in ~/.xinitrc names --recover, with --de while no desktop is recorded.
+printf '#!/bin/bash\nif true; then\nexec startxfce4\n' >"$doctor_home/.xinitrc"
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || true
+mv "$doctor_state/lightxdm/install-choices" "$doctor_dir/x-case-choices"
+doc_nodesk_out="$(run_doctor_cmd --doctor 2>&1)" || true
+mv "$doctor_dir/x-case-choices" "$doctor_state/lightxdm/install-choices"
+if [[ "$doc_out" != *"Session syntax: FAIL (Invalid Bash syntax in $doctor_home/.xinitrc: "*" — inspect or restore with: $CMD_INSTALL --recover)"* ||
+  "$doc_nodesk_out" != *"Session syntax: FAIL (Invalid Bash syntax in $doctor_home/.xinitrc: "*" — inspect or restore with: $CMD_INSTALL --recover --de <id>)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" bad-syntax-x11 out=[$doc_out] without choices=[$doc_nodesk_out];"
+fi
+cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+
 # startx without an X server starts nothing, with or without a recorded desktop; ~/.xserverrc may name another server.
 for doc_x_case in none none-no-choices unreadable X Xorg xserverrc; do
   [[ "$doc_x_case" != unreadable || $EUID -ne 0 ]] || continue
@@ -339,9 +352,30 @@ printf '#!/usr/bin/env bash\nif true; then\nexec /usr/bin/gnome-session\n' >"$do
 chmod 755 "$doctor_home/.wayland-session"
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
-if [[ $doc_rc -ne 1 || "$doc_out" != *"Session syntax: FAIL"* ]]; then
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Session syntax: FAIL (Invalid Bash syntax in $doctor_home/.wayland-session: "*" — inspect or restore with: $CMD_INSTALL --recover)"* ]]; then
   doctor_ok=0
   doctor_report+=" bad-syntax rc=$doc_rc out=[$doc_out];"
+fi
+# --recover would stop on a missing program and on a broken user template, so the row does not name it there.
+mv "$doctor_root/usr/bin/gnome-session" "$doctor_root/usr/bin/gnome-session.away"
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || true
+mv "$doctor_root/usr/bin/gnome-session.away" "$doctor_root/usr/bin/gnome-session"
+mkdir -p "$doctor_home/.config/lightxdm"
+cp "$doctor_home/.wayland-session" "$doctor_home/.config/lightxdm/.wayland-session-gnome"
+doc_tmpl_out="$(run_doctor_cmd --doctor 2>&1)" || true
+rm "$doctor_home/.config/lightxdm/.wayland-session-gnome"
+if [[ "$doc_out" != *"Session syntax: FAIL (Invalid Bash syntax in "* || "$doc_out" == *"--recover"* ||
+  "$doc_tmpl_out" != *"Session syntax: FAIL (Invalid Bash syntax in "*"move the user template aside: "* || "$doc_tmpl_out" == *"--recover"* ]]; then
+  doctor_ok=0
+  doctor_report+=" bad-syntax-no-recover missing program=[$doc_out] broken template=[$doc_tmpl_out];"
+fi
+if [[ $EUID -ne 0 ]]; then
+  doc_rec_out="$(run_doctor_cmd --recover 2>&1)" || true
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || true
+  if [[ "$doc_out" != *"Session checks: ok (syntax and command verified for $doctor_home/.wayland-session)"* ]]; then
+    doctor_ok=0
+    doctor_report+=" bad-syntax-recovered recover=[$doc_rec_out] doctor=[$doc_out];"
+  fi
 fi
 
 # Missing Wayland session binary
@@ -349,7 +383,7 @@ reset_doctor_gnome_fixture
 rm -f "$doctor_root/usr/bin/gnome-session"
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
-if [[ $doc_rc -ne 1 || "$doc_out" != *"Session command: FAIL"* ]]; then
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Session command: FAIL (Missing command: /usr/bin/gnome-session (normally provided by gnome-session). Install gnome-session and re-run.)"* ]]; then
   doctor_ok=0
   doctor_report+=" missing-session-bin rc=$doc_rc out=[$doc_out];"
 fi
