@@ -157,15 +157,16 @@ claim_install_owner() {
   local dir="${MACHINE_OWNER_FILE%/*}"
   [[ ${claim_pending:-0} -eq 1 ]] || return 0
   claim_pending=0
-  if [[ ! -r "$dir/lock" && ! -w "$dir" ]]; then
+  if [[ ! -w "$dir" ]]; then
     # For a possible first install, create the lock file before reading PAM or the rollback records.
     check_root || return 1
     # shellcheck disable=SC2154  # non_interactive is install_main's local
     authenticate_sudo "$non_interactive" "$DESKTOP_USER"
     sudo_ready=1
     [[ -d "$dir" ]] || sudo install -d -m755 -- "$dir" || return 1
-    # An install that stopped early may have left the file to another account. Replace it only while nobody holds
-    # it and no owner is recorded. Never chown it: that account may still have it open and could hold its lock.
+    # An install that stopped early may have left the file to another account, which can open it to everybody.
+    # Replace it only while nobody holds it and no owner is recorded. Never chown it: that account may still have
+    # it open and could hold its lock.
     # lock_machine_owner reports every failure.
     # shellcheck disable=SC2016  # expanded by the inner root shell
     sudo sh -c 'umask 077; exec 9>>"$1"

@@ -1760,7 +1760,7 @@ EOF
 [[ "$1" != is-enabled || "$2" != getty@tty1.service ]] || echo enabled
 EOF
   chmod +x "$machine/bin"/*
-  for kind in free held swapped finished; do
+  for kind in free open held swapped finished; do
     state="$machine/$kind/etc/lightxdm"
     mkdir -p "$state" "$machine/$kind/home"
     cp "$TMP_DIR/gnome-original" "$machine/$kind/etc/login"
@@ -1768,7 +1768,8 @@ EOF
     # The other account still has its file open; a lock on it must not count any more once the file is replaced.
     exec 9<"$state/lock"
     [[ "$kind" != held ]] || flock -xn 9 || return 1
-    chmod 000 "$state/lock"
+    # The other account can open its file to everybody ("open").
+    [[ "$kind" == open ]] || chmod 000 "$state/lock"
     chmod 555 "$state"
     rc=0
     out="$(env -u SUDO_USER -u SUDO_UID HOME="$machine/$kind/home" USER=testuser XDG_STATE_HOME="$machine/$kind/home/.local/state" \
@@ -1780,7 +1781,7 @@ EOF
       bash "$REPO_ROOT/install.sh" --de xfce --no-packages </dev/null 9<&- 2>&1)" || rc=$?
     chmod u+rwx "$state"
     case "$kind" in
-      free)
+      free | open)
         [[ $rc -eq 0 && -s "$state.chown" && "$(<"$state/owner-uid")" == "$EUID" && ! "$state/lock" -ef /dev/fd/9 &&
           "$(command -p stat -c %a -- "$state/lock")" == 600 ]]
         ;;
