@@ -3052,6 +3052,7 @@ done
 write_v110_bash_profile "$js_dir/v110_profile"
 js_v110="$(<"$js_dir/v110_profile")"
 js_current="$(<"$REPO_ROOT/dotfiles/.bash_profile")"
+# shellcheck disable=SC2016  # the login file holds a literal $HOME
 js_own_path='export PATH="$HOME/go/bin:$HOME/.local/bin:$PATH"'
 for js_own_lines in $'v110-line-before|configured|export EDITOR=vim\n'"$js_v110" \
   "v110-line-after|configured|$js_v110"$'\nexport EDITOR=vim' \
