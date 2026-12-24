@@ -4029,6 +4029,27 @@ else
   fail "pending update of ~/.xinitrc and a Wayland desktop:$wl_drop_report"
 fi
 
+# A switch of the desktop saves the other session's waiting file first when it holds the user's own text.
+wl_drop_report=""
+for wl_drop_case in ".xinitrc plasma" ".wayland-session xfce"; do
+  wl_drop_new="$wl_drop_home/${wl_drop_case% *}.lightxdm-new"
+  printf '# my merge\n' >"$wl_drop_new"
+  output="$(wl_drop_run 0 "${wl_drop_case#* }" 1)" || wl_drop_report+=" [$wl_drop_case preview: $output]"
+  if [[ "$(grep -Fxc -- "Save edited $wl_drop_new to $wl_drop_new.lightxdm-edited" <<<"$output")" != 1 || ! -e "$wl_drop_new" ||
+    -e "$wl_drop_new.lightxdm-edited" ]]; then
+    wl_drop_report+=" [$wl_drop_case preview: files=$(ls -A "$wl_drop_home") output=$output]"
+  fi
+  output="$(wl_drop_run 0 "${wl_drop_case#* }")" || wl_drop_report+=" [$wl_drop_case install: $output]"
+  if [[ -e "$wl_drop_new" || "$(cat "$wl_drop_new.lightxdm-edited" 2>&1)" != '# my merge' ]]; then
+    wl_drop_report+=" [$wl_drop_case install: files=$(ls -A "$wl_drop_home") output=$output]"
+  fi
+done
+if [[ -z "$wl_drop_report" ]]; then
+  pass "an install that switches the desktop saves the user's own text in the other session's waiting file, and its preview names the copy"
+else
+  fail "own text in the other session's waiting file:$wl_drop_report"
+fi
+
 # A persistently masked TTY1 getty must be unmasked before enabling autologin.
 if [[ $EUID -eq 0 ]]; then
   masked_runner=(bash)

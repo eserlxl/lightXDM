@@ -153,7 +153,8 @@ past_lightxdm_template_status() {
   return 2
 }
 
-# Return 0 if home dotfile $1 matches a lightXDM template, 1 if it does not, or 2 on comparison failure.
+# Return 0 if home dotfile $1, or its waiting <file>.lightxdm-new, matches a lightXDM template, 1 if it does not, or 2 on
+# comparison failure.
 matches_lightxdm_template() {
   local dotfile="$1"
   local mode="${2:-}"
@@ -171,10 +172,10 @@ matches_lightxdm_template() {
   if [[ ! -r "$path" ]]; then
     return 2
   fi
-  local templates=()
-  case "$dotfile" in
+  local templates=() name="${dotfile%.lightxdm-new}"
+  case "$name" in
     .bash_profile)
-      templates=("$SCRIPT_DIR/dotfiles/$dotfile")
+      templates=("$SCRIPT_DIR/dotfiles/$name")
       ;;
     .gpg-agent-gnome | .gpg-agent-kwallet)
       templates=("$SCRIPT_DIR/dotfiles/.gpg-agent-gnome")
@@ -237,7 +238,7 @@ matches_lightxdm_template() {
     fi
   fi
   rc=0
-  past_lightxdm_template_status "$path" "$dotfile" || rc=$?
+  past_lightxdm_template_status "$path" "$name" || rc=$?
   if [[ $rc -eq 0 ]]; then
     return 0
   elif [[ $rc -ne 1 ]]; then
@@ -704,10 +705,20 @@ cleanup_home_dotfiles() {
       fi
       continue
     fi
-    # The current template install.sh --update put beside a dotfile the user edited.
+    # The current template install.sh --update put beside a dotfile the user edited. One the user merged own text into stays.
     if [[ -f "$path.lightxdm-new" && ! -L "$path.lightxdm-new" ]]; then
-      df_rm_new=true
-      if [[ $dry_run -eq 1 ]]; then
+      match_rc=0
+      if [[ -s "$path.lightxdm-new" ]]; then
+        matches_lightxdm_template "$dotfile.lightxdm-new" "" "" "$state_dir" || match_rc=$?
+      fi
+      [[ $match_rc -ne 0 ]] || df_rm_new=true
+      if [[ $match_rc -eq 1 && $dry_run -eq 1 ]]; then
+        dry_action "Would keep $path.lightxdm-new (it holds your own changes)."
+      elif [[ $match_rc -eq 1 ]]; then
+        echo "Keeping $path.lightxdm-new (it holds your own changes)."
+      elif [[ $match_rc -ne 0 ]]; then
+        _dotfile_compare_failed "$path.lightxdm-new" "$path.lightxdm-new"
+      elif [[ $dry_run -eq 1 ]]; then
         dry_action "Would remove $path.lightxdm-new."
       else
         echo "Removing $path.lightxdm-new..."

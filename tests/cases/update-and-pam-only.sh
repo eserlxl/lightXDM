@@ -616,8 +616,8 @@ upd_home="$TMP_DIR/update_dotfiles_home"
 mkdir -p "$upd_home"
 upd_dotfiles() {
   # shellcheck disable=SC2016  # expand inside the child shell
-  env HOME="$upd_home" bash -c 'source "$1/install.sh" || exit 1; [[ "$2" == install ]] || UPDATE_RUN=1
-    if [[ "$2" == preview ]]; then copy_dotfiles xfce 1; else copy_dotfiles xfce; fi' _ "$REPO_ROOT" "$1" 2>&1
+  env HOME="$upd_home" bash -c 'source "$1/install.sh" || exit 1; [[ "$2" == install* ]] || UPDATE_RUN=1
+    if [[ "$2" == *preview ]]; then copy_dotfiles xfce 1; else copy_dotfiles xfce; fi' _ "$REPO_ROOT" "$1" 2>&1
 }
 upd_report=""
 upd_record="$upd_home/.local/state/lightxdm/installed-dotfiles"
@@ -631,7 +631,7 @@ upd_old="$(sha256sum <"$upd_home/.bash_profile")"
 grep -v -F -- '  .bash_profile' "$upd_record" >"$upd_record.tmp" || true
 printf '%s  .bash_profile\n' "${upd_old%% *}" >>"$upd_record.tmp"
 mv -- "$upd_record.tmp" "$upd_record"
-printf '%s\n' 'stale' >"$upd_home/.bash_profile.lightxdm-new"
+cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$upd_home/.bash_profile.lightxdm-new"
 printf '%s\n' '# a line the user wrote' >>"$upd_home/.xinitrc"
 cp -- "$upd_home/.xinitrc" "$TMP_DIR/update_dotfiles_xinitrc"
 rm -f -- "$upd_home/.gpg-agent-gnome"
@@ -716,6 +716,73 @@ if [[ -z "$upd_report" ]]; then
   pass "install.sh --update refreshes only unchanged lightXDM dotfiles and leaves edited, symlinked and removed ones as they are"
 else
   fail "install.sh --update dotfiles:$upd_report"
+fi
+# People merge own lines into a waiting *.lightxdm-new as into a .pacnew: --update and an install save such a file before
+# they replace or drop it. One that holds a lightXDM script or a session template of the user goes without a copy.
+upd_home="$TMP_DIR/update_waiting_home"
+upd_new="$upd_home/.bash_profile.lightxdm-new"
+upd_report=""
+mkdir -p "$upd_home/.config/lightxdm"
+printf '%s\n' '#!/bin/sh' 'exec my-session' >"$upd_home/.config/lightxdm/.xinitrc-mine"
+upd_state() { (cd "$upd_home" && find . -print0 | sort -z | xargs -0 ls -ld --time-style=+%s 2>&1); }
+upd_log="$(upd_dotfiles install)" || upd_report+=" [install: $upd_log]"
+printf '# my edit\n' >>"$upd_home/.bash_profile"
+upd_n=0
+for upd_copy in "$upd_new".lightxdm-edited{,.1,.2,.3}; do
+  # The third copy is made beside an unchanged ~/.bash_profile, the fourth by an install.
+  [[ $upd_n -ne 2 ]] || cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$upd_home/.bash_profile"
+  upd_action=update upd_dry=preview
+  [[ $upd_n -ne 3 ]] || upd_action=install upd_dry=install-preview
+  printf '# my merge %s\n' "$upd_n" >"$upd_new"
+  upd_before="$(upd_state)"
+  upd_preview="$(upd_dotfiles "$upd_dry")" || upd_report+=" [$upd_dry $upd_n failed: $upd_preview]"
+  [[ "$upd_before" == "$(upd_state)" ]] || upd_report+=" [$upd_dry $upd_n changed the home]"
+  grep -Fqx -- "Save edited $upd_new to $upd_copy" <<<"$upd_preview" || upd_report+=" [$upd_dry $upd_n names no copy: $upd_preview]"
+  upd_log="$(upd_dotfiles "$upd_action")" || upd_report+=" [$upd_action $upd_n failed: $upd_log]"
+  [[ "$upd_log" == *"Saving edited $upd_new to $upd_copy"* && "$(cat "$upd_copy" 2>&1)" == "# my merge $upd_n" ]] ||
+    upd_report+=" [$upd_action $upd_n lost the merge: $upd_log]"
+  if [[ $upd_n -lt 2 ]]; then
+    cmp -s "$upd_new" "$REPO_ROOT/dotfiles/.bash_profile" || upd_report+=" [update $upd_n left another waiting file]"
+  elif [[ -e "$upd_new" ]]; then
+    upd_report+=" [$upd_action $upd_n kept the waiting file]"
+  fi
+  upd_n=$((upd_n + 1))
+done
+# A copy that cannot be written leaves the waiting file: --update fails (the third run beside an edited ~/.bash_profile),
+# an install warns and goes on.
+printf '# my merge\n' >"$upd_new"
+for upd_want in "update 1" "install 0" "update 1 edited"; do
+  upd_action="${upd_want%% *}" upd_rc=0
+  [[ "$upd_want" != *edited ]] || printf '# my edit\n' >>"$upd_home/.bash_profile"
+  # shellcheck disable=SC2317,SC2329  # the child shell of upd_dotfiles calls it
+  upd_log="$(cp() { return 1; }; export -f cp; upd_dotfiles "$upd_action")" || upd_rc=$?
+  [[ "$upd_want" == "$upd_action $upd_rc"* ]] || upd_report+=" [unsaved $upd_want rc=$upd_rc: $upd_log]"
+  [[ "$upd_log" == *"WARNING: could not save your own text in $upd_new;"* && "$(cat "$upd_new" 2>&1)" == '# my merge' ]] ||
+    upd_report+=" [unsaved $upd_want: $upd_log]"
+done
+rm -f -- "$upd_new"
+# Another desktop's script stands in for an older version: both are only in dotfiles/template-history.sha256. An empty
+# file (/dev/null) has no text to save.
+for upd_known in "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$REPO_ROOT/dotfiles/.xinitrc-i3" "$upd_home/.config/lightxdm/.xinitrc-mine" /dev/null; do
+  for upd_action in preview update install-preview install; do
+    printf '# my edit\n' >>"$upd_home/.xinitrc"
+    cp -- "$upd_known" "$upd_home/.xinitrc.lightxdm-new"
+    upd_log="$(upd_dotfiles "$upd_action")" || upd_report+=" [$upd_action over ${upd_known##*/} failed: $upd_log]"
+    [[ "$upd_log" != *" edited $upd_home/.xinitrc.lightxdm-new "* && ! -e "$upd_home/.xinitrc.lightxdm-new.lightxdm-edited" ]] ||
+      upd_report+=" [$upd_action saved ${upd_known##*/}: $upd_log]"
+  done
+done
+# A link is replaced as before; the file it names stays.
+printf '# elsewhere\n' >"$TMP_DIR/update_waiting_target"
+ln -sf -- "$TMP_DIR/update_waiting_target" "$upd_new"
+printf '# my edit\n' >>"$upd_home/.bash_profile"
+upd_log="$(upd_dotfiles update)" || upd_report+=" [update over a link failed: $upd_log]"
+[[ ! -L "$upd_new" && ! -e "$upd_new.lightxdm-edited.4" && ! -L "$upd_new.lightxdm-edited.4" &&
+  "$(cat "$TMP_DIR/update_waiting_target")" == '# elsewhere' ]] || upd_report+=" [link in place of the waiting file: $upd_log]"
+if [[ -z "$upd_report" ]]; then
+  pass "install.sh --update and an install save the user's own text in a waiting *.lightxdm-new before they replace or drop it"
+else
+  fail "own text in a waiting *.lightxdm-new:$upd_report"
 fi
 # A session template under ~/.config/lightxdm that changed since the last install still reaches
 # ~/.xinitrc through --update, because the old copy is the one lightXDM recorded.

@@ -4996,6 +4996,42 @@ if [[ "$fx_rm_dir_out" != *"WARNING: could not remove $fix_home/.xinitrc.lightxd
   fix_ok=0
   fix_report+=" undeletable-new-dir-fix rc=$fx_rm_dir_rc out=[$fx_rm_dir_out];"
 fi
+
+# 11. --recover and --fix save a waiting *.lightxdm-new that holds the user's own text before they drop it, and their
+# previews name each copy once; one that holds a lightXDM script goes without a copy
+for fx_mode in --recover --fix; do
+  reset_fix_fixture i3
+  mkdir -p "$fix_home/.config/lightxdm"
+  : >"$fix_home/.config/lightxdm/no-autostart"
+  # The install itself handles the first file, only the cleanup after it the second one.
+  fx_own=("$fix_home/.bash_profile.lightxdm-new" "$fix_home/.gpg-agent-kwallet.lightxdm-new")
+  for fx_new in "${fx_own[@]}"; do
+    printf '# my merge\n' >"$fx_new"
+  done
+  cp -- "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$fix_home/.xinitrc.lightxdm-new"
+  fx_dry_rc=0
+  fx_dry_out="$(run_fix_cmd "$fx_mode" --dry-run 2>&1)" || fx_dry_rc=$?
+  for fx_new in "${fx_own[@]}"; do
+    if [[ "$(grep -Fxc -- "Save edited $fx_new to $fx_new.lightxdm-edited" <<<"$fx_dry_out")" != 1 || -e "$fx_new.lightxdm-edited" ||
+      "$(cat "$fx_new" 2>&1)" != '# my merge' ]]; then
+      fix_ok=0
+      fix_report+=" waiting-file $fx_mode --dry-run ${fx_new##*/} rc=$fx_dry_rc out=[$fx_dry_out];"
+    fi
+  done
+  fx_rc=0
+  fx_out="$(run_fix_cmd "$fx_mode" 2>&1)" || fx_rc=$?
+  for fx_new in "${fx_own[@]}"; do
+    if [[ -e "$fx_new" || "$(cat "$fx_new.lightxdm-edited" 2>&1)" != '# my merge' ]]; then
+      fix_ok=0
+      fix_report+=" waiting-file $fx_mode ${fx_new##*/} rc=$fx_rc out=[$fx_out];"
+    fi
+  done
+  if [[ "$fx_dry_out$fx_out" == *" edited $fix_home/.xinitrc.lightxdm-new"* || -e "$fix_home/.xinitrc.lightxdm-new" ||
+    -e "$fix_home/.xinitrc.lightxdm-new.lightxdm-edited" ]]; then
+    fix_ok=0
+    fix_report+=" waiting-template $fx_mode dry=[$fx_dry_out] out=[$fx_out];"
+  fi
+done
 if [[ $EUID -ne 0 ]]; then
   reset_fix_fixture i3
   mkdir -p "$fix_home/.config/lightxdm"
@@ -7190,7 +7226,7 @@ rm -rf "$TMP_DIR/autostart_delay_cli"
 # The home then looks as before the run, except for the backup of the user's own file, and the next run finishes the job.
 dotfile_full_disk_case() {
   local kind="$1" action="$2" root="$TMP_DIR/dotfile_full_disk" new="$REPO_ROOT/dotfiles/.bash_profile"
-  local home="$root/home" target="$root/home/.bash_profile" old="$root/old_profile" written before after rc=0 out
+  local home="$root/home" target="$root/home/.bash_profile" old="$root/old_profile" written before after rc=0 out failed=""
   written="$target"
   rm -rf -- "$root"
   mkdir -p -- "$home/own" || return 1
@@ -7215,11 +7251,14 @@ dotfile_full_disk_case() {
 
   # What stands in the home before the run.
   case "$kind" in
-    unchanged | edited | pending) fd_run hard install "$old" >/dev/null || return 1 ;;&
-    edited)
+    unchanged | edited | merged | pending) fd_run hard install "$old" >/dev/null || return 1 ;;&
+    edited | merged)
       printf '# my edit\n' >>"$target" && cp -- "$old" "$target.lightxdm-new" || return 1
       written="$target.lightxdm-new"
-      ;;
+      ;;&
+    # The waiting file equals a session template of the user, so it is replaced without a copy.
+    edited) mkdir -p -- "$home/.config/lightxdm" && cp -- "$old" "$home/.config/lightxdm/.xinitrc-old" || return 1 ;;
+    merged) failed="WARNING: could not save your own text in $written;" ;;
     pending | pending-missing) cp -- "$new" "$target.lightxdm-new" || return 1 ;;
     user-file) printf '# mine\n' >"$target" && chmod 600 -- "$target" || return 1 ;;
     symlink) printf '# mine\n' >"$home/own/profile" && ln -s own/profile "$target" || return 1 ;;
@@ -7231,7 +7270,7 @@ dotfile_full_disk_case() {
   if [[ "$after" != "$before" ]]; then
     echo "failed write changed the home: before=[$before] after=[$after] out=[$out]"
     return 1
-  elif [[ $rc -ne 1 || "$out" != *"ERROR: Could not write $written;"* ]]; then
+  elif [[ $rc -ne 1 || "$out" != *"${failed:-ERROR: Could not write $written;}"* ]]; then
     echo "failed write: rc=$rc out=[$out]"
     return 1
   fi
@@ -7241,8 +7280,9 @@ dotfile_full_disk_case() {
   if [[ $rc -ne 0 || -L "$written" || "$(stat -c %a -- "$written")" != 644 ]] || ! cmp -s -- "$new" "$written"; then
     echo "next run: rc=$rc out=[$out] home=[$(fd_state)]"
     return 1
-  elif [[ "$kind" == edited ]]; then
+  elif [[ "$kind" == edited || "$kind" == merged ]]; then
     [[ "$(tail -n 1 -- "$target")" == "# my edit" ]] || { echo "next run lost the edit"; return 1; }
+    [[ "$kind" == edited ]] || cmp -s -- "$old" "$written.lightxdm-edited" || { echo "next run lost the merged text"; return 1; }
   elif [[ -e "$target.lightxdm-new" ]]; then
     echo "next run left $target.lightxdm-new"
     return 1
@@ -7263,6 +7303,7 @@ done <<'EOF'
 update unchanged --update of an unchanged dotfile
 update missing --update that adds a dotfile
 update edited --update beside an edited dotfile
+update merged --update over a waiting file with the user's own text
 install unchanged an install over lightXDM's own dotfile
 install missing an install without an earlier dotfile
 install user-file an install over the user's dotfile

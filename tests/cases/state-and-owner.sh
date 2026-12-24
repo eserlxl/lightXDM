@@ -14,7 +14,7 @@ else
   printf '%s  .xinitrc\n' 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \
     >"$choices_home/.local/state/lightxdm/installed-dotfiles"
   printf '%s\n' '# a user edit' >"$choices_home/.xinitrc"
-  printf '%s\n' '# the template --update left beside it' >"$choices_home/.xinitrc.lightxdm-new"
+  cp -- "$REPO_ROOT/dotfiles/.xinitrc-i3" "$choices_home/.xinitrc.lightxdm-new"
   set +e
   output="$(env TARGET_HOME="$choices_home" LOGIN_FILE="$TMP_DIR/choices_login" DM_STATE_FILE="$TMP_DIR/choices_dm" \
     GNOME_SESSION_TYPE_DEST="$TMP_DIR/choices_gnome-session-type.conf" OVERRIDE_DIR="$TMP_DIR/choices_getty.d" \

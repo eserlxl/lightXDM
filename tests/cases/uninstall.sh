@@ -5492,3 +5492,44 @@ for un_acct_mode in missing rc3; do
   fi
   rm -rf "$TMP_DIR/uninstall_dry_run_autologin_account_$un_acct_mode"
 done
+
+# A waiting *.lightxdm-new that the user merged own text into stays and is named; one that is empty or holds a lightXDM
+# script or a session template of the user is removed as before.
+un_wait_dir="$TMP_DIR/uninstall_waiting_files"
+un_wait_home="$un_wait_dir/home"
+un_wait_new="$un_wait_home/.bash_profile.lightxdm-new"
+un_wait_report=""
+mkdir -p "$un_wait_home/.config/lightxdm"
+for un_wait_dot in .bash_profile .xinitrc .wayland-session; do
+  printf '# my edit\n' >"$un_wait_home/$un_wait_dot"
+done
+printf '# my merge\n' >"$un_wait_new"
+printf '#!/bin/sh\nexec my-session\n' >"$un_wait_home/.config/lightxdm/.xinitrc-mine"
+cp -- "$un_wait_home/.config/lightxdm/.xinitrc-mine" "$un_wait_home/.xinitrc.lightxdm-new"
+cp -- "$REPO_ROOT/dotfiles/.wayland-session-gnome" "$un_wait_home/.wayland-session.lightxdm-new"
+: >"$un_wait_home/.gpg-agent-gnome.lightxdm-new"
+un_wait_env=(TARGET_HOME="$un_wait_home" LOGIN_FILE="$un_wait_dir/login" DM_STATE_FILE="$un_wait_dir/dm" OVERRIDE_DIR="$un_wait_dir/getty.d"
+  GNOME_SESSION_TYPE_DEST="$un_wait_dir/gnome" POLKIT_RULE="$un_wait_dir/polkit" PAM_KEYRING_STATE="$un_wait_dir/keyring"
+  PAM_LOGIN_BASE_STATE="$un_wait_dir/base" DISPLAY_MANAGER_LINK="$un_wait_dir/no-link")
+output="$(env -u SUDO_USER -u XDG_STATE_HOME -u XDG_CONFIG_HOME "${un_wait_env[@]}" bash "$REPO_ROOT/uninstall.sh" --dry-run 2>&1)" ||
+  un_wait_report+=" [--dry-run failed]"
+grep -Fqx -- "Would keep $un_wait_new (it holds your own changes)." <<<"$output" || un_wait_report+=" [--dry-run names no kept file: $output]"
+for un_wait_dot in .xinitrc .wayland-session .gpg-agent-gnome; do
+  grep -Fqx -- "Would remove $un_wait_home/$un_wait_dot.lightxdm-new." <<<"$output" || un_wait_report+=" [--dry-run keeps $un_wait_dot.lightxdm-new: $output]"
+done
+output="$(env -u SUDO_USER -u XDG_STATE_HOME -u XDG_CONFIG_HOME "${un_wait_env[@]}" bash "$REPO_ROOT/uninstall.sh" --dry-run --json 2>&1)" ||
+  un_wait_report+=" [--json failed]"
+[[ "$output" == *"\"path\": \"$un_wait_home/.bash_profile\", \"action\": \"keep\", \"remove_pending_update\": false,"* &&
+  "$output" == *"\"path\": \"$un_wait_home/.xinitrc\", \"action\": \"keep\", \"remove_pending_update\": true,"* ]] ||
+  un_wait_report+=" [--json: $output]"
+# shellcheck disable=SC2016  # expand inside the child shell
+output="$(env -u SUDO_USER -u XDG_STATE_HOME -u XDG_CONFIG_HOME "${un_wait_env[@]}" \
+  bash -c 'source "$1/uninstall.sh" && cleanup_home_dotfiles' _ "$REPO_ROOT" 2>&1)" || un_wait_report+=" [cleanup failed]"
+grep -Fqx -- "Keeping $un_wait_new (it holds your own changes)." <<<"$output" || un_wait_report+=" [names no kept file: $output]"
+[[ "$(cat "$un_wait_new" 2>&1)" == '# my merge' && "$(find "$un_wait_home" -name '*.lightxdm-new*')" == "$un_wait_new" ]] ||
+  un_wait_report+=" [files: $(ls -A "$un_wait_home")]"
+if [[ -z "$un_wait_report" ]]; then
+  pass "uninstall.sh keeps a waiting *.lightxdm-new with the user's own text and removes the others, live and in both previews"
+else
+  fail "uninstall.sh waiting *.lightxdm-new:$un_wait_report"
+fi

@@ -3,14 +3,18 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # lib/dotfiles.sh: user state, dotfile preservation, installation and pending updates
 
-# Copy $1 to the next unused *.lightxdm-edited path, preserving mode and timestamps.
+# Copy $1 to the next unused *.lightxdm-edited path, preserving mode and timestamps. With $2 = 1 only print that path.
 save_edited_dotfile_copy() {
-  local target="$1" edited="${1}.lightxdm-edited" n=1
+  local target="$1" preview="${2:-0}" edited="${1}.lightxdm-edited" n=1
   if [[ -e "$edited" || -L "$edited" ]]; then
     while [[ -e "${edited}.${n}" || -L "${edited}.${n}" ]]; do
       n=$((n + 1))
     done
     edited="${edited}.${n}"
+  fi
+  if [[ "$preview" == 1 ]]; then
+    printf 'Save edited %s to %s\n' "$target" "$edited"
+    return 0
   fi
   log "Saving edited $target to $edited"
   cp -P --preserve=mode,timestamps -- "$target" "$edited" || { rm -f -- "$edited"; return 1; }
@@ -316,6 +320,27 @@ write_dotfile() {
   fi
 }
 
+# Save the waiting *.lightxdm-new of dotfile $2 before it is replaced or removed, if it holds the user's own text: people
+# merge into it as into a .pacnew. Preview ($1 = 1) names the copy. Fails, leaving the file, when it cannot be saved.
+save_edited_pending_dotfile() {
+  local preview="$1" new="${2}.lightxdm-new"
+  # An empty file has no text to lose.
+  [[ -f "$new" && ! -L "$new" && -s "$new" ]] || return 0
+  if check_dotfile_copyable "$new"; then
+    ! holds_template_text "$new" "$(_home_relpath "$2")" || return 0
+    ! save_edited_dotfile_copy "$new" "$preview" || return 0
+  fi
+  log "WARNING: could not save your own text in $new; it stays as it was."
+  return 1
+}
+
+# Drop the waiting *.lightxdm-new of dotfile $2, which would undo an explicit install if accepted later. The arguments
+# are those of save_edited_pending_dotfile; a preview removes nothing. A file that stays is a warning, not a failure.
+remove_pending_dotfile() {
+  save_edited_pending_dotfile "$@" || return 0
+  [[ "$1" == 1 ]] || rm -f -- "${2}.lightxdm-new" || log "WARNING: could not remove ${2}.lightxdm-new; remove it by hand."
+}
+
 # --update refreshes a dotfile only while it is lightXDM's own unchanged copy. An edited file (or a
 # symlink) stays, with the current template beside it as *.lightxdm-new; a path that is not a regular
 # file (a FIFO, a directory) stays with none, since accept cannot replace it; a dotfile the user removed
@@ -346,7 +371,8 @@ update_dotfile() {
     check_dotfile_copyable "$target" || return
     if [[ "$preview" == 1 ]]; then
       printf 'Dotfile: %s\n' "$target"
-      return 0
+      save_edited_pending_dotfile 1 "$target"
+      return
     fi
     [[ ! -e "$absent" && ! -L "$absent" ]] || absent=""
     if [[ ! -e "$target" ]]; then
@@ -354,6 +380,7 @@ update_dotfile() {
     fi
     write_dotfile "$mode" "$source" "$target" "$absent" || return
     record_dotfile "$target" || log "WARNING: Could not record $target in $(dotfile_record_file)."
+    save_edited_pending_dotfile 0 "$target" || return
     rm -f -- "$new"
     return 0
   fi
@@ -368,6 +395,7 @@ update_dotfile() {
   fi
   # An unreadable file counts as edited and stays, so only its directory must take the new copy.
   check_dotfile_dir_writable "$target" || return
+  save_edited_pending_dotfile "$preview" "$target" || return
   if [[ "$preview" == 1 ]]; then
     printf 'Dotfile: %s (stays: your own edits; current template to %s)\n' "$target" "$new"
     return 0
@@ -395,6 +423,7 @@ copy_dotfile() {
   if [[ "$preview" == 1 ]]; then
     check_dotfile_copyable "$target" || return
     printf 'Dotfile: %s\n' "$target"
+    remove_pending_dotfile 1 "$target"
     return 0
   fi
   local absent="${target}.lightxdm.absent"
@@ -405,8 +434,7 @@ copy_dotfile() {
     preserve_dotfile "$target" "$@" || return
   fi
   write_dotfile "$mode" "$source" "$target" "$absent" || return
-  # A pending --update copy of the old template would undo this install if accepted later.
-  rm -f -- "${target}.lightxdm-new" || log "WARNING: could not remove ${target}.lightxdm-new; remove it by hand."
+  remove_pending_dotfile 0 "$target"
   record_dotfile "$target" || log "WARNING: Could not record $target in $(dotfile_record_file); --update will treat it as edited."
 }
 
@@ -501,8 +529,8 @@ copy_dotfiles() {
       fi
       copy_dotfile "$preview" "$start_mode" "$template" "$user_home/.wayland-session" "${wayland_templates[@]}" || return
       # An explicit install drops the pending update of ~/.xinitrc, which starts no session now. ~/.xinitrc itself stays.
-      if [[ "${UPDATE_RUN:-0}" != 1 && $preview -eq 0 ]]; then
-        rm -f -- "$user_home/.xinitrc.lightxdm-new" || log "WARNING: could not remove $user_home/.xinitrc.lightxdm-new; remove it by hand."
+      if [[ "${UPDATE_RUN:-0}" != 1 ]]; then
+        remove_pending_dotfile "$preview" "$user_home/.xinitrc"
       fi
     else
       local xinitrc_templates=("$SCRIPT_DIR"/dotfiles/.xinitrc-*)
@@ -539,8 +567,8 @@ copy_dotfiles() {
       fi
       # An explicit install drops the launcher's pending update even when ~/.wayland-session is gone:
       # accepting it later would install an executable ~/.wayland-session that starts instead of startx.
-      if [[ "${UPDATE_RUN:-0}" != 1 && $preview -eq 0 ]]; then
-        rm -f -- "${wl_session}.lightxdm-new" || log "WARNING: could not remove ${wl_session}.lightxdm-new; remove it by hand."
+      if [[ "${UPDATE_RUN:-0}" != 1 ]]; then
+        remove_pending_dotfile "$preview" "$wl_session"
       fi
     fi
   else
