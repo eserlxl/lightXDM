@@ -564,6 +564,7 @@ done
 # The owner runs the command that a second account reads there, so what that account saved or left unfinished does not count.
 status_second_owner="$status_cmd_dir/second_owner/owner-uid"
 status_second_other="$(((EUID == 0 ? 1000 : EUID) + 1))"
+status_second_for="for the machine login owner (UID $status_second_other)"
 install -d -m755 -- "${status_second_owner%/*}"
 printf '%s\n' "$status_second_other" >"$status_second_owner"
 chmod 644 "$status_second_owner"
@@ -572,9 +573,9 @@ for status_refuse_case in "no desktop saved||" "switch|de=xfce|de=i3 update=0" "
   rm -f "$status_cmd_dir/refuse_state/lightxdm"/install-*
   [[ -z "$status_refuse_saved" ]] || printf '%s\n' "${status_refuse_saved// /$'\n'}" >"$status_cmd_dir/refuse_state/lightxdm/install-choices"
   [[ -z "$status_refuse_pending" ]] || printf '%s\n' "${status_refuse_pending// /$'\n'}" >"$status_cmd_dir/refuse_state/lightxdm/install-pending"
-  for status_refuse_text in ".pacnew waiting; $status_cmd_dir/pacnew_login looks package-replaced (run lightxdm-update)" \
-    " looks package-replaced (run lightxdm-update)" \
-    ".pacnew waiting (run lightxdm-update after merging if needed, or preview automatic takeover with: $CMD_INSTALL --pam-only --take-pacnew --dry-run)"; do
+  for status_refuse_text in ".pacnew waiting; $status_cmd_dir/pacnew_login looks package-replaced ($status_second_for: run lightxdm-update)" \
+    " looks package-replaced ($status_second_for: run lightxdm-update)" \
+    ".pacnew waiting ($status_second_for: run lightxdm-update after merging if needed, or preview automatic takeover with: $CMD_INSTALL --pam-only --take-pacnew --dry-run)"; do
     status_refuse_backup="unmodified"
     printf '# packaged login.pacnew\n' >"$status_cmd_dir/pacnew_login.pacnew"
     case "$status_refuse_text" in

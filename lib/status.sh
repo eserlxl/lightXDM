@@ -1162,7 +1162,8 @@ status_print_prose() {
   printf 'PAM GNOME session type: %s\n' "$gnome_status"
   if [[ $pacnew_waiting -eq 1 || $pacnew_replaced -eq 1 ]]; then
     # Name lightxdm-update only where the AUR package installed it; a git clone runs install.sh --update.
-    local pacnew_update_cmd pacnew_de="$de" pacnew_backend=""
+    local pacnew_update_cmd pacnew_de="$de" pacnew_backend="" pacnew_for=""
+    [[ "$MACHINE_OWNER_STATUS_CALLER" != secondary ]] || printf -v pacnew_for 'for the machine login owner (UID %s): ' "$MACHINE_OWNER_UID"
     if [[ "$MACHINE_OWNER_STATUS_CALLER" != secondary &&
       ( -z "$de" || ( "$pending_update" == 0 && -n "$pending_de" && "$pending_de" != "$de" ) ) ]]; then
       # --update refuses here, so name the repair that --doctor names, for the unfinished desktop once --recover stops
@@ -1178,13 +1179,13 @@ status_print_prose() {
       pacnew_update_cmd="$(script_cmd install.sh) --update"
     fi
     if [[ $pacnew_waiting -eq 1 && $pacnew_replaced -eq 1 ]]; then
-      printf 'PAM pacnew: %s.pacnew waiting; %s looks package-replaced (run %s)\n' "$LOGIN_FILE" "$LOGIN_FILE" "$pacnew_update_cmd"
+      printf 'PAM pacnew: %s.pacnew waiting; %s looks package-replaced (%srun %s)\n' "$LOGIN_FILE" "$LOGIN_FILE" "$pacnew_for" "$pacnew_update_cmd"
     elif [[ $pacnew_replaced -eq 1 ]]; then
-      printf 'PAM pacnew: %s looks package-replaced (run %s)\n' "$LOGIN_FILE" "$pacnew_update_cmd"
+      printf 'PAM pacnew: %s looks package-replaced (%srun %s)\n' "$LOGIN_FILE" "$pacnew_for" "$pacnew_update_cmd"
     else
       local pacnew_de_arg=""
       [[ -n "$de" ]] || pacnew_de_arg=" --de ${pending_de:-<id>}"
-      printf 'PAM pacnew: %s.pacnew waiting (run %s after merging if needed, or preview automatic takeover with: %s %s)\n' "$LOGIN_FILE" "$pacnew_update_cmd" "$(script_cmd install.sh)" "$(take_pacnew_preview_opts "$pacnew_de_arg")"
+      printf 'PAM pacnew: %s.pacnew waiting (%srun %s after merging if needed, or preview automatic takeover with: %s %s)\n' "$LOGIN_FILE" "$pacnew_for" "$pacnew_update_cmd" "$(script_cmd install.sh)" "$(take_pacnew_preview_opts "$pacnew_de_arg")"
     fi
   fi
   local rollback_copy="${LOGIN_FILE}.lightxdm-pre-pacnew" rollback_dir="${LOGIN_FILE%/*}" rollback_prev
