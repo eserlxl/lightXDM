@@ -344,10 +344,8 @@ run_login_mode() {
       local custom_template=""
       custom_template="$(xinitrc_template "$target_de")" || return 1
       if [[ ! -f "$custom_template" ]]; then
-        local init_wayland_flag=""
-        [[ "${custom_template##*/}" == .wayland-session-* ]] && init_wayland_flag=" --wayland"
         log "No custom session template found for $target_de: $custom_template"
-        log "Create its template first with: $(script_cmd install.sh) --init-template${init_wayland_flag} --de $target_de"
+        log "Create its template first with: $(init_template_command "$(script_cmd install.sh)" "$target_de" "$custom_template")"
         return 1
       fi
     fi

@@ -1138,6 +1138,23 @@ session_entry_is_wayland() {
   return 1
 }
 
+# Print the --init-template command for desktop id $2, whose template $3 is missing, using install command $1. It names
+# --wayland when the template's name or the only installed session entry of that id says so; when nothing tells the
+# session type of a custom id, a note behind the command does.
+init_template_command() {
+  local RESOLVED_SESSION_ENTRY="" flag="" note=""
+  if ! is_builtin_de_id "$2"; then
+    if [[ "${3##*/}" == .wayland-session-* ]]; then
+      flag=" --wayland"
+    elif ! resolve_session_name_arg "$2" >/dev/null 2>&1; then
+      note=" (add --wayland for a Wayland compositor)"
+    elif session_entry_is_wayland "$RESOLVED_SESSION_ENTRY"; then
+      flag=" --wayland"
+    fi
+  fi
+  printf '%s --init-template%s --de %s%s\n' "$1" "$flag" "$2" "$note"
+}
+
 # Compare the stored path as text so an edited launcher can still be reused for its original entry.
 check_session_template_source() {
   local template="$1" entry="$2" id="$3" line source

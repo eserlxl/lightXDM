@@ -292,18 +292,31 @@ if grep -A1 -E 'Missing Try|Bad Field|Missing Cmd' <<<"$full_ls_out" | grep -q '
   ls_report+=" [unexpected init line on non-ready entry]"
 fi
 
-# --de <custom id> without a template names --wayland: in the command when the id's only session entry is a Wayland one,
-# otherwise in words behind it.
-for ls_init_case in "missingcmd| --wayland --de missingcmd" "openbox| --de openbox (add --wayland for a Wayland compositor)" \
+# A custom id without a template: the install, --recover, --fix, --login-mode and --doctor name --wayland in the command
+# when the id's only session entry is a Wayland one, no --wayland for an X11 entry, and a note behind the command when
+# there is no entry.
+mkdir -p "$ls_dir/state/lightxdm"
+for ls_init_case in "missingcmd| --wayland --de missingcmd" "openbox| --de openbox" \
   "no-such-wm| --de no-such-wm (add --wayland for a Wayland compositor)"; do
-  ls_init_rc=0
-  ls_init_out="$(HOME="$ls_dir/home" PATH="$ls_dir/bin:$STUB_BIN:$PATH" SESSION_ROOT="$ls_dir/root" XSESSIONS_DIR="" WAYLAND_SESSIONS_DIR="" LC_ALL=C \
-    bash "$REPO_ROOT/install.sh" --de "${ls_init_case%%|*}" --no-packages 2>&1)" || ls_init_rc=$?
-  if [[ $ls_init_rc -ne 1 || -s "$STUB_LOG" || -e "$ls_dir/home/.config" ||
-    "$ls_init_out" == *"No session entry named"* ||
-    "$ls_init_out"$'\n' != *"=> For a custom session, create its template first: $CMD_INSTALL --init-template${ls_init_case#*|}"$'\n'* ]]; then
-    ls_report+=" [missing template for ${ls_init_case%%|*}: rc=$ls_init_rc, out=$ls_init_out]"
-  fi
+  ls_init_id="${ls_init_case%%|*}"
+  printf 'de=%s\nno_packages=1\n' "$ls_init_id" >"$ls_dir/state/lightxdm/install-choices"
+  for ls_init_mode in "=> For a custom session, create its template first: |--no-packages --de $ls_init_id" \
+    "=> Create a custom template first with: |--recover --de $ls_init_id" "=> Create a custom template first with: |--fix --de $ls_init_id" \
+    "=> Create its template first with: |--login-mode password --de $ls_init_id" " for de=$ls_init_id — run: |--doctor"; do
+    read -r -a ls_init_args <<<"${ls_init_mode#*|}"
+    ls_init_end="" ls_init_state="$ls_dir/no-state"
+    [[ "${ls_init_args[0]}" != --doctor ]] || ls_init_end=")" ls_init_state="$ls_dir/state"
+    ls_init_rc=0
+    ls_init_out="$(HOME="$ls_dir/home" XDG_STATE_HOME="$ls_init_state" PATH="$ls_dir/bin:$STUB_BIN:$PATH" SESSION_ROOT="$ls_dir/root" XSESSIONS_DIR="" \
+      WAYLAND_SESSIONS_DIR="" LC_ALL=C bash "$REPO_ROOT/install.sh" "${ls_init_args[@]}" 2>&1)" || ls_init_rc=$?
+    # Only --doctor asks the systemctl stub, which logs that.
+    if [[ $ls_init_rc -ne 1 || ( -s "$STUB_LOG" && -z "$ls_init_end" ) || -e "$ls_dir/home/.config" ||
+      "$ls_init_out" == *"No session entry named"* ||
+      "$ls_init_out"$'\n' != *"${ls_init_mode%%|*}$CMD_INSTALL --init-template${ls_init_case#*|}$ls_init_end"$'\n'* ]]; then
+      ls_report+=" [missing template for $ls_init_id, ${ls_init_args[*]}: rc=$ls_init_rc, out=$ls_init_out]"
+    fi
+    : >"$STUB_LOG"
+  done
 done
 
 # 2b) As the --install-session gate does, a missing startx makes X11 entries unavailable (a built-in one

@@ -1245,15 +1245,13 @@ doctor_check_choices() {
 doctor_check_session() {
   if [[ -n "$de" ]]; then
     if template="$(xinitrc_template "$de" 2>/dev/null)"; then
-      local init_wayland_flag=""
       if [[ "${template##*/}" == .wayland-session-* ]]; then
         expected_mode="wayland"
-        is_builtin_de_id "$de" || init_wayland_flag=" --wayland"
       else
         expected_mode="x11"
       fi
       if [[ ! -f "$template" ]]; then
-        printf -v diag_msg 'missing %s for de=%s — run: %s --init-template%s --de %s%s' "$template" "$de" "$install_cmd" "$init_wayland_flag" "$de" "$home_wait"
+        printf -v diag_msg 'missing %s for de=%s — run: %s%s' "$template" "$de" "$(init_template_command "$install_cmd" "$de" "$template")" "$home_wait"
         diag_record_check "$json_mode" "Session template" "fail" "$diag_msg"
         issues=$((issues + 1))
       fi

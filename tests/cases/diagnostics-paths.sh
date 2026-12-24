@@ -1632,7 +1632,7 @@ for miss_doc_row in state-link:gnome choices-link:gnome state-file:gnome choices
       miss_doc_also="Session launcher: FAIL (missing $doctor_dir/missing_home/.wayland-session or $doctor_dir/missing_home/.xinitrc — re-run $CMD_INSTALL --de <id> once the Home directory check passes)"
       ;;
     template)
-      miss_doc_want="Session template: FAIL (missing $REPO_ROOT/dotfiles/.xinitrc-mywm for de=mywm — run: $CMD_INSTALL --init-template --de mywm once the Home directory check passes)"
+      miss_doc_want="Session template: FAIL (missing $REPO_ROOT/dotfiles/.xinitrc-mywm for de=mywm — run: $CMD_INSTALL --init-template --de mywm (add --wayland for a Wayland compositor) once the Home directory check passes)"
       ;;
     pacnew)
       # The login now differs from both its backup and the recorded pam-login-base.
@@ -3637,8 +3637,7 @@ doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ "$doc_resolved_dwm" != "$REPO_ROOT/dotfiles/.xinitrc-dwm" ||
   $doc_rc -ne 1 || "$doc_out" != *"Session template: FAIL"* ||
-  "$doc_out" != *"--init-template --de dwm"* ||
-  "$doc_out" == *"--wayland"* ||
+  "$doc_out" != *"--init-template --de dwm (add --wayland for a Wayland compositor))"* ||
   "$doc_out" != *"Session launcher: ok ($doctor_home/.xinitrc via startx for de=dwm)"* ||
   "$doc_out" == *"Wayland launcher shadow"* ||
   "$doc_out" != *"Doctor: FAIL"* ]]; then

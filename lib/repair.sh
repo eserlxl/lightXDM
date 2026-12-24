@@ -26,10 +26,8 @@ validate_repair_target_de() {
 
   template="$(xinitrc_template "$target_de")" || return 1
   if [[ ! -f "$template" ]]; then
-    local init_wayland_flag=""
-    [[ "${template##*/}" == .wayland-session-* ]] && ! is_builtin_de_id "$target_de" && init_wayland_flag=" --wayland"
     log "Missing session template for $target_de: $template"
-    log "Create a custom template first with: $(script_cmd install.sh) --init-template${init_wayland_flag} --de $target_de"
+    log "Create a custom template first with: $(init_template_command "$(script_cmd install.sh)" "$target_de" "$template")"
     return 1
   fi
   if ! check_template_syntax "$template" ||
