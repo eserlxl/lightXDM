@@ -1462,7 +1462,7 @@ else
   fail "docs/cli-reference.md option coverage:$cli_ref_report"
 fi
 
-# docs/installation.md promises every option too, each named inside a code span.
+# The options table of docs/installation.md leads to every option, each named inside a code span.
 # shellcheck disable=SC2016  # the backticks are Markdown code-span delimiters
 inst_guide_opts="$(grep -o '`[^`]*`' "$REPO_ROOT/docs/installation.md" | grep -oE -- '--[[:alnum:]][[:alnum:]-]*')" || true
 inst_guide_missing=()

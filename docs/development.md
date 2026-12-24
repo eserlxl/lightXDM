@@ -205,28 +205,26 @@ Hand-kept places to check when adding an install option:
   (`tests/cases/templates-and-keyring.sh`): add standalone and `--dry-run` invocations of the new option so
   `install_pending_lifecycle_case` pins that they never write `install-pending` (written only by
   `write_install_pending` in `apply_install`).
-- **User docs** — `docs/cli-reference.md` and `docs/installation.md`: add an option bullet in
-  `docs/cli-reference.md` ("CLI Reference") and a matching bullet under "What the installer does"
-  in `docs/installation.md`, and keep every hand-copied option list aligned with its counterpart:
-  the `--install-session` optional-flags line in `install.sh` `--help` ("Options" section) against
-  the `--install-session` bullets in `docs/cli-reference.md` ("CLI Reference") and
-  `docs/installation.md` ("What the installer does"); the `--dry-run` list under "What the
-  installer does" in `docs/installation.md`; the `--pam-only` list under "What the installer does"
-  in `docs/installation.md` against the `pam_only` refusal text in `run_install_mode`
-  (`install.sh`); and the "Root and user rules" section of `docs/cli-reference.md`. The presence of
-  an option's bullet in `docs/cli-reference.md` is pinned by the option-coverage block in
-  `tests/cases/cli.sh`. `check_docs_tree` (`tests/check_repo_integrity.py`) pins the Project
-  Structure `docs/` tree to the tracked `docs/*.md`. `check_install_option_docs`
+- **User docs** — `docs/cli-reference.md` is the only guide that describes options in full: add the
+  option's bullet to the section it belongs to, and its name to the table under "Options" in
+  `docs/installation.md`, which only links there. The other guides keep a short summary and a link.
+  Keep the hand-copied option lists of `docs/cli-reference.md` aligned with their counterparts: the
+  optional flags in the `--install-session` bullet with that option's lines in `install.sh`
+  `--help`; the paired modes in the `--dry-run` bullet; the list in the `--pam-only` bullet with the
+  `pam_only` refusal text in `run_install_mode` (`install.sh`); and the "Root and user rules"
+  section. The option-coverage blocks in `tests/cases/cli.sh` pin an option's bullet in
+  `docs/cli-reference.md` and its name in `docs/installation.md`. `check_docs_tree`
+  (`tests/check_repo_integrity.py`) pins the Project Structure `docs/` tree to the tracked
+  `docs/*.md`. `check_install_option_docs`
   (`tests/check_repo_integrity.py`) pins the `--pam-only` list to the refusal message and allowlist
   in `run_install_mode` (`install.sh`), and the `--dry-run` paired-mode list to the
   `only_options_seen` calls that take `--dry-run` plus its table of other `--dry-run` modes.
   `check_cross_doc_option_lists` (`tests/check_repo_integrity.py`) keeps the `--install-session`
-  optional flags equal across `install.sh --help`, `docs/cli-reference.md` and
-  `docs/installation.md`, and the `--guided` key options present in `--help`, `docs/features.md`,
-  `docs/cli-reference.md` and `docs/installation.md`. `check_root_rules_doc`
+  optional flags equal in `install.sh --help` and `docs/cli-reference.md`, and the `--guided` key
+  options present in `--help`, `docs/features.md` and `docs/cli-reference.md`. `check_root_rules_doc`
   (`tests/check_repo_integrity.py`) pins "Root and user rules" to the root guards; a new mode or
   guard that fits no row needs that function's table updated in the same commit. The `--dry-run`
-  modifier list ("apply as usual") stays hand-maintained.
+  modifier list ("apply as in the install") stays hand-maintained.
 
 ## Privilege boundaries
 

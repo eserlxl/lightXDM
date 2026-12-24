@@ -104,8 +104,8 @@ User guides:
 
 | Guide | What it covers |
 |---|---|
-| [Installation](docs/installation.md) | the AUR package, every installer step and option, login modes, uninstall details |
-| [CLI reference](docs/cli-reference.md) | `install.sh` and `lightxdm-install` options |
+| [Installation](docs/installation.md) | the AUR package, every installer step, login modes, uninstall details |
+| [CLI reference](docs/cli-reference.md) | every `install.sh` and `lightxdm-install` option in full |
 | [Features](docs/features.md) | why lightXDM exists and what it sets up per desktop |
 | [TTY1 auto-start and autologin](docs/startx-autologin.md) | how the desktop starts, autologin, zsh/fish, recovery |
 | [KWallet auto-unlock](docs/kwallet-autounlock.md) | KWallet unlock through PAM on Plasma |

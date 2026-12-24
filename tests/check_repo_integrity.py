@@ -128,12 +128,11 @@ INDIRECT_MARKER_RE = re.compile(r"\((?:[^()]*,\s*)?indirect(?:\b[^()]*)?\)")
 TABLE_SEP_RE = re.compile(r"^\|(?:\s*:?-{3,}:?\s*\|)+\s*$")
 HOOK_SECTION_RE = re.compile(r"^\[([^\[\]]+)\]$")
 HOOK_KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
-INSTALL_DOC_PATH = "docs/installation.md"
 ONLY_OPTIONS_CALL_RE = re.compile(r"\bonly_options_seen((?:[ \t]+--[A-Za-z0-9][A-Za-z0-9-]*)+)")
 LONG_OPTION_RE = re.compile(r"--[A-Za-z0-9][A-Za-z0-9-]*")
 COMBINE_CLAUSE = "cannot be combined with"
-PAM_ONLY_BULLET = "- Pass `--pam-only`"
-DRY_RUN_BULLET = "- Pass `--dry-run --de <id>`"
+PAM_ONLY_BULLET = "- `--pam-only`"
+DRY_RUN_BULLET = "- `--dry-run`"
 DRY_RUN_PAIR_CLAUSE = "pair `--dry-run` with"
 # Modes that accept --dry-run without an only_options_seen call, each pinned by a line of install.sh.
 DRY_RUN_ANCHORED_MODES = {
@@ -1622,27 +1621,28 @@ def check_docs_tree(root: Path, errors: list[str]) -> None:
         errors.append(f"{MODULE_DOCS_PATH} Project Structure docs/ tree names docs/{name}, which is not a tracked doc")
 
 
-def _doc_bullet(lines: list[str], prefix: str, errors: list[str], rel: str = INSTALL_DOC_PATH) -> str | None:
-    """Return the first line of the doc rel starting with prefix, or record its absence."""
-    for line in lines:
+def _doc_bullet(lines: list[str], prefix: str, errors: list[str], rel: str = CLI_DOC_PATH) -> str | None:
+    """Return the first list item of the doc rel starting with prefix, sub-items included, or record its absence."""
+    for idx, line in enumerate(lines):
         if line.startswith(prefix):
-            return line
+            end = next((j for j in range(idx + 1, len(lines)) if lines[j] and lines[j][0] != " "), len(lines))
+            return "\n".join(lines[idx:end])
     errors.append(f"{rel} has no bullet starting {prefix}")
     return None
 
 
 def check_install_option_docs(root: Path, errors: list[str]) -> None:
-    """Check docs/installation.md's --pam-only and --dry-run bullets against install.sh.
+    """Check docs/cli-reference.md's --pam-only and --dry-run bullets against install.sh.
 
     The --pam-only bullet must name exactly the options of install.sh's --pam-only refusal message,
     and that message must name no option its only_options_seen --pam-only call accepts. The --dry-run
     bullet must pair --dry-run with exactly the modes install.sh accepts it with: the first option of
     each only_options_seen call that allows --dry-run, plus DRY_RUN_ANCHORED_MODES.
     """
-    doc_path = root / INSTALL_DOC_PATH
+    doc_path = root / CLI_DOC_PATH
     script_path = root / "install.sh"
     missing = False
-    for rel, path in ((INSTALL_DOC_PATH, doc_path), ("install.sh", script_path)):
+    for rel, path in ((CLI_DOC_PATH, doc_path), ("install.sh", script_path)):
         if not path.is_file():
             errors.append(f"{rel} is missing")
             missing = True
@@ -1684,18 +1684,18 @@ def check_install_option_docs(root: Path, errors: list[str]) -> None:
     pam_bullet = _doc_bullet(doc_lines, PAM_ONLY_BULLET, errors)
     if pam_bullet is not None:
         if COMBINE_CLAUSE not in pam_bullet:
-            errors.append(f'{INSTALL_DOC_PATH} --pam-only bullet has no "{COMBINE_CLAUSE}" clause')
+            errors.append(f'{CLI_DOC_PATH} --pam-only bullet has no "{COMBINE_CLAUSE}" clause')
         elif refusal is not None:
-            clause = pam_bullet.split(COMBINE_CLAUSE, 1)[1]
+            clause = pam_bullet.split(COMBINE_CLAUSE, 1)[1].partition("\n")[0]
             documented = {span for span in BACKTICK_SPAN_RE.findall(clause) if span.startswith("--")}
             for opt in sorted(refusal - documented):
                 errors.append(
-                    f"{INSTALL_DOC_PATH} --pam-only bullet does not name {opt}, "
+                    f"{CLI_DOC_PATH} --pam-only bullet does not name {opt}, "
                     "which the install.sh --pam-only refusal message names"
                 )
             for opt in sorted(documented - refusal):
                 errors.append(
-                    f"{INSTALL_DOC_PATH} --pam-only bullet names {opt}, "
+                    f"{CLI_DOC_PATH} --pam-only bullet names {opt}, "
                     "which the install.sh --pam-only refusal message does not"
                 )
 
@@ -1711,7 +1711,7 @@ def check_install_option_docs(root: Path, errors: list[str]) -> None:
     start = dry_bullet.find(DRY_RUN_PAIR_CLAUSE)
     end = dry_bullet.find(")", start)
     if start < 0 or end < 0:
-        errors.append(f'{INSTALL_DOC_PATH} --dry-run bullet has no "{DRY_RUN_PAIR_CLAUSE} ...)" clause')
+        errors.append(f'{CLI_DOC_PATH} --dry-run bullet has no "{DRY_RUN_PAIR_CLAUSE} ...)" clause')
         return
     documented = {
         span
@@ -1720,11 +1720,11 @@ def check_install_option_docs(root: Path, errors: list[str]) -> None:
     }
     for mode in sorted(paired - documented):
         errors.append(
-            f"{INSTALL_DOC_PATH} --dry-run bullet does not pair {mode}, which install.sh accepts with --dry-run"
+            f"{CLI_DOC_PATH} --dry-run bullet does not pair {mode}, which install.sh accepts with --dry-run"
         )
     for mode in sorted(documented - paired):
         errors.append(
-            f"{INSTALL_DOC_PATH} --dry-run bullet pairs {mode}, which install.sh does not accept with --dry-run"
+            f"{CLI_DOC_PATH} --dry-run bullet pairs {mode}, which install.sh does not accept with --dry-run"
         )
 
 
@@ -1754,19 +1754,18 @@ def _clause(text: str, start: str, stop: str, label: str, errors: list[str]) -> 
 def check_cross_doc_option_lists(root: Path, errors: list[str]) -> None:
     """Check the --install-session and --guided option lists agree across install.sh and the docs.
 
-    The options the install.sh --install-session help entry lists after "optional ", the
-    docs/cli-reference.md bullet lists after "optional " and the docs/installation.md bullet lists
-    after "Combines with " must be the same set. Every --guided text must name each of
+    The options that the install.sh --install-session help entry and the docs/cli-reference.md bullet
+    list after "optional " must be the same set. Every --guided text must name each of
     GUIDED_KEY_OPTIONS as a whole option, except GUIDED_HELP_EXEMPT in the install.sh help entry.
     """
     texts: dict[str, list[str]] = {}
-    for rel in ("install.sh", CLI_DOC_PATH, FEATURES_DOC_PATH, INSTALL_DOC_PATH):
+    for rel in ("install.sh", CLI_DOC_PATH, FEATURES_DOC_PATH):
         path = root / rel
         if path.is_file():
             texts[rel] = path.read_text(encoding="utf-8", errors="replace").splitlines()
         else:
             errors.append(f"{rel} is missing, so its --install-session and --guided option lists cannot be checked")
-    if len(texts) < 4:
+    if len(texts) < 3:
         return
     script = texts["install.sh"]
 
@@ -1776,17 +1775,13 @@ def check_cross_doc_option_lists(root: Path, errors: list[str]) -> None:
     clause = None if entry is None else _clause(entry, "optional ", ")", label, errors)
     if clause is not None:
         session_sets[label] = set(LONG_OPTION_RE.findall(clause))
-    for rel, prefix, start, stop in (
-        (CLI_DOC_PATH, "- `--install-session", "optional ", ")"),
-        (INSTALL_DOC_PATH, "- Pass `--install-session", "Combines with ", "."),
-    ):
-        label = f"the {rel} --install-session bullet"
-        bullet = _doc_bullet(texts[rel], prefix, errors, rel)
-        clause = None if bullet is None else _clause(bullet, start, stop, label, errors)
-        if clause is not None:
-            firsts = (LONG_OPTION_RE.search(span) for span in BACKTICK_SPAN_RE.findall(clause))
-            session_sets[label] = {match.group(0) for match in firsts if match}
-    if len(session_sets) == 3:
+    label = f"the {CLI_DOC_PATH} --install-session bullet"
+    bullet = _doc_bullet(texts[CLI_DOC_PATH], "- `--install-session", errors)
+    clause = None if bullet is None else _clause(bullet, "optional ", ")", label, errors)
+    if clause is not None:
+        firsts = (LONG_OPTION_RE.search(span) for span in BACKTICK_SPAN_RE.findall(clause))
+        session_sets[label] = {match.group(0) for match in firsts if match}
+    if len(session_sets) == 2:
         for opt in sorted(set().union(*session_sets.values())):
             lacking = [label for label, opts in session_sets.items() if opt not in opts]
             if lacking:
@@ -1796,7 +1791,6 @@ def check_cross_doc_option_lists(root: Path, errors: list[str]) -> None:
     for rel, prefix, label in (
         (CLI_DOC_PATH, "- `--guided`", "--guided bullet"),
         (FEATURES_DOC_PATH, "- **First-Run Wizard", "First-Run Wizard bullet"),
-        (INSTALL_DOC_PATH, "- Pass `--guided`", "--guided bullet"),
     ):
         bullet = _doc_bullet(texts[rel], prefix, errors, rel)
         if bullet is not None:

@@ -204,23 +204,18 @@ run_guided_wizard() {
 """
     + FIXTURE_INSTALL_MAIN
 )
-VALID_INSTALL_DOC = """\
-# Installation
-
-- Pass `--dry-run --de <id>` to preview. Standalone `--dry-run` requires `--de` (or pair `--dry-run` with \
-`--set-owner`, `--guided`, `--install-session`, `--update`, `--pam-only`, or `--verify-session --sync-env`).
-- Pass `--pam-only` to add only the login lines; `--pam-only` cannot be combined with `--autologin` or \
-`--install-session`.
-- Pass `--guided` for a first-run wizard: it runs `--preflight`, offers `--uwsm`, `--setup-shell <zsh|fish>`, \
-`--setup-gpg` and `--gpg-ssh`, and prints a `--dry-run` preview.
-- Pass `--install-session <path>` to install a custom session. Combines with `--de <custom-id>` and `--wayland`.
-"""
 VALID_CLI_DOC = """\
 # CLI Reference
 
-- `--guided` (optional `--dry-run`): run `--preflight`, offer `--uwsm`, `--setup-shell`, `--setup-gpg` and \
-`--gpg-ssh`, and ask before applying changes
-- `--install-session <path>`: install a custom session (optional `--de <custom-id>`, `--wayland`)
+- `--guided` (optional `--dry-run`): run `--preflight` and ask before applying changes
+  - It offers `--uwsm`, `--setup-shell`, `--setup-gpg` and `--gpg-ssh`.
+- `--dry-run` (with `--de <id>`): preview the install
+  - Standalone `--dry-run` requires `--de` (or pair `--dry-run` with `--set-owner`, `--guided`, \
+`--install-session`, `--update`, `--pam-only`, or `--verify-session --sync-env`).
+- `--pam-only` (optional `--de <id>`): add only the login lines
+  - `--pam-only` cannot be combined with `--autologin` or `--install-session`.
+  - Without `--de` it uses the saved desktop.
+- `--install-session <path>` (optional `--de <custom-id>`, `--wayland`): install a custom session
 
 ## Root and user rules
 
@@ -261,7 +256,7 @@ def _create_valid_fixture(root: Path) -> None:
         '. "$(dirname "${BASH_SOURCE[0]}")/lib/status.sh"\n' + INSTALL_SH_OPTION_LINES,
         encoding="utf-8",
     )
-    (root / "docs" / "installation.md").write_text(VALID_INSTALL_DOC, encoding="utf-8")
+    (root / "docs" / "installation.md").write_text("# Installation\n", encoding="utf-8")
     (root / "docs" / "cli-reference.md").write_text(VALID_CLI_DOC, encoding="utf-8")
     (root / "docs" / "features.md").write_text(VALID_FEATURES_DOC, encoding="utf-8")
     (root / "enable-autologin.sh").write_text(
@@ -385,8 +380,7 @@ class RepoIntegrityTests(unittest.TestCase):
             "lib/common.sh": ("Missing {} for LIGHTXDM_OLD_POLKIT_HASHES verification",),
             "lint.sh": ("Missing shell runner for Python -B check: {}",),
             "install.sh": ("{} is missing", cross_doc, root_rules),
-            "docs/installation.md": ("{} is missing", cross_doc),
-            "docs/cli-reference.md": (cross_doc, root_rules),
+            "docs/cli-reference.md": ("{} is missing", cross_doc, root_rules),
             "docs/features.md": (cross_doc,),
         }
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -2003,7 +1997,7 @@ lightXDM/
                     f"{pam_call}cannot be combined with ",
                     f"{wrapped_pam_call}cannot be combined with --dry-run, ",
                 ),
-                "docs/installation.md --dry-run bullet does not pair --newmode, which install.sh accepts with "
+                "docs/cli-reference.md --dry-run bullet does not pair --newmode, which install.sh accepts with "
                 "--dry-run": (
                     "install.sh",
                     "run_install_mode() {\n",
@@ -2018,10 +2012,10 @@ lightXDM/
         refusal = "cannot be combined with --autologin or"
         self._assert_install_option_cases(
             {
-                f"docs/installation.md {bullet} does not name --autologin, which the install.sh --pam-only "
-                "refusal message names": ("docs/installation.md", "`--autologin` or ", ""),
-                f"docs/installation.md {bullet} names --gpg-ssh, which the install.sh --pam-only refusal "
-                "message does not": ("docs/installation.md", "`--autologin` or", "`--autologin`, `--gpg-ssh` or"),
+                f"docs/cli-reference.md {bullet} does not name --autologin, which the install.sh --pam-only "
+                "refusal message names": ("docs/cli-reference.md", "`--autologin` or ", ""),
+                f"docs/cli-reference.md {bullet} names --gpg-ssh, which the install.sh --pam-only refusal "
+                "message does not": ("docs/cli-reference.md", "`--autologin` or", "`--autologin`, `--gpg-ssh` or"),
                 "install.sh --pam-only refusal message names --de, which its only_options_seen --pam-only call "
                 "accepts": ("install.sh", refusal, "cannot be combined with --autologin, --de or"),
                 # A text the check starts from is gone.
@@ -2040,13 +2034,13 @@ lightXDM/
                     refusal,
                     "excludes --autologin or",
                 ),
-                "docs/installation.md has no bullet starting - Pass `--pam-only`": (
-                    "docs/installation.md",
-                    "- Pass `--pam-only`",
+                "docs/cli-reference.md has no bullet starting - `--pam-only`": (
+                    "docs/cli-reference.md",
+                    "- `--pam-only`",
                     "- Use `--pam-only`",
                 ),
-                f'docs/installation.md {bullet} has no "cannot be combined with" clause': (
-                    "docs/installation.md",
+                f'docs/cli-reference.md {bullet} has no "cannot be combined with" clause': (
+                    "docs/cli-reference.md",
                     "cannot be combined with `--autologin`",
                     "excludes `--autologin`",
                 ),
@@ -2056,13 +2050,13 @@ lightXDM/
     def test_dry_run_doc_lists_every_paired_mode(self):
         self._assert_install_option_cases(
             {
-                "docs/installation.md --dry-run bullet does not pair --guided, which install.sh accepts with "
-                "--dry-run": ("docs/installation.md", "`--guided`, ", ""),
-                "docs/installation.md --dry-run bullet pairs --doctor, which install.sh does not accept with "
-                "--dry-run": ("docs/installation.md", "`--update`, ", "`--update`, `--doctor`, "),
-                "docs/installation.md --dry-run bullet pairs --update, which install.sh does not accept with "
+                "docs/cli-reference.md --dry-run bullet does not pair --guided, which install.sh accepts with "
+                "--dry-run": ("docs/cli-reference.md", "`--guided`, ", ""),
+                "docs/cli-reference.md --dry-run bullet pairs --doctor, which install.sh does not accept with "
+                "--dry-run": ("docs/cli-reference.md", "`--update`, ", "`--update`, `--doctor`, "),
+                "docs/cli-reference.md --dry-run bullet pairs --update, which install.sh does not accept with "
                 "--dry-run": ("install.sh", "only_options_seen --update --dry-run;", "only_options_seen --update;"),
-                "docs/installation.md --dry-run bullet does not pair --newmode, which install.sh accepts with "
+                "docs/cli-reference.md --dry-run bullet does not pair --newmode, which install.sh accepts with "
                 "--dry-run": (
                     "install.sh",
                     "run_install_mode() {\n",
@@ -2070,8 +2064,8 @@ lightXDM/
                 ),
                 "install.sh has no `elif [[ -n \"$install_session\" ]]; then` line for the --install-session "
                 "--dry-run row": ("install.sh", 'elif [[ -n "$install_session" ]]; then', "else"),
-                'docs/installation.md --dry-run bullet has no "pair `--dry-run` with ...)" clause': (
-                    "docs/installation.md",
+                'docs/cli-reference.md --dry-run bullet has no "pair `--dry-run` with ...)" clause': (
+                    "docs/cli-reference.md",
                     "(or pair `--dry-run` with",
                     "(or use `--dry-run` with",
                 ),
@@ -2081,7 +2075,6 @@ lightXDM/
     def test_install_session_flags_match_across_texts(self):
         help_entry = "the install.sh --install-session help entry"
         cli = "the docs/cli-reference.md --install-session bullet"
-        install = "the docs/installation.md --install-session bullet"
         self._assert_install_option_cases(
             {
                 f"--install-session option --wayland is missing from {help_entry}": (
@@ -2094,15 +2087,10 @@ lightXDM/
                     "`--de <custom-id>`, ",
                     "",
                 ),
-                f"--install-session option --wayland is missing from {install}": (
-                    "docs/installation.md",
-                    " and `--wayland`.",
-                    ".",
-                ),
-                f"--install-session option --uwsm is missing from {help_entry}, {cli}": (
-                    "docs/installation.md",
-                    " and `--wayland`.",
-                    ", `--wayland` and `--uwsm`.",
+                f"--install-session option --uwsm is missing from {help_entry}": (
+                    "docs/cli-reference.md",
+                    "`--de <custom-id>`, `--wayland`)",
+                    "`--de <custom-id>`, `--wayland`, `--uwsm`)",
                 ),
                 'install.sh has no "  --install-session <path>" help entry': (
                     "install.sh",
@@ -2125,19 +2113,18 @@ lightXDM/
 
         cli = "docs/cli-reference.md --guided bullet"
         features = "docs/features.md First-Run Wizard bullet"
-        install = "docs/installation.md --guided bullet"
         help_entry = "install.sh --guided help entry"
         self._assert_install_option_cases(
             {
                 f"{cli} does not name --guided key option --preflight": (
                     "docs/cli-reference.md",
-                    "run `--preflight`, ",
+                    "run `--preflight` and ",
                     "",
                 ),
                 f"{features} does not name --guided key option --uwsm": ("docs/features.md", "`--uwsm`, ", ""),
-                f"{install} does not name --guided key option --setup-shell": (
-                    "docs/installation.md",
-                    "`--setup-shell <zsh|fish>`, ",
+                f"{cli} does not name --guided key option --setup-shell": (
+                    "docs/cli-reference.md",
+                    "`--setup-shell`, ",
                     "",
                 ),
                 # A longer option that starts with a key option does not name it.
@@ -2147,10 +2134,10 @@ lightXDM/
                     "`--setup-gpg-key` and",
                 ),
                 f"{features} does not name --guided key option --gpg-ssh": ("docs/features.md", " and `--gpg-ssh`", ""),
-                f"{install} does not name --guided key option --dry-run": (
-                    "docs/installation.md",
-                    ", and prints a `--dry-run` preview",
-                    "",
+                f"{cli} does not name --guided key option --dry-run": (
+                    "docs/cli-reference.md",
+                    "- `--guided` (optional `--dry-run`)",
+                    "- `--guided`",
                 ),
                 f"{help_entry} does not name --guided key option --preflight": ("install.sh", "runs --preflight, ", ""),
                 f"{help_entry} does not name --guided key option --uwsm": ("install.sh", "offers --uwsm, ", "offers "),
