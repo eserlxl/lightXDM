@@ -1124,6 +1124,7 @@ doctor_check_dotfiles() {
   # shellcheck disable=SC2034  # scoped for inspect_gpg_setup_status in lib/status.sh
   local GPG_SETUP_STATUS_TEXT="" GPG_SETUP_STATUS_BACKEND="" GPG_SETUP_STATUS_PIN_OUTSIDE=0 GPG_SETUP_STATUS_PIN_OVERRIDDEN=0
   local GPG_SETUP_STATUS_PIN_BARE=0 GPG_SETUP_STATUS_PIN_OUTSIDE_OK=0 GPG_SETUP_STATUS_SSH_BAD=0
+  local gpg_lacks=""
   inspect_gpg_setup_status
   case "$GPG_SETUP_STATUS_STATE" in
     managed)
@@ -1139,6 +1140,11 @@ doctor_check_dotfiles() {
         # gpg-agent refuses the whole file while a value-less pinentry-program line is in it, wherever the line lies.
         printf -v diag_msg '%s has a pinentry-program line without a value — fix or remove that line (gpg-agent does not start with it)' \
           "$GPG_SETUP_STATUS_PATH"
+        diag_record_check "$json_mode" "GPG agent setup" "fail" "$diag_msg"
+        issues=$((issues + 1))
+      elif gpg_lacks="$(_gpg_pinentry_lacks "$GPG_SETUP_STATUS_PINENTRY")" && [[ -n "$gpg_lacks" ]]; then
+        printf -v diag_msg '%s pinentry-program cannot start because a library it needs is missing (%s) — run: sudo pacman -S %s' \
+          "$GPG_SETUP_STATUS_PATH" "$GPG_SETUP_STATUS_PINENTRY" "$gpg_lacks"
         diag_record_check "$json_mode" "GPG agent setup" "fail" "$diag_msg"
         issues=$((issues + 1))
       else

@@ -565,7 +565,7 @@ managed_shell_hook_is_current() {
 # Inspect the regular user's GPG agent pinentry/SSH configuration into GPG_SETUP_STATUS_* without writing or using sudo.
 inspect_gpg_setup_status() {
   local rel="" home="${HOME%/}" target="" parent="" seg segs=() dir_check="" marker_rc=0
-  local line="" inside=0 gnome_pin="" qt_pin="" managed_pin=""
+  local line="" inside=0 gnome_pin="" qt_pin="" managed_pin="" pin_lacks=""
   GPG_SETUP_STATUS_PATH=""
   # shellcheck disable=SC2088 # literal home-relative display path for user instructions
   GPG_SETUP_STATUS_DISPLAY="~/.gnupg/gpg-agent.conf"
@@ -691,7 +691,8 @@ inspect_gpg_setup_status() {
       GPG_SETUP_STATUS_PIN_OVERRIDDEN=$((1 - inside))
       if [[ $inside -eq 1 ]]; then
         managed_pin="$GPG_SETUP_STATUS_PINENTRY"
-      elif [[ -f "$GPG_SETUP_STATUS_PINENTRY" && -x "$GPG_SETUP_STATUS_PINENTRY" ]]; then
+      elif [[ -f "$GPG_SETUP_STATUS_PINENTRY" && -x "$GPG_SETUP_STATUS_PINENTRY" &&
+        -z "$(_gpg_pinentry_lacks "$GPG_SETUP_STATUS_PINENTRY")" ]]; then
         GPG_SETUP_STATUS_PIN_OUTSIDE_OK=1
       else
         GPG_SETUP_STATUS_PIN_OUTSIDE_OK=0
@@ -702,7 +703,8 @@ inspect_gpg_setup_status() {
   done <"$target"
 
   if [[ -n "$GPG_SETUP_STATUS_PINENTRY" ]]; then
-    if [[ -f "$GPG_SETUP_STATUS_PINENTRY" && -x "$GPG_SETUP_STATUS_PINENTRY" ]]; then
+    pin_lacks="$(_gpg_pinentry_lacks "$GPG_SETUP_STATUS_PINENTRY")"
+    if [[ -f "$GPG_SETUP_STATUS_PINENTRY" && -x "$GPG_SETUP_STATUS_PINENTRY" && -z "$pin_lacks" ]]; then
       GPG_SETUP_STATUS_PINENTRY_OK="true"
     else
       GPG_SETUP_STATUS_PINENTRY_OK="false"
@@ -731,6 +733,8 @@ inspect_gpg_setup_status() {
     GPG_SETUP_STATUS_TEXT+=" (${GPG_SETUP_STATUS_PINENTRY:-missing pinentry-program}; ssh-support=$GPG_SETUP_STATUS_SSH) ($GPG_SETUP_STATUS_DISPLAY)"
     if [[ $GPG_SETUP_STATUS_PIN_BARE -eq 1 ]]; then
       GPG_SETUP_STATUS_TEXT+=" [pinentry-program line without a value]"
+    elif [[ -n "$pin_lacks" ]]; then
+      GPG_SETUP_STATUS_TEXT+=" [pinentry cannot start, a library is missing: sudo pacman -S $pin_lacks]"
     elif [[ "$GPG_SETUP_STATUS_PINENTRY_OK" != "true" ]]; then
       GPG_SETUP_STATUS_TEXT+=" [pinentry missing or not executable]"
     fi

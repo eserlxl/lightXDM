@@ -1595,8 +1595,14 @@ apply_install() {
   fi
   if [[ -n "$setup_gpg" ]]; then
     install_step="apply_gpg_setup"
-    apply_gpg_setup gpg_edit 0 || exit 1
-    completed_steps+=("$install_step")
+    local gpg_rc=0
+    apply_gpg_setup gpg_edit 0 || gpg_rc=$?
+    # 3: its program cannot start yet. The message names the way on, and the desktop is what was asked for.
+    case "$gpg_rc" in
+      0) completed_steps+=("$install_step") ;;
+      3) ;;
+      *) exit 1 ;;
+    esac
   fi
   if [[ -n "$autostart_delay" ]]; then
     install_step="apply_autostart_delay"
@@ -2195,7 +2201,7 @@ run_install_mode() {
     fi
     check_home_dir_safe || exit 1
     validate_setup_gpg gpg_edit "$setup_gpg" "$dry_run" "$gpg_ssh" "" "" "$gpg_replace_pinentry" || { mode_rc=1; return 0; }
-    apply_gpg_setup gpg_edit "$dry_run" || mode_rc=$?
+    apply_gpg_setup gpg_edit "$dry_run" || mode_rc=1
     return 0
   fi
 

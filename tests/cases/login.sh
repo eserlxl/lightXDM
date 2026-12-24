@@ -1136,6 +1136,51 @@ EOF
     echo "row 3e (custom --no-keyring) failed (rc=$rc): $out"
     return 1
   fi
+
+  # 3f. A program that lacks a library is not offered while no keyring brings it (--no-keyring, a custom session, or a
+  # second account that sets up its home files only); with a keyring Step 4 stays, and the preview warns.
+  mkdir "$root/bin_lib"
+  cat >"$root/bin_lib/ldd" <<'EOF'
+#!/bin/bash
+case "$*" in
+  */pinentry-gnome3) printf '\tlibgcr-base-3.so.1 => not found\n' ;;
+  *) echo "ldd stand-in: unexpected $*" >&2; exit 99 ;;
+esac
+EOF
+  chmod +x "$root/bin_lib/ldd"
+  printf '%s\n' "$((EUID + 4321))" >"$root/etc/lightxdm/other-owner-uid"
+  chmod 644 "$root/etc/lightxdm/other-owner-uid"
+  local lib_path="$root/bin_lib:$root/bin_gpg:$root/bin_tools:$guided_case/bin"
+  rc=0
+  out="$(run_guided_gpg '4\n2\n' "$root/home_nokr" empty_sess 1 env PATH="$lib_path" bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" == *"Step 4"* || "$out" == *"GPG configuration"* ||
+    "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --no-keyring --password-login"$'\n'* ]]; then
+    echo "row 3f (no library, --no-keyring) failed (rc=$rc): $out"
+    return 1
+  fi
+  rc=0
+  out="$(run_guided_gpg '1\n' "$root/home_nokr" sess 1 env PATH="$lib_path" MACHINE_OWNER_FILE="$root/etc/lightxdm/other-owner-uid" \
+    bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"Skipping login and keyring settings (home files only)."* || "$out" == *"Step 4"* ||
+    "$out" != *"Equivalent command: $CMD_INSTALL --install-session $guided_case/sess/usr/share/wayland-sessions/hyprland.desktop --wayland"$'\n'* ]]; then
+    echo "row 3f (no library, home files only) failed (rc=$rc): $out"
+    return 1
+  fi
+  rc=0
+  out="$(run_guided_gpg '1\n1\n' "$root/home_nokr" sess 1 env PATH="$lib_path" bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" == *"Step 4"* ||
+    "$out" != *"Equivalent command: $CMD_INSTALL --install-session $guided_case/sess/usr/share/wayland-sessions/hyprland.desktop --wayland --password-login"$'\n'* ]]; then
+    echo "row 3f (no library, custom session) failed (rc=$rc): $out"
+    return 1
+  fi
+  rc=0
+  out="$(run_guided_gpg '4\n1\nY\nn\n' "$root/home_nokr" empty_sess 1 env PATH="$lib_path" bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"Step 4 — GPG passphrase prompts:"* ||
+    "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login --setup-gpg auto"$'\n'* ||
+    "$out" != *"WARNING: $root/bin_tools/pinentry-gnome3 cannot start now because a library it needs is missing."* ]]; then
+    echo "row 3f (no library, with a keyring) failed (rc=$rc): $out"
+    return 1
+  fi
   if [[ -e "$root/home_nokr/.gnupg/gpg-agent.conf" || -s "$guided_case/sudo.log" || -s "$root/gpgconf.log" ]]; then
     echo "row 3 side effects detected (sudo=$(cat "$guided_case/sudo.log") gpgconf=$(cat "$root/gpgconf.log"))"
     return 1
@@ -3969,6 +4014,10 @@ cat <<'EOF' >"$sg_case/bin/pacman"
 if [[ "$1" == "-T" && $# -eq 3 && "$3" == "${FAKE_PACMAN_PKG:-}" ]]; then
   exit 0
 fi
+if [[ "$1" == "-S" && -n "${SG_LIB_READY:-}" ]]; then
+  : >"$SG_LIB_READY"
+  exit 0
+fi
 exit 1
 EOF
 cat <<'EOF' >"$sg_case/bin/sudo"
@@ -4022,7 +4071,7 @@ run_sg_cmd() {
     SYSTEMD_RUN_DIR="$sg_case/run/systemd" \
     PINENTRY_GNOME_BIN="$sg_pinentry_gnome" \
     PINENTRY_QT_BIN="$sg_pinentry_qt" \
-    bash "$REPO_ROOT/install.sh" "$@"
+    bash "${SG_ENTRY:-$REPO_ROOT/install.sh}" "$@"
 }
 
 # "<arguments>|<part of the refusal>": the text where a later check of the fixture would refuse as well.
@@ -5455,7 +5504,169 @@ PY
     sg_report+=" [status-doc-pre-pinentry-unusable($sg_preun_line) doc=$sg_preun_doc]"
   fi
 done
-rm -rf "$sg_case/home/.gnupg"
+
+# A passphrase program that is there but lacks a library (Arch's pinentry lists gcr and the KF6 packages as optional)
+# is not chosen: the file stays as it was, standalone --setup-gpg ends with 1, an install goes on. The stand-in ldd logs
+# each path it is given, knows only the two programs, and finds the library once SG_LIB_READY exists.
+sg_lib="$sg_case/lib"
+mkdir -p "$sg_lib/bin"
+cat <<'EOF' >"$sg_lib/bin/ldd"
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$SG_LDD_LOG"
+gone="not found"
+[[ "${LC_ALL:-}" == C ]] || gone="bulunamadı"
+case "$*" in
+  */pinentry-gnome3) lib=libgcr-base-3.so.1 ;;
+  */pinentry-qt) lib=libKF6WindowSystem.so.6 ;;
+  *) echo "ldd stand-in: unexpected $*" >&2; exit 99 ;;
+esac
+[[ -z "${SG_LIB_READY:-}" || ! -e "$SG_LIB_READY" ]] || gone="/usr/lib/$lib (0x00007f0000000000)"
+printf '\tlibc.so.6 => /usr/lib/libc.so.6 (0x00007f0000000000)\n\t%s => %s\n' "$lib" "$gone"
+EOF
+# Runs install.sh as a sourced script whose last step fails, so that the EXIT trap lists the steps that are done.
+cat <<EOF >"$sg_lib/last-step-fails.sh"
+source "$REPO_ROOT/install.sh"
+save_install_choices() { return 1; }
+main "\$@"
+EOF
+chmod +x "$sg_lib/bin/ldd"
+run_sg_lib() {
+  PATH="$sg_lib/bin:$PATH" SG_LDD_LOG="$sg_lib/ldd.log" run_sg_cmd "$@"
+}
+sg_lib_reset() {
+  rm -rf "$sg_case/home/.gnupg" "$sg_case/home/.wayland-session" "$sg_case/home/.bash_profile" "$sg_case/home/.config" \
+    "$sg_case/etc/lightxdm/pam-keyring" "$sg_case/etc/lightxdm/pam-login-base" "$sg_case/etc/pam.d/login.lightxdm.bak" \
+    "$sg_case/home/.local/state/lightxdm/install-choices" "$sg_case/home/.local/state/lightxdm/installed-dotfiles"
+  printf '%s\n%s\n%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' >"$sg_case/etc/pam.d/login"
+}
+
+# "<name>|<arguments>|<program>|<packages>|<command that finishes>|<file before, %b; empty for none>"
+sg_lib_reset
+: >"$sg_case/gpgconf.log"
+for sg_lib_row in \
+  "gnome-new|--setup-gpg gnome|pinentry-gnome3|gcr|--setup-gpg gnome|" \
+  "kwallet-ssh|--setup-gpg kwallet --gpg-ssh|pinentry-qt|kguiaddons kwindowsystem|--setup-gpg kwallet --gpg-ssh|default-cache-ttl 600" \
+  "replace|--setup-gpg gnome --gpg-replace-pinentry|pinentry-gnome3|gcr|--setup-gpg gnome --gpg-replace-pinentry|pinentry-program /usr/bin/pinentry-curses\n"; do
+  IFS='|' read -r sg_lib_name sg_lib_args sg_lib_pin sg_lib_pkgs sg_lib_cmd sg_lib_before <<<"$sg_lib_row"
+  read -r -a sg_lib_argv <<<"$sg_lib_args"
+  rm -rf "$sg_case/home/.gnupg"
+  : >"$sg_lib/ldd.log"
+  if [[ -n "$sg_lib_before" ]]; then
+    mkdir -m 0700 "$sg_case/home/.gnupg"
+    printf '%b' "$sg_lib_before" >"$sg_conf"
+    cp "$sg_conf" "$sg_lib/before"
+  fi
+  sg_lib_finish="'sudo pacman -S $sg_lib_pkgs', then '$CMD_INSTALL $sg_lib_cmd'."
+  set +e
+  sg_lib_dry_out="$(run_sg_lib "${sg_lib_argv[@]}" --dry-run 2>&1)"
+  sg_lib_dry_rc=$?
+  sg_lib_out="$(run_sg_lib "${sg_lib_argv[@]}" 2>&1)"
+  sg_lib_rc=$?
+  sg_lib_same=1
+  if [[ -n "$sg_lib_before" ]]; then
+    cmp -s "$sg_conf" "$sg_lib/before" || sg_lib_same=0
+  elif [[ -e "$sg_case/home/.gnupg" ]]; then
+    sg_lib_same=0
+  fi
+  sg_lib_judged="$(sort -u "$sg_lib/ldd.log")"
+  set -e
+  if [[ $sg_lib_rc -ne 1 || $sg_lib_dry_rc -ne 0 || $sg_lib_same -ne 1 || -s "$sg_case/gpgconf.log" ||
+    "$sg_lib_judged" != "$sg_case/bin/$sg_lib_pin" ||
+    "$sg_lib_out" != *"GPG setup not done: $sg_case/bin/$sg_lib_pin cannot start because a library it needs is missing; $sg_conf stays as it was. To finish, run $sg_lib_finish"* ||
+    "$sg_lib_dry_out" != *"WARNING: $sg_case/bin/$sg_lib_pin cannot start now because a library it needs is missing. If it is still missing when the setup is applied, $sg_conf stays as it is; to finish, run $sg_lib_finish"* ]]; then
+    sg_ok=0
+    sg_report+=" [no-library-$sg_lib_name rc=$sg_lib_rc dry_rc=$sg_lib_dry_rc same=$sg_lib_same judged=$sg_lib_judged out=$sg_lib_out dry=$sg_lib_dry_out]"
+  fi
+done
+
+# An install without the library ends as usual, says it once, and does not count the step as done.
+sg_lib_reset
+set +e
+sg_lib_inst_out="$(run_sg_lib --de plasma --no-packages --no-keyring --setup-gpg kwallet 2>&1)"
+sg_lib_inst_rc=$?
+sg_lib_inst_choices="$(cat "$sg_case/home/.local/state/lightxdm/install-choices" 2>&1)"
+sg_lib_inst_conf=0
+[[ ! -e "$sg_case/home/.gnupg" ]] || sg_lib_inst_conf=1
+sg_lib_steps_out="$(SG_ENTRY="$sg_lib/last-step-fails.sh" run_sg_lib --de plasma --no-packages --no-keyring --setup-gpg kwallet 2>&1)"
+sg_lib_steps_rc=$?
+set -e
+if [[ $sg_lib_inst_rc -ne 0 || $sg_lib_inst_conf -ne 0 || "$sg_lib_inst_out" != *"lightXDM install complete!"* ||
+  "$(grep -Fc 'cannot start because a library it needs is missing' <<<"$sg_lib_inst_out")" -ne 1 ||
+  $'\n'"$sg_lib_inst_choices"$'\n' != *$'\nde=plasma\n'* ||
+  $sg_lib_steps_rc -eq 0 || "$sg_lib_steps_out" != *"already done: copy_dotfiles "* ||
+  "${sg_lib_steps_out##*already done:}" == *apply_gpg_setup* ]]; then
+  sg_ok=0
+  sg_report+=" [no-library-install rc=$sg_lib_inst_rc conf=$sg_lib_inst_conf choices=$sg_lib_inst_choices out=$sg_lib_inst_out steps_rc=$sg_lib_steps_rc steps=$sg_lib_steps_out]"
+fi
+
+# The packages of the same install bring the library: judged only after them, the block is written as usual.
+sg_lib_reset
+rm -f "$sg_lib/ready"
+set +e
+sg_lib_pkg_out="$(SG_LIB_READY="$sg_lib/ready" run_sg_lib --de plasma --setup-gpg auto 2>&1)"
+sg_lib_pkg_rc=$?
+sg_lib_pkg_conf="$(cat "$sg_conf" 2>&1)"
+set -e
+if [[ $sg_lib_pkg_rc -ne 0 || ! -e "$sg_lib/ready" || "$sg_lib_pkg_out" == *"cannot start"* ||
+  "$sg_lib_pkg_conf" != "# >>> lightXDM GPG setup >>>"$'\n'"pinentry-program $sg_case/bin/pinentry-qt"$'\n'"# <<< lightXDM GPG setup <<<" ]]; then
+  sg_ok=0
+  sg_report+=" [library-from-packages rc=$sg_lib_pkg_rc conf=$sg_lib_pkg_conf out=$sg_lib_pkg_out]"
+fi
+
+# --status, its JSON and --doctor call such a program unusable and name the packages, also when the working line would be
+# the one outside the block; a program of the user's own is never given to ldd.
+sg_lib_reset
+mkdir -m 0700 "$sg_case/home/.gnupg"
+printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$sg_lib/own-pinentry"
+chmod +x "$sg_lib/own-pinentry"
+sg_lib_block=$'# >>> lightXDM GPG setup >>>\npinentry-program %s\n# <<< lightXDM GPG setup <<<\n'
+# "<name>|<block's program>|<line before the block>|<packages, empty when usable>|<text the doctor must not have>"
+for sg_lib_row in \
+  "gnome|$sg_case/bin/pinentry-gnome3||gcr|missing or not executable" \
+  "kwallet|$sg_case/bin/pinentry-qt||kguiaddons kwindowsystem|missing or not executable" \
+  "own|$sg_lib/own-pinentry|||cannot start" \
+  "outside|/nonexistent/pinentry|pinentry-program $sg_case/bin/pinentry-gnome3|-|drop lightXDM's block"; do
+  IFS='|' read -r sg_lib_name sg_lib_pin sg_lib_before sg_lib_pkgs sg_lib_not <<<"$sg_lib_row"
+  # shellcheck disable=SC2059  # the format is the block above
+  printf "${sg_lib_before:+$sg_lib_before\n}$sg_lib_block" "$sg_lib_pin" >"$sg_conf"
+  : >"$sg_lib/ldd.log"
+  set +e
+  sg_lib_txt="$(run_sg_lib --status 2>&1)"
+  sg_lib_json="$(run_sg_lib --status --json 2>/dev/null)"
+  sg_lib_doc="$(run_sg_lib --doctor --json 2>/dev/null)"
+  sg_lib_judged="$(sort -u "$sg_lib/ldd.log")"
+  set -e
+  if ! TXT="$sg_lib_txt" ST="$sg_lib_json" DOC="$sg_lib_doc" PIN="$sg_lib_pin" PKGS="$sg_lib_pkgs" NOT="$sg_lib_not" \
+    JUDGED="$sg_lib_judged" GNOME="$sg_case/bin/pinentry-gnome3" PYTHONDONTWRITEBYTECODE=1 python3 -B - 2>"$sg_lib/py.err" <<'PY'
+import json, os
+e = os.environ
+g = json.loads(e["ST"])["gpg_setup"]
+d = {c["name"]: c for c in json.loads(e["DOC"])["checks"]}["GPG agent setup"]
+row = next(l for l in e["TXT"].splitlines() if "GPG agent setup: " in l)
+pkgs = e["PKGS"]
+assert g["pinentry_program"] == e["PIN"], g
+assert g["pinentry_executable"] is (not pkgs), g
+assert d["status"] == ("fail" if pkgs else "ok"), d
+assert e["NOT"] not in d["detail"], d
+if pkgs == "-":
+    assert e["JUDGED"] == e["GNOME"], e["JUDGED"]
+elif pkgs:
+    assert d["detail"].endswith("cannot start because a library it needs is missing (%s) — run: sudo pacman -S %s" % (e["PIN"], pkgs)), d
+    assert row.endswith(" [pinentry cannot start, a library is missing: sudo pacman -S %s]" % pkgs), row
+    assert e["JUDGED"] == e["PIN"], e["JUDGED"]
+else:
+    assert "cannot start" not in row and "missing" not in row, row
+    assert e["JUDGED"] == "", e["JUDGED"]
+PY
+  then
+    sg_ok=0
+    sg_lib_err="$(tail -n 1 "$sg_lib/py.err")"
+    sg_report+=" [no-library-status-$sg_lib_name err=$sg_lib_err txt=$sg_lib_txt]"
+  fi
+done
+sg_lib_reset
+rm -rf "$sg_lib"
+printf '%s\n' '#%PAM-1.0' >"$sg_case/etc/pam.d/login"
 
 if [[ $sg_ok -eq 1 ]]; then
   pass "install.sh --setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] resolution, permissions, reload, and symlink safety"

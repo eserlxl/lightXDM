@@ -31,6 +31,21 @@ _check_gpg_pinentry_bin() {
   fi
 }
 
+# Print the Arch packages that bring the library which passphrase program $1 lacks, nothing when it can start. Arch's
+# pinentry lists them as optional, so the program can be there without them. Only the two programs that lightXDM
+# chooses itself are judged: ldd may run the file it is given.
+_gpg_pinentry_lacks() {
+  local packages="" libs=""
+  case "$1" in
+    "$(_gpg_pinentry_bin gnome)") packages="gcr" ;;
+    "$(_gpg_pinentry_bin kwallet)") packages="kguiaddons kwindowsystem" ;;
+    *) return 0 ;;
+  esac
+  [[ -f "$1" && -x "$1" ]] || return 0
+  libs="$(LC_ALL=C ldd "$1" 2>/dev/null)" || true
+  [[ "$libs" != *"not found"* ]] || printf '%s\n' "$packages"
+}
+
 resolve_setup_gpg() {
   local spec="$1" context_de="${2:-}" context_keyring="${3:-}"
   # shellcheck disable=SC2034  # scoped for read_install_choices in lib/choices.sh
@@ -286,6 +301,7 @@ validate_setup_gpg() {
   return 0
 }
 
+# Status 3 from a live run: the passphrase program lacks a library, so nothing was changed.
 apply_gpg_setup() {
   local -n gpg_plan="$1"
   local preview="$2" target="${gpg_plan[target]}" marker_rc="${gpg_plan[marker_rc]}" ssh_note="${gpg_plan[note]}"
@@ -429,6 +445,20 @@ apply_gpg_setup() {
 
   local resolved="${gpg_plan[backend]}" pinentry_bin="${gpg_plan[pinentry_bin]}" include_ssh="${gpg_plan[include_ssh]}"
   _check_gpg_pinentry_bin "$pinentry_bin" "$preview" || return 1
+  local lacks="" finish=""
+  lacks="$(_gpg_pinentry_lacks "$pinentry_bin")"
+  if [[ -n "$lacks" ]]; then
+    finish="'sudo pacman -S $lacks', then '$(script_cmd install.sh) --setup-gpg $resolved"
+    [[ $include_ssh -eq 0 ]] || finish+=" --gpg-ssh"
+    [[ "${gpg_plan[kind]}" != replace ]] || finish+=" --gpg-replace-pinentry"
+    finish+="'"
+    if [[ $preview -eq 0 ]]; then
+      log "GPG setup not done: $pinentry_bin cannot start because a library it needs is missing; $target stays as it was. To finish, run $finish."
+      return 3
+    fi
+    # The packages of the same install may bring the library.
+    log "WARNING: $pinentry_bin cannot start now because a library it needs is missing. If it is still missing when the setup is applied, $target stays as it is; to finish, run $finish."
+  fi
 
   local block_file="" tmp="" dest_tmp=""
   block_file="$(mktemp)" || return 1

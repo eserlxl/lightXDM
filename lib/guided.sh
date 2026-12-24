@@ -416,6 +416,10 @@ run_guided_wizard() {
     local -A gpg_gate=()
     if ! validate_setup_gpg gpg_gate "$gpg_backend" 1 0 "" "" 1 >/dev/null 2>&1; then
       :
+    elif [[ ( "$chosen_no_keyring" == 1 || "$chosen_kind" == custom || $shared_login -eq 0 ) && -n "$(_gpg_pinentry_lacks "${gpg_gate[pinentry_bin]}")" ]]; then
+      # This run installs no keyring that would bring the library (a custom session installs no packages): the setup would
+      # change nothing.
+      :
     elif [[ "${gpg_gate[kind]}" == managed ]]; then
       local gpg_line="" gpg_in_block=0 gpg_block_pin="" gpg_block_backend=""
       if [[ "${gpg_gate[marker_rc]}" -eq 2 ]]; then
