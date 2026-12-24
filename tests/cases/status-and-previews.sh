@@ -3047,6 +3047,34 @@ for js_own_lines in $'missing-trigger|  # startx runs from the menu\neval "$(ssh
     "/usr/bin/bash" "bash" "$js_dir/sh_bash_home/.bash_profile" ".bash_profile" "${js_own_lines%%|*}"
 done
 
+# The start block of v1.1.0, like the current one, still starts the desktop with the user's own lines around it, but not
+# with a changed line inside or from within a function or here-document.
+write_v110_bash_profile "$js_dir/v110_profile"
+js_v110="$(<"$js_dir/v110_profile")"
+js_current="$(<"$REPO_ROOT/dotfiles/.bash_profile")"
+js_own_path='export PATH="$HOME/go/bin:$HOME/.local/bin:$PATH"'
+for js_own_lines in $'v110-line-before|configured|export EDITOR=vim\n'"$js_v110" \
+  "v110-line-after|configured|$js_v110"$'\nexport EDITOR=vim' \
+  "v110-path|configured|${js_v110/export PATH=*:\$PATH\"/"$js_own_path"}" \
+  "current-path|configured|${js_current/export PATH=*:\$PATH\}\"/"$js_own_path"}" \
+  $'v110-case|configured|case $TERM in\n  linux) export EDITOR=vim ;;\nesac\n'"$js_v110" \
+  $'current-function|configured|editor() {\n  export EDITOR=vim\n}\n'"$js_current" \
+  $'current-here-document|configured|cat <<EOF\nEDITOR=vim\nEOF\n'"$js_current" \
+  $'current-in-function|ambiguous|editor() {\nexport EDITOR=vim\n'"$js_current"$'\n}' \
+  $'v110-in-here-document|ambiguous|cat <<\'EOT\'\nEDITOR=vim\n'"$js_v110"$'\nEOT' \
+  "v110-changed|ambiguous|${js_v110/exec systemd-cat -t lightxdm/exec systemd-cat -t mine}" \
+  "current-changed|ambiguous|${js_current/exec systemd-cat -t lightxdm/exec systemd-cat -t mine}"; do
+  IFS='|' read -r js_label js_trigger_state _ <<<"$js_own_lines"
+  [[ "$js_own_lines" == *@(EDITOR=vim|go/bin|"-t mine")* ]] || js_report+=" [bash-$js_label: the file was not edited]"
+  for js_own_start in "" $'\neval "exec startx"'; do
+    [[ -z "$js_own_start" ]] || js_trigger_state=ambiguous
+    printf '%s\n' "${js_own_lines#*|*|}$js_own_start" >"$js_dir/sh_bash_home/.bash_profile"
+    js_sh_out="$(run_js_shell "$js_dir/sh_bash_home" jsuser /usr/bin/bash "" "" "$js_dir/sh_bash.err")"
+    check_js_shell "bash-$js_label$js_own_start" $? "$js_sh_out" "$js_dir/sh_bash.err" \
+      "/usr/bin/bash" "bash" "$js_dir/sh_bash_home/.bash_profile" ".bash_profile" "$js_trigger_state"
+  done
+done
+
 mkdir -p "$js_dir/sh_fish_conda/.config/fish"
 cat >"$js_dir/sh_fish_conda/.config/fish/config.fish" <<'EOF'
 # >>> conda initialize >>>

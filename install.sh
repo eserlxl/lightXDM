@@ -1366,8 +1366,8 @@ EOF
     local managed_bash_update=0 effective_launcher="" wl_session="$HOME/.wayland-session"
     local bash_profile="$HOME/.bash_profile" shipped_bash_profile="$SCRIPT_DIR/dotfiles/.bash_profile"
     local bash_profile_text="" shipped_bash_profile_text=""
-    # Like shell_file_has_trigger, accept the complete shipped file as one block, so lines the user
-    # added before or after it keep the prediction; an edit inside the block keeps the plain wording.
+    # Stricter than shell_file_has_trigger, which looks for the start block alone: accept only the complete shipped
+    # file, so lines the user added before or after it keep the prediction; any edit inside keeps the plain wording.
     if [[ "${UPDATE_RUN:-0}" == 1 && "$login_shell" == *bash && "$SHELL_HOOK_STATUS_STATE" == configured &&
       -f "$bash_profile" && ! -L "$bash_profile" && -r "$bash_profile" &&
       -f "$shipped_bash_profile" && -r "$shipped_bash_profile" ]] &&

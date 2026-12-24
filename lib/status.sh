@@ -212,7 +212,7 @@ autologin_note_needs_root() {
 # An alias or abbr definition starts nothing.
 # shellcheck disable=SC2016  # The patterns match literal shell text.
 shell_file_has_trigger() {
-  local file="$1" profile own bundled="" named=0
+  local file="$1" profile own bundled="" named=0 begin end rest block
   profile=$'\n'"$(<"$file")"$'\n' || return 2
   own="$profile"
   # The shipped hooks dispatch through a variable (an array or list since the session wrapper). Treat a complete
@@ -220,7 +220,13 @@ shell_file_has_trigger() {
   if [[ "$profile" == *'exec "$_lightxdm_launcher"'* || "$profile" == *'exec "${_lightxdm_command[@]}"'* ||
     "$profile" == *'exec $_lightxdm_command'* ]]; then
     case "${file##*/}" in
-      .bash_profile) bundled="$(<"$SCRIPT_DIR/dotfiles/.bash_profile")" || return 2 ;;
+      .bash_profile)
+        # Only the start block has to be whole: the lines around it are the user's to change.
+        bundled="$(<"$SCRIPT_DIR/dotfiles/.bash_profile")" || return 2
+        begin='_lightxdm_record_attempt() (' end='unset -f _lightxdm_record_attempt'
+        bundled="$begin"$'\n'"${bundled#*$'\n'"$begin"$'\n'}"
+        bundled="${bundled%%$'\n'"$end"$'\n'*}"$'\n'"$end"
+        ;;
       .zprofile) bundled="$(print_shell_snippet zsh 2>/dev/null)" || bundled="" ;;
       config.fish) bundled="$(print_shell_snippet fish 2>/dev/null)" || bundled="" ;;
     esac
@@ -230,9 +236,22 @@ shell_file_has_trigger() {
     elif [[ "${file##*/}" == .bash_profile ]] && is_past_lightxdm_template "$file" .bash_profile; then
       return 0
     fi
+    if [[ "${file##*/}" == .bash_profile ]]; then
+      # --update leaves an edited file alone, so it can still hold the start block of v1.0.0, v1.0.1, v1.0.2 and v1.1.0
+      # (the same text in all four), pinned here by its hash. Whoever changes a released block pins the old one here too.
+      begin='if [[ $- == *i* && -z $DISPLAY' rest="$profile"
+      while [[ "$rest" == *$'\n'"$begin"*$'\n'fi$'\n'* ]]; do
+        rest="$begin${rest#*$'\n'"$begin"}"
+        block="${rest%%$'\n'fi$'\n'*}"$'\n'fi
+        [[ "$(sha256sum <<<"$block")" == ff97a88cd03f5f1bebec6628324c443409c289dddf1a43659553997b5045f537* ]] || continue
+        own="${own//$'\n'"$block"$'\n'/$'\n'}"
+        profile="${profile//$'\n'"$block"$'\n'/$'\n'startx$'\n'}"
+        break
+      done
+    fi
   fi
 
-  local LC_ALL=C line rest word head brackets=0 compound=0 found=1
+  local LC_ALL=C line word head brackets=0 compound=0 found=1
   local launcher='^(/([[:alnum:]_.+-]+/)*)?(startx|xinit|\.wayland-session)$'
   local home_var='\$(HOME|\{HOME\})'
   local wayland="^(([.~]|${home_var}|\"${home_var}\")/\\.wayland-session|\"${home_var}/\\.wayland-session\")$"
@@ -242,6 +261,12 @@ shell_file_has_trigger() {
     [[ "$line" =~ ^[[:space:]]*# || ! "$line" =~ $mention ]] || named=1
   done <<<"$own"
   [[ $named -eq 1 || "$own" != "$profile" ]] || return 1
+  # Then lightXDM's block alone decides, and it runs at the top level: where the text before it, here with a subshell in
+  # place of the block, parses as a whole.
+  if [[ $named -eq 0 && "${file##*/}" == .bash_profile &&
+    -z "$(bash -n <<<"${profile%%$'\n'startx$'\n'*}"$'\n(:)' 2>&1)" ]]; then
+    return 0
+  fi
   local single="'[^']*'" escaped_single="'([^'\\\\]|\\\\.)*'" double='"([^"\\]|\\.)*"'
   [[ "${file##*/}" != config.fish ]] || single="$escaped_single"
   # Keep quoted and escaped characters in their word. Simple parenthesized words such as

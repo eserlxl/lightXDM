@@ -766,11 +766,13 @@ doctor_check_login_hooks() {
         ;;
       ambiguous)
         # A second block would not help: the user's own one runs first, or the setup refuses the file.
-        printf -v diag_msg '%s: ambiguous TTY1 trigger in %s — remove your own TTY1 start block there, then ' "$login_shell" "$doc_hook_display"
+        # --recover replaces the bash file as a whole, so nothing has to be removed from it first.
         if [[ "$SHELL_HOOK_STATUS_KIND" == bash ]]; then
-          diag_msg+="restore with: $recover_cmd"
+          printf -v diag_msg "%s: ambiguous TTY1 trigger in %s — it holds a start block of your own, code of your own that lightXDM cannot follow (such as a function), or a changed line inside lightXDM's block; restore with: %s (it keeps the present file beside the new one, so you can copy your own lines back)" \
+            "$login_shell" "$doc_hook_display" "$recover_cmd"
         else
-          diag_msg+="run: $install_cmd --setup-shell $SHELL_HOOK_STATUS_KIND"
+          printf -v diag_msg '%s: ambiguous TTY1 trigger in %s — remove your own TTY1 start block there, then run: %s --setup-shell %s' \
+            "$login_shell" "$doc_hook_display" "$install_cmd" "$SHELL_HOOK_STATUS_KIND"
         fi
         diag_record_check "$json_mode" "Login shell auto-start" "fail" "$diag_msg"
         issues=$((issues + 1))
