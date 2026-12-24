@@ -1411,6 +1411,7 @@ status_collect_choices() {
     choices_kind="unreadable"
     choices_state="unreadable"
   elif ! check_dotfile_dir_writable "$choices_file" search 2>/dev/null; then
+    choices_kind="unreadable"
     choices_state="unsafe state path: $PATH_ISSUE_AT cannot be searched"
     [[ -d "$PATH_ISSUE_AT" ]] || choices_state="unsafe state path: $PATH_ISSUE_AT is not a directory"
   elif [[ -d "${HOME:-}" || "$choices_file" != "${HOME:-}"/* ]] && ! check_dotfile_dir_writable "$choices_file" 2>/dev/null; then

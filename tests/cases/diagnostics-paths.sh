@@ -2113,6 +2113,12 @@ if [[ $EUID -ne 0 ]]; then
       "$state_fault_dir" "$state_fault_dir" "$state_fault_dir" "$state_fault_dir"
     check_state_fault "unsearchable-$state_fault_mode" "$state_fault_dir" "$state_fault_msg" \
       "unsafe state path: $state_fault_dir cannot be searched"
+    # Nobody can tell whether choices are saved there: --json says so, instead of "not-recorded".
+    st_js="$(doctor_state="$state_fault_dir" run_doctor_cmd --status --json 2>/dev/null || true)"
+    if ! state_choices_json_is "$st_js" unreadable; then
+      state_fault_ok=0
+      state_fault_report+=" unsearchable-$state_fault_mode [--status --json] out=[$st_js];"
+    fi
     state_fault_msg="${state_fault_msg/install-choices/installed-dotfiles}"
     printf -v state_fault_doc 'Dotfile record: FAIL (%s is unsearchable — fix with: chmod u+rwx -- %q)' "$state_fault_dir" "$state_fault_dir"
     doc_rc=0
