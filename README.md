@@ -34,7 +34,7 @@ lightxdm-install   # same options as install.sh; after a package update, run lig
 
 It asks for your sudo password up front (again only if the package download outlasts sudo's timeout).
 
-Reboot (log out only works when no display manager was running), log in on TTY1, and your desktop starts automatically.
+Reboot (log out only works when no display manager was running), log in on TTY1, and your desktop starts automatically. In the desktop, check the new login with `bash install.sh --verify-session` (or `lightxdm-install --verify-session`); if no desktop starts, log in on another console (Ctrl+Alt+F2), run `bash install.sh --doctor` (or `lightxdm-install --doctor`), and see [Recovery](docs/startx-autologin.md#recovery).
 
 ## Install
 

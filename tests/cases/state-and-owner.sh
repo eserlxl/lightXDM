@@ -3355,8 +3355,12 @@ EOF
   printf '%s\n' "$((EUID + 2000))" >"$other_owner_file"
   chmod 644 "$owner_file" "$other_owner_file"
 
+  # Every run is checked for the line that names --verify-session: once in an install that says the desktop will start,
+  # in no other summary.
+  local check_report="" check_line
+  check_line="After that login, check the session from a terminal in the desktop: $CMD_INSTALL --verify-session"
   run_uls() {
-    local h="$1" xdg_cfg="$2" state="$3" run_path="$4" own="$5" login_sh="$6"
+    local h="$1" xdg_cfg="$2" state="$3" run_path="$4" own="$5" login_sh="$6" check_want=0
     shift 6
     rc=0
     out="$(
@@ -3375,6 +3379,9 @@ EOF
         OVERRIDE_DIR="$getty_dir" \
         bash "$REPO_ROOT/install.sh" "$@" </dev/null 2>&1
     )" || rc=$?
+    [[ "$1" == --update || "$out" != *"will start automatically on TTY1."* ]] || check_want=1
+    [[ "$(grep -cFx -- "$check_line" <<<"$out")" -eq $check_want && "$(grep -c -e --verify-session <<<"$out")" -eq $check_want ]] ||
+      check_report+=" [$login_sh $* wants $check_want: $out]"
   }
 
   local with_startx="$startx_bin:$base_bin"
@@ -3697,11 +3704,23 @@ EOF
   [[ $rc -eq 0 && "$out" == *"$ho_tail" ]] || { echo "home-only GNOME install (rc=$rc, out=$out)"; return 1; }
   run_uls "$hog" "$hog/.config" "$hog/.local/state" "$with_startx" "$root/no-owner-record" /bin/bash --update
   [[ $rc -eq 0 && "$out" == *"$ho_tail" ]] || { echo "GNOME update without an owner record (rc=$rc, out=$out)"; return 1; }
+
+  # 12. An owner's install that is paused or cannot read the login file does not send anyone to a desktop that will not start.
+  mkdir -p "$hamb/.config/lightxdm"
+  : >"$hamb/.config/lightxdm/no-autostart"
+  run_uls "$hamb" "$hamb/.config" "$hamb/.local/state" "$with_startx" "$owner_file" /bin/bash \
+    --de i3 --no-packages --no-keyring
+  [[ $rc -eq 0 && "$out" == *"stays paused because"* ]] || { echo "paused install (rc=$rc, out=$out)"; return 1; }
+  printf 'eval "startx"\n' >"$hamb/.zprofile"
+  run_uls "$hamb" "$hamb/.config" "$hamb/.local/state" "$with_startx" "$owner_file" /bin/zsh \
+    --de i3 --no-packages --no-keyring
+  [[ $rc -eq 0 && "$out" == *"ambiguous TTY1 trigger"* ]] || { echo "install with an unclear login file (rc=$rc, out=$out)"; return 1; }
+  [[ -z "$check_report" ]] || { echo "line that names --verify-session:$check_report"; return 1; }
 )
 if [[ $EUID -eq 0 ]]; then
   skip "install.sh --update summary reflects retained TTY1 launcher (running as root)"
 elif uls_out="$(update_launcher_summary_case 2>&1)"; then
-  pass "install.sh --update summary reflects retained TTY1 launcher, disabled Wayland fallback/absence, directory exclusion, precedence, Bash-hook scope, and what a home-only run says at its end"
+  pass "install.sh --update summary reflects retained TTY1 launcher, disabled Wayland fallback/absence, directory exclusion, precedence, Bash-hook scope, and what a home-only run says at its end, and names --verify-session only where the desktop will start"
 else
   fail "install.sh --update launcher summary: $uls_out"
 fi

@@ -1427,7 +1427,9 @@ EOF
   else
     local managed_bash_update=0 effective_launcher="" wl_session="$HOME/.wayland-session"
     local bash_profile="$HOME/.bash_profile" shipped_bash_profile="$SCRIPT_DIR/dotfiles/.bash_profile"
-    local bash_profile_text="" shipped_bash_profile_text=""
+    local bash_profile_text="" shipped_bash_profile_text="" verify_hint=""
+    [[ "${UPDATE_RUN:-0}" == 1 ]] ||
+      verify_hint=$'\n'"After that login, check the session from a terminal in the desktop: $(script_cmd install.sh) --verify-session"
     # Stricter than shell_file_has_trigger, which looks for the start block alone: accept only the complete shipped
     # file, so lines the user added before or after it keep the prediction; any edit inside keeps the plain wording.
     if [[ "${UPDATE_RUN:-0}" == 1 && "$login_shell" == *bash && "$SHELL_HOOK_STATUS_STATE" == configured &&
@@ -1500,7 +1502,7 @@ lightXDM install complete!
 - $unlock_summary
 - $test_summary
 
-On next boot, after logging in, your desktop environment will start automatically on TTY1.
+On next boot, after logging in, your desktop environment will start automatically on TTY1.$verify_hint
 EOF
     else
       cat <<EOF
@@ -1510,7 +1512,7 @@ lightXDM install complete!
 - $unlock_summary
 - $test_summary
 
-On next boot, after logging in, your desktop environment will start automatically on TTY1. No need to run 'startx'.
+On next boot, after logging in, your desktop environment will start automatically on TTY1. No need to run 'startx'.$verify_hint
 EOF
     fi
   fi
