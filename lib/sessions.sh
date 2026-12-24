@@ -394,9 +394,10 @@ resolve_session_name_arg() {
   if [[ $in_cwd -eq 1 ]]; then
     [[ ${#matches[@]} -gt 0 ]] || return 0
     for candidate in "${matches[@]}"; do
-      [[ ! "$arg" -ef "$candidate" ]] || return 0
+      [[ ! . -ef "${candidate%/*}" ]] || return 0
     done
     # Every account can put a file into a directory such as /tmp, and the entry's Exec becomes the login session.
+    # That includes a link to the installed entry: it can change before the entry is read again after the sudo prompt.
     log "$arg for $option is a file in the current directory and also an installed session; pass one of these paths instead:"
     for candidate in "./$arg" "${matches[@]}"; do
       log "  $candidate"

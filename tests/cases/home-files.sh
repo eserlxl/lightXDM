@@ -2763,18 +2763,22 @@ if [[ $is_rc -ne 0 || -e "$isess_home/.config" || -s "$isess_sudo_log" ||
   is_report+=" name-cwd-literal rc=$is_rc out=[$is_out];"
 fi
 # It never replaces an installed session of the same name, unless the current directory is the one the session is installed in.
-mkdir -p "$isess_dir/shared"
+# Nor does a link to the installed entry: whoever made it can change it while the sudo prompt waits.
+mkdir -p "$isess_dir/shared" "$isess_dir/linked"
 sed 's/^Exec=.*/Exec=not-openbox/' "$isess_xsess/openbox.desktop" >"$isess_dir/shared/openbox.desktop"
-for is_name_args in "--install-session openbox.desktop" "--install-session openbox.desktop --dry-run" \
-  "--init-template --from-session openbox.desktop"; do
-  is_rc=0
-  read -r -a is_name_argv <<<"$is_name_args"
-  is_out="$(cd "$isess_dir/shared" && run_isess_cmd "${is_name_argv[@]}" 2>&1)" || is_rc=$?
-  if [[ $is_rc -ne 1 || -e "$isess_home/.config" || -s "$isess_sudo_log" || "$is_out" != *"also an installed session"* ||
-    "$is_out" != *"  ./openbox.desktop"* || "$is_out" != *"  $isess_xsess/openbox.desktop"* ]]; then
-    is_ok=0
-    is_report+=" name-cwd-and-installed [$is_name_args] rc=$is_rc out=[$is_out];"
-  fi
+ln -s "$isess_xsess/openbox.desktop" "$isess_dir/linked/openbox.desktop"
+for is_cwd in shared linked; do
+  for is_name_args in "--install-session openbox.desktop" "--install-session openbox.desktop --dry-run" \
+    "--init-template --from-session openbox.desktop"; do
+    is_rc=0
+    read -r -a is_name_argv <<<"$is_name_args"
+    is_out="$(cd "$isess_dir/$is_cwd" && run_isess_cmd "${is_name_argv[@]}" 2>&1)" || is_rc=$?
+    if [[ $is_rc -ne 1 || -e "$isess_home/.config" || -s "$isess_sudo_log" || "$is_out" != *"also an installed session"* ||
+      "$is_out" != *"  ./openbox.desktop"* || "$is_out" != *"  $isess_xsess/openbox.desktop"* ]]; then
+      is_ok=0
+      is_report+=" name-cwd-and-installed [$is_cwd $is_name_args] rc=$is_rc out=[$is_out];"
+    fi
+  done
 done
 is_rc=0
 is_out="$(cd "$isess_xsess" && run_isess_cmd --install-session openbox.desktop --dry-run 2>&1)" || is_rc=$?
