@@ -3628,11 +3628,80 @@ EOF
     echo "zsh managed hook shadowed X11 update changed (rc=$rc, out=$out)"
     return 1
   fi
+
+  # 11. Home-only runs (another owner, or an update without an owner record) end with why no desktop will start and with
+  # what is missing for the screen lock, and with nothing else: no other line, no reboot, no "install complete!".
+  local ho="$root/home_only" ho_own ho_what ho_cmd ho_tail lock_doc="$REPO_ROOT/docs/installation.md"
+  local ho_done=$'\nConfigured the i3 home files for testuser.'
+  local ho_pause="Desktop auto-start on TTY1 stays paused because ~/.config/lightxdm/no-autostart exists. Run '"
+  mkdir -p "$ho/.config/lightxdm" "$ho/.local/state"
+  run_uls "$ho" "$ho/.config" "$ho/.local/state" "$with_startx" "$other_owner_file" /bin/bash \
+    --de i3 --no-packages --no-keyring
+  [[ $rc -eq 0 && "$out" == *"$ho_done" ]] || { echo "home-only install changed (rc=$rc, out=$out)"; return 1; }
+  for ho_own in "$other_owner_file" "$root/no-owner-record"; do
+    run_uls "$ho" "$ho/.config" "$ho/.local/state" "$with_startx" "$ho_own" /bin/bash --update
+    [[ $rc -eq 0 && "$out" == *"$ho_done" ]] ||
+      { echo "clean home-only update changed ($ho_own, rc=$rc, out=$out)"; return 1; }
+
+    for ho_what in file directory; do
+      if [[ "$ho_what" == file ]]; then
+        : >"$ho/.config/lightxdm/no-autostart"
+        ho_cmd="rm ~/.config/lightxdm/no-autostart"
+      else
+        mkdir "$ho/.config/lightxdm/no-autostart"
+        printf -v ho_cmd 'mv -- %q %q' "$ho/.config/lightxdm/no-autostart" "$ho/.config/lightxdm/no-autostart.lightxdm-moved"
+      fi
+      run_uls "$ho" "$ho/.config" "$ho/.local/state" "$with_startx" "$ho_own" /bin/bash --update
+      [[ $rc -eq 0 && "$out" == *"$ho_done"$'\n'"$ho_pause$ho_cmd' to start i3 automatically at the next TTY1 login." ]] ||
+        { echo "paused home-only update ($ho_own, $ho_what, rc=$rc, out=$out)"; return 1; }
+      HOME="$ho" bash -c "$ho_cmd" && [[ ! -e "$ho/.config/lightxdm/no-autostart" ]] ||
+        { echo "the printed command left the pause marker ($ho_what): $ho_cmd"; return 1; }
+    done
+    rm -rf -- "$ho/.config/lightxdm/no-autostart.lightxdm-moved"
+
+    # The pause marker is there as well: an unclear login file comes first, as in the owner's summary.
+    : >"$ho/.config/lightxdm/no-autostart"
+    cp -- "$ho/.bash_profile" "$root/home_only.bash_profile"
+    printf 'eval "startx"\n' >"$ho/.bash_profile"
+    run_uls "$ho" "$ho/.config" "$ho/.local/state" "$with_startx" "$ho_own" /bin/bash --update
+    ho_tail="/bin/bash — ambiguous TTY1 trigger — inspect the profile (~/.bash_profile)"
+    [[ $rc -eq 0 && "$out" == *"$ho_done"$'\n'"$ho_tail" ]] ||
+      { echo "home-only update with an unclear ~/.bash_profile ($ho_own, rc=$rc, out=$out)"; return 1; }
+    cp -- "$root/home_only.bash_profile" "$ho/.bash_profile"
+    printf 'eval "startx"\n' >"$ho/.zprofile"
+    run_uls "$ho" "$ho/.config" "$ho/.local/state" "$with_startx" "$ho_own" /bin/zsh --update
+    ho_tail="/bin/zsh — ambiguous TTY1 trigger — inspect the profile (~/.zprofile)"
+    [[ $rc -eq 0 && "$out" == *"$ho_done"$'\n'"$ho_tail" ]] ||
+      { echo "home-only update with an unclear ~/.zprofile ($ho_own, rc=$rc, out=$out)"; return 1; }
+
+    # Without a start block of zsh the pause is not what stops the desktop; the warning came before the summary.
+    rm -f -- "$ho/.zprofile"
+    run_uls "$ho" "$ho/.config" "$ho/.local/state" "$with_startx" "$ho_own" /bin/zsh --update
+    [[ $rc -eq 0 && "$out" == *"Add the TTY1 auto-start block to ~/.zprofile"* && "$out" == *"$ho_done" ]] ||
+      { echo "home-only update without a zsh start block ($ho_own, rc=$rc, out=$out)"; return 1; }
+    rm -f -- "$ho/.config/lightxdm/no-autostart"
+
+    printf '#!/bin/sh\nexit 0\n' >"$root/light-locker"
+    chmod +x "$root/light-locker"
+    LIGHT_LOCKER_BIN="$root/light-locker" \
+      run_uls "$ho" "$ho/.config" "$ho/.local/state" "$with_startx" "$ho_own" /bin/bash --update
+    [[ $rc -eq 0 && "$out" == *"$ho_done"$'\n=> WARNING: light-locker locks the screen only under LightDM'* ]] ||
+      { echo "home-only update with light-locker ($ho_own, rc=$rc, out=$out)"; return 1; }
+  done
+
+  local hog="$root/home_only_gnome"
+  mkdir -p "$hog/.config" "$hog/.local/state"
+  ho_tail=$'\nConfigured the gnome home files for testuser.\n=> WARNING: GNOME cannot lock the screen without GDM (see '"$lock_doc)."
+  run_uls "$hog" "$hog/.config" "$hog/.local/state" "$with_startx" "$other_owner_file" /bin/bash \
+    --de gnome --no-packages --no-keyring
+  [[ $rc -eq 0 && "$out" == *"$ho_tail" ]] || { echo "home-only GNOME install (rc=$rc, out=$out)"; return 1; }
+  run_uls "$hog" "$hog/.config" "$hog/.local/state" "$with_startx" "$root/no-owner-record" /bin/bash --update
+  [[ $rc -eq 0 && "$out" == *"$ho_tail" ]] || { echo "GNOME update without an owner record (rc=$rc, out=$out)"; return 1; }
 )
 if [[ $EUID -eq 0 ]]; then
   skip "install.sh --update summary reflects retained TTY1 launcher (running as root)"
 elif uls_out="$(update_launcher_summary_case 2>&1)"; then
-  pass "install.sh --update summary reflects retained TTY1 launcher, disabled Wayland fallback/absence, directory exclusion, precedence, and Bash-hook scope"
+  pass "install.sh --update summary reflects retained TTY1 launcher, disabled Wayland fallback/absence, directory exclusion, precedence, Bash-hook scope, and what a home-only run says at its end"
 else
   fail "install.sh --update launcher summary: $uls_out"
 fi

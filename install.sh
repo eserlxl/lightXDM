@@ -1333,6 +1333,16 @@ resolve_install_desktop() {
   fi
 }
 
+# Warn when nothing locks the screen of the desktop in the caller's de once it starts without a display manager.
+warn_screen_lock() {
+  local lock_note=""
+  if [[ "$de" == gnome ]]; then
+    log "WARNING: GNOME cannot lock the screen without GDM (see $(doc_path installation.md))."
+  elif light_locker_target "$de" && light_locker_note lock_note; then
+    log "WARNING: $lock_note."
+  fi
+}
+
 # Print the post-install completion summary and screen-lock warnings, reading install_main's
 # and main's locals through dynamic scope. Declares only scratch locals.
 print_install_summary() {
@@ -1368,30 +1378,41 @@ print_install_summary() {
     fi
   fi
 
+  local PAUSE_RESUME="" PAUSE_FIRST="" pause_run=""
+  local pause_text="Desktop auto-start on TTY1 stays paused because ~/.config/lightxdm/no-autostart exists"
+  if [[ -z "$shell_profile" && -e "$HOME/.config/lightxdm/no-autostart" ]]; then
+    pause_marker_remedy
+    pause_run="Run '$PAUSE_RESUME'"
+    [[ -z "$PAUSE_FIRST" ]] || pause_run="First $PAUSE_FIRST, then run '$PAUSE_RESUME'"
+    pause_run+=" to start $de automatically at the next TTY1 login"
+  fi
+
   if [[ $shared_login -eq 0 ]]; then
     printf 'Configured the %s home files for %s.\n' "$de" "$real_user"
     if [[ -n "$summary_delay" ]] && ! login_file_lacks_setting autostart-delay; then
       printf 'TTY1 auto-start waits %s s for a key press to open a shell (%s --autostart-delay off disables it).\n' \
         "$summary_delay" "$(script_cmd install.sh)"
     fi
+    if [[ "$SHELL_HOOK_STATUS_STATE" == ambiguous ]]; then
+      printf '%s\n' "$SHELL_HOOK_STATUS_TEXT"
+    elif [[ -n "$pause_run" ]]; then
+      printf '%s. %s.\n' "$pause_text" "$pause_run"
+    fi
+    warn_screen_lock
     return 0
   fi
   if [[ "$SHELL_HOOK_STATUS_STATE" == ambiguous ]]; then
     printf '\nlightXDM install complete!\n- %s is configured in ~/%s for %s\n- %s\n- %s\n' \
       "$de" "$session_dotfile" "$real_user" "$unlock_summary" "$SHELL_HOOK_STATUS_TEXT"
-  elif [[ -z "$shell_profile" && -e "$HOME/.config/lightxdm/no-autostart" ]]; then
-    local PAUSE_RESUME="" PAUSE_FIRST="" pause_run
-    pause_marker_remedy
-    pause_run="Run '$PAUSE_RESUME'"
-    [[ -z "$PAUSE_FIRST" ]] || pause_run="First $PAUSE_FIRST, then run '$PAUSE_RESUME'"
+  elif [[ -n "$pause_run" ]]; then
     cat <<EOF
 
 lightXDM install complete!
 - $de is configured in ~/$session_dotfile for $real_user
 - $unlock_summary
-- Desktop auto-start on TTY1 stays paused because ~/.config/lightxdm/no-autostart exists
+- $pause_text
 
-$pause_run to start $de automatically at the next TTY1 login, then $test_summary_after_then.
+$pause_run, then $test_summary_after_then.
 EOF
   elif [[ -n "$shell_profile" ]]; then
     cat <<EOF
@@ -1503,12 +1524,7 @@ EOF
       "$(script_cmd install.sh)"
   fi
 
-  local lock_note=""
-  if [[ "$de" == gnome ]]; then
-    log "WARNING: GNOME cannot lock the screen without GDM (see $(doc_path installation.md))."
-  elif light_locker_target "$de" && light_locker_note lock_note; then
-    log "WARNING: $lock_note."
-  fi
+  warn_screen_lock
 }
 
 # Run the live installation steps and own the EXIT trap lifecycle, reading and writing
