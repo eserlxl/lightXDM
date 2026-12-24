@@ -289,7 +289,12 @@ inspect_fix_pam_state() {
 
   local pam_record="" pam_expected="" pam_mismatch=0 builtin_backend=""
   builtin_backend="$(builtin_de_keyring_backend "$target_de" 2>/dev/null || true)"
-  if pam_record="$(read_pam_state_file "$PAM_KEYRING_STATE" "$probe_preview" 2>/dev/null)"; then
+  # With keyring unlock switched off, neither a record that stayed behind nor half a set of lines asks for a repair.
+  local keyring_off=""
+  keyring_off="$(keyring_off_opt)"
+  if [[ -n "$keyring_off" ]]; then
+    :
+  elif pam_record="$(read_pam_state_file "$PAM_KEYRING_STATE" "$probe_preview" 2>/dev/null)"; then
     case "$pam_record" in
       gnome | kwallet)
         if [[ -n "$builtin_backend" && "$pam_record" != "$builtin_backend" ]]; then
@@ -312,7 +317,9 @@ inspect_fix_pam_state() {
     missing_kwallet="$(pam_lines_to_add "pam_kwallet5.so" "$PAM_KWALLET_AUTH" "$PAM_KWALLET_SESSION" "" "$probe_preview" || true)"
     pam_has_keyring_rule pam_gnome_keyring.so <<<"$login_content" && has_gnome_line=1
     pam_has_keyring_rule pam_kwallet5.so <<<"$login_content" && has_kwallet_line=1
-    if [[ -n "$builtin_backend" ]]; then
+    if [[ -n "$keyring_off" ]]; then
+      :
+    elif [[ -n "$builtin_backend" ]]; then
       if [[ $pam_mismatch -eq 1 ]] ||
         { [[ "$builtin_backend" == gnome ]] && { [[ "$pam_expected" == gnome && -n "$missing_gnome" ]] || [[ $has_gnome_line -eq 1 && -n "$missing_gnome" ]]; }; } ||
         { [[ "$builtin_backend" == kwallet ]] && { [[ "$pam_expected" == kwallet && -n "$missing_kwallet" ]] || [[ $has_kwallet_line -eq 1 && -n "$missing_kwallet" ]]; }; }; then

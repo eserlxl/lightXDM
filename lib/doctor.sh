@@ -1458,13 +1458,30 @@ doctor_check_session() {
   fi
 }
 
+# With --no-keyring saved, print what takes the lines of module $1 out of $login_content (fails when it is not saved):
+# uninstall.sh --keyring-only removes only lightXDM's exact lines, and only those the backup shows it added.
+keyring_off_remedy() {
+  local module="$1" removable=""
+  [[ ${choices_no_keyring:-0} -eq 1 ]] || return 1
+  removable="$(pam_lines_to_remove "" "" 1 2>/dev/null)" || removable=""
+  printf 'keyring unlock is off (--no-keyring), so remove the %s lines ' "$module"
+  if pam_has_keyring_rule "$module" <<<"$(grep -Fvx -- "$removable" <<<"$login_content")"; then
+    printf 'by hand\n'
+  else
+    printf 'with: sudo %s --keyring-only\n' "$(script_cmd uninstall.sh)"
+  fi
+}
+
 doctor_check_pam() {
   local pam_record="" pam_mismatch=0 builtin_backend=""
   builtin_backend="$(builtin_de_keyring_backend "$de" 2>/dev/null || true)"
   if pam_record="$(read_pam_state_file "$PAM_KEYRING_STATE" 1 2>/dev/null)"; then
     case "$pam_record" in
       gnome | kwallet)
-        if [[ -n "$builtin_backend" && "$pam_record" != "$builtin_backend" ]]; then
+        # A --no-keyring install leaves the record behind; as in saved_install_args, it asks for no lines then.
+        if [[ ${choices_no_keyring:-0} -eq 1 ]]; then
+          :
+        elif [[ -n "$builtin_backend" && "$pam_record" != "$builtin_backend" ]]; then
           printf -v diag_msg '%s records %s, expected %s for de=%s — repair with: %s %s' \
             "$PAM_KEYRING_STATE" "$pam_record" "$builtin_backend" "$de" "$install_cmd" "$(pam_restore_hint "$de" "$builtin_backend")"
           diag_record_check "$json_mode" "PAM keyring state" "warn" "$diag_msg"
@@ -1527,7 +1544,17 @@ doctor_check_pam() {
     fi
 
     local keyring_issue=0
-    if [[ "$pam_expected" == gnome && -n "$missing_gnome" ]]; then
+    if [[ ${choices_no_keyring:-0} -eq 1 ]]; then
+      local partial_mod partial_mods=()
+      [[ $has_gnome_line -eq 0 || -z "$missing_gnome" ]] || partial_mods+=(pam_gnome_keyring.so)
+      [[ $has_kwallet_line -eq 0 || -z "$missing_kwallet" ]] || partial_mods+=(pam_kwallet5.so)
+      for partial_mod in "${partial_mods[@]}"; do
+        printf -v diag_msg 'partial keyring PAM lines in %s — missing auth or session line; %s' "$LOGIN_FILE" "$(keyring_off_remedy "$partial_mod")"
+        diag_record_check "$json_mode" "PAM keyring" "warn" "$diag_msg"
+        warnings=$((warnings + 1))
+        keyring_issue=1
+      done
+    elif [[ "$pam_expected" == gnome && -n "$missing_gnome" ]]; then
       if [[ $pam_mismatch -eq 1 ]]; then
         printf -v diag_msg 'expected gnome keyring lines for de=%s missing from %s — restore with: %s %s' "$de" "$LOGIN_FILE" "$install_cmd" "$(pam_restore_hint "$de" gnome)"
       else
@@ -1568,7 +1595,7 @@ doctor_check_pam() {
       keyring_issue=1
     fi
 
-    if [[ -n "$builtin_backend" ]]; then
+    if [[ -n "$builtin_backend" && ${choices_no_keyring:-0} -ne 1 ]]; then
       if [[ "$builtin_backend" != gnome && $has_gnome_line -eq 1 && -n "$missing_gnome" ]]; then
         printf -v diag_msg 'partial gnome PAM lines in %s do not belong to de=%s (%s) — remove or complete them manually if unneeded' \
           "$LOGIN_FILE" "$de" "$builtin_backend"
@@ -1587,13 +1614,13 @@ doctor_check_pam() {
     if [[ -z "$missing_gnome" ]]; then
       keyring_configured=1
       if [[ ! -e "${SESSION_ROOT:-}/usr/lib/security/pam_gnome_keyring.so" ]]; then
-        missing_keyring_mods+=("${SESSION_ROOT:-}/usr/lib/security/pam_gnome_keyring.so missing — install gnome-keyring")
+        missing_keyring_mods+=("${SESSION_ROOT:-}/usr/lib/security/pam_gnome_keyring.so missing — $(keyring_off_remedy pam_gnome_keyring.so || echo "install gnome-keyring")")
       fi
     fi
     if [[ -z "$missing_kwallet" ]]; then
       keyring_configured=1
       if [[ ! -e "${SESSION_ROOT:-}/usr/lib/security/pam_kwallet5.so" ]]; then
-        missing_keyring_mods+=("${SESSION_ROOT:-}/usr/lib/security/pam_kwallet5.so missing — install kwallet-pam")
+        missing_keyring_mods+=("${SESSION_ROOT:-}/usr/lib/security/pam_kwallet5.so missing — $(keyring_off_remedy pam_kwallet5.so || echo "install kwallet-pam")")
       fi
     fi
     if [[ ${#missing_keyring_mods[@]} -gt 0 ]]; then
@@ -1624,7 +1651,9 @@ doctor_check_pam() {
     if [[ $keyring_issue -eq 0 && -n "$old_auth" ]]; then
       printf -v diag_msg '%s has a keyring line of an older lightXDM (%s), which accepts a wrong password when no other rule decides' \
         "$LOGIN_FILE" "$old_auth"
-      if [[ -n "$old_backup" ]] && ! grep -Fxq -- "$old_auth" "$old_backup" 2>/dev/null; then
+      if [[ ${choices_no_keyring:-0} -eq 1 ]]; then
+        diag_msg+=" — $(keyring_off_remedy pam_gnome_keyring.so)"
+      elif [[ -n "$old_backup" ]] && ! grep -Fxq -- "$old_auth" "$old_backup" 2>/dev/null; then
         diag_msg+=" — replace it with: $install_cmd $(pam_restore_hint "$de" "${pam_expected:-gnome}")"
       else
         diag_msg+=" — change it by hand to: $PAM_GNOME_KEYRING_AUTH"
@@ -1633,7 +1662,7 @@ doctor_check_pam() {
       warnings=$((warnings + 1))
     elif [[ $keyring_issue -eq 0 && $keyring_configured -eq 1 ]]; then
       # A line of the user's own: lightXDM adds force_run to its line and keeps an existing one as it is.
-      if [[ "$keyring_mod" == pam_kwallet5.so ]] && ! pam_rules_awk '
+      if [[ "$keyring_mod" == pam_kwallet5.so && ${choices_no_keyring:-0} -ne 1 ]] && ! pam_rules_awk '
         parse_rule() && type == "session" && module == "pam_kwallet5.so" {
           for (i = 1; i <= NF; i++) if ($i == "force_run") found = 1
         }
@@ -1669,8 +1698,10 @@ doctor_check_pam() {
             expected_backend="gnome"
           fi
         fi
-      elif [[ -n "$pam_expected" ]]; then
-        expected_backend="$pam_expected"
+      elif [[ $keyring_configured -eq 1 && ( "$pam_record" == gnome || "$pam_record" == kwallet ) ]]; then
+        # The recorded lines can still be there, and then they still unlock.
+        expected_backend=gnome
+        [[ "$keyring_mod" != pam_kwallet5.so ]] || expected_backend=kwallet
       fi
     fi
     local keyring_file="" keyring_day="" pw_change_day=""

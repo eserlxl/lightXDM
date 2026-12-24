@@ -3039,6 +3039,116 @@ else
 fi
 rm -rf -- "$doctor_dir/old_keyring_bin"
 
+# --- no_keyring=1 with the keyring record and lines that an earlier install left behind ---
+doctor_keyring_off_case() {
+  local login="$doctor_etc/pam.d/login" kw_module="$doctor_root/usr/lib/security/pam_kwallet5.so"
+  local choices=$'de=gnome\nno_packages=1\nno_keyring=1' off="keyring unlock is off (--no-keyring), so remove the"
+  local by_command="with: sudo $CMD_UNINSTALL --keyring-only" state record lines active want out
+  local -a remedy=()
+  for state in none unreadable whole other half foreign-half old no-module own-half own-kwallet; do
+    [[ $EUID -ne 0 || "$state" != unreadable ]] || continue
+    reset_doctor_gnome_fixture
+    printf '%s\n' "$choices" >"$doctor_state/lightxdm/install-choices"
+    mkdir -p "$doctor_home/.local/share/keyrings"
+    printf 'other\n' >"$doctor_home/.local/share/keyrings/default"
+    printf '[Wallet]\nDefault Wallet=other\n' >"$doctor_home/.config/kwalletrc"
+    : >"$kw_module"
+    # $active: what the recorded lines still unlock, so that its default keyring is checked.
+    record=gnome lines="" active="" want=""
+    case "$state" in
+      unreadable) want="PAM keyring state: WARN ($doctor_etc/lightxdm/pam-keyring: unknown (needs root))" ;;
+      whole)
+        lines="$PAM_GNOME_KEYRING_AUTH"$'\n'"$PAM_GNOME_KEYRING_SESSION" active='default keyring is "other"'
+        want="PAM keyring: ok ($login)"
+        ;;
+      other | no-module)
+        record=kwallet lines="$PAM_KWALLET_AUTH"$'\n'"$PAM_KWALLET_SESSION" active='default wallet is "other"'
+        want="PAM keyring: ok ($login)"
+        if [[ "$state" == no-module ]]; then
+          rm -- "$kw_module"
+          want="PAM keyring module: FAIL ($kw_module missing — $off pam_kwallet5.so lines $by_command)"
+        fi
+        ;;
+      half)
+        lines="$PAM_GNOME_KEYRING_SESSION"
+        want="PAM keyring: WARN (partial keyring PAM lines in $login — missing auth or session line; $off pam_gnome_keyring.so lines $by_command)"
+        ;;
+      foreign-half)
+        record=kwallet lines="$PAM_KWALLET_AUTH"
+        want="PAM keyring: WARN (partial keyring PAM lines in $login — missing auth or session line; $off pam_kwallet5.so lines $by_command)"
+        ;;
+      old)
+        lines="auth       optional   pam_gnome_keyring.so"$'\n'"$PAM_GNOME_KEYRING_SESSION" active='default keyring is "other"'
+        want="PAM keyring: WARN ($login has a keyring line of an older lightXDM (${lines%%$'\n'*}), which accepts a wrong password when no other rule decides — $off pam_gnome_keyring.so lines $by_command)"
+        ;;
+      own-half)
+        lines="auth optional pam_gnome_keyring.so"
+        want="PAM keyring: WARN (partial keyring PAM lines in $login — missing auth or session line; $off pam_gnome_keyring.so lines by hand)"
+        ;;
+      own-kwallet) # without force_run KWallet stays locked, as a user without keyring unlock wants it
+        record=kwallet lines=$'auth optional pam_kwallet5.so\nsession optional pam_kwallet5.so' active='default wallet is "other"'
+        want="PAM keyring: ok ($login)"
+        ;;
+    esac
+    printf '%s\n' "$record" >"$doctor_etc/lightxdm/pam-keyring"
+    [[ "$state" != unreadable ]] || chmod 000 -- "$doctor_etc/lightxdm/pam-keyring"
+    out="$(grep -v pam_gnome_keyring "$login")"
+    printf '%s\n' "$out" ${lines:+"$lines"} >"$login"
+    cp -- "$login" "$doctor_dir/keyring_off_login"
+
+    out="$(run_doctor_cmd --doctor 2>&1)" || :
+    if [[ "$(grep '^PAM .*keyring' <<<"$out")" != "$want" || "$out" == *"--pam-only"* ||
+      "$(grep -o '^Default keyring: WARN (default [a-z]* is "other"' <<<"$out")" != "${active:+Default keyring: WARN ($active}" ]]; then
+      echo "[$state] out=[$out]"
+      return 1
+    fi
+    out="$(run_doctor_cmd --doctor --json 2>&1)" || :
+    if ! JSON_OUT="$out" WANT="$want" python3 -B - 2>&1 <<'PY'; then
+import json, os
+rows = [c for c in json.loads(os.environ["JSON_OUT"])["checks"] if c["name"].startswith("PAM ") and "keyring" in c["name"]]
+text = [f'{c["name"]}: {"ok" if c["status"] == "ok" else c["status"].upper()} ({c["detail"]})' for c in rows]
+assert "\n".join(text) == os.environ["WANT"], rows
+PY
+      echo "[$state] json=[$out]"
+      return 1
+    fi
+    out="$(run_doctor_cmd --fix --dry-run 2>&1)" || :
+    if [[ "$out" != *"Nothing to fix for de=gnome (dry run; system is healthy)"* ]]; then
+      echo "[$state] --fix --dry-run: out=[$out]"
+      return 1
+    fi
+    out="$(run_doctor_cmd --fix --non-interactive </dev/null 2>&1)" || :
+    if [[ "$out" != *"Nothing to fix for gnome"* || -e "$doctor_dir/sudo.log" ||
+      "$(<"$doctor_state/lightxdm/install-choices")" != "$choices" ]] || ! cmp -s -- "$login" "$doctor_dir/keyring_off_login"; then
+      echo "[$state] --fix: out=[$out] login=[$(<"$login")]"
+      return 1
+    fi
+
+    # The command it names, as printed, ends the complaint and leaves the choice and GNOME's block alone.
+    [[ $can_unshare -eq 1 && "$want" == *"$by_command)" ]] || continue
+    read -r -a remedy <<<"${by_command#with: sudo }"
+    if ! out="$(env -u SUDO_USER TARGET_HOME= LOGIN_FILE="$login" PAM_KEYRING_STATE="$doctor_etc/lightxdm/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$doctor_etc/lightxdm/pam-login-base" GNOME_SESSION_TYPE_DEST="$doctor_etc/lightxdm/gnome-session-type.conf" \
+      OVERRIDE_DIR="$doctor_etc/getty@tty1.service.d" POLKIT_RULE="$doctor_etc/polkit.rules" \
+      DM_STATE_FILE="$doctor_etc/lightxdm/disabled-display-managers" unshare -r "${remedy[@]}" </dev/null 2>&1)"; then
+      echo "[$state] ${remedy[*]}: out=[$out]"
+      return 1
+    fi
+    out="$(run_doctor_cmd --doctor 2>&1)" || :
+    if grep -q '^PAM .*keyring' <<<"$out" || [[ "$(<"$doctor_state/lightxdm/install-choices")" != "$choices" ||
+      "$out" != *"PAM GNOME session type: ok ("* ]]; then
+      echo "[$state] after ${remedy[*]}: out=[$out] login=[$(<"$login")]"
+      return 1
+    fi
+  done
+}
+if keyring_off_out="$(doctor_keyring_off_case)"; then
+  pass "with no_keyring=1 saved, --doctor [--json] and --fix [--dry-run] ask for no keyring lines, and the command named for leftover lines removes them"
+else
+  fail "--doctor and --fix with no_keyring=1 and an older keyring record: $keyring_off_out"
+fi
+rm -f -- "$doctor_root/usr/lib/security/pam_kwallet5.so" "$doctor_dir/keyring_off_login"
+
 # ---------------------------------------------------------------------------
 # --take-pacnew rollback copies and a moved-aside display-manager.service in --status, --doctor and uninstall.sh --dry-run
 # ---------------------------------------------------------------------------
