@@ -492,8 +492,9 @@ fi
 
 # --update and --dotfile-updates accept put other text over the last copy of a deleted template, too. The text goes into one
 # copy, or into none while the backup of the user's original or an earlier copy holds it. The template of the saved desktop
-# says nothing about a script that names another desktop, as after --recover --de dwm, and a link to the script holds no text.
-for rec_way in update accept backed-up copied other-desktop linked saved-linked; do
+# says nothing about a script that names another desktop, as after --recover --de dwm, and neither does a link to the script,
+# a folder or an empty file in its place.
+for rec_way in update accept backed-up copied other-desktop linked saved-linked saved-folder saved-empty; do
   rec_home="$rec_dir/home_last_$rec_way"
   mkdir -p "$rec_home/.config/lightxdm"
   printf '#!/bin/sh\nexec startxfce4 # mine\n' >"$rec_home/.config/lightxdm/.xinitrc-xfce"
@@ -508,8 +509,12 @@ for rec_way in update accept backed-up copied other-desktop linked saved-linked;
       cp "$HOME/mine" "$HOME/.xinitrc.lightxdm-edited"
     elif [[ "$rec_way" == linked ]]; then
       ln -s ../../.xinitrc "$HOME/.config/lightxdm/.xinitrc-dwm" && ln -s .xinitrc "$HOME/.xinitrc.lightxdm-edited" || exit 1
-    elif [[ "$rec_way" == saved-linked ]]; then
-      ln -s ../../.xinitrc "$HOME/.config/lightxdm/.xinitrc-xfce" || exit 1
+    elif [[ "$rec_way" == saved-* ]]; then
+      case "$rec_way" in
+        saved-linked) ln -s ../../.xinitrc "$HOME/.config/lightxdm/.xinitrc-xfce" ;;
+        saved-folder) mkdir "$HOME/.config/lightxdm/.xinitrc-xfce" ;;
+        saved-empty) : >"$HOME/.config/lightxdm/.xinitrc-xfce" ;;
+      esac || exit 1
       cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$HOME/.config/lightxdm/.xinitrc-dwm"
     elif [[ "$rec_way" == other-desktop ]]; then
       tee "$HOME/.xinitrc" <"$REPO_ROOT/dotfiles/.xinitrc-xfce" >"$HOME/.config/lightxdm/.xinitrc-xfce"
@@ -519,7 +524,7 @@ for rec_way in update accept backed-up copied other-desktop linked saved-linked;
     if [[ "$rec_way" == accept ]]; then
       cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$HOME/.xinitrc.lightxdm-new"
       run_dotfile_updates accept 1 && run_dotfile_updates accept
-    elif [[ "$rec_way" == saved-linked ]]; then
+    elif [[ "$rec_way" == saved-* ]]; then
       copy_dotfiles dwm 1 && copy_dotfiles dwm
     else
       UPDATE_RUN=1 copy_dotfiles xfce 1 && UPDATE_RUN=1 copy_dotfiles xfce
@@ -535,7 +540,7 @@ for rec_way in update accept backed-up copied other-desktop linked saved-linked;
       rm -f "$rec_home/.xinitrc.lightxdm-edited"
       ;;
     accept) rec_want="preserving existing file before replacing" rec_copy=.xinitrc.lightxdm-edited ;;
-    saved-linked) rec_want="Saving edited $rec_home/.xinitrc to $rec_home/.xinitrc.lightxdm-edited" rec_copy=.xinitrc.lightxdm-edited ;;
+    saved-*) rec_want="Saving edited $rec_home/.xinitrc to $rec_home/.xinitrc.lightxdm-edited" rec_copy=.xinitrc.lightxdm-edited ;;
     backed-up) rec_want="" rec_copy=.xinitrc.lightxdm.bak ;;
   esac
   rec_copies="$(cd "$rec_home" && compgen -G '.*.lightxdm[-.][eb]*')" || true

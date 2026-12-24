@@ -248,11 +248,13 @@ is_last_start_script() {
   sum="$(recorded_dotfile_sum "$1")"
   [[ -n "$sum" && "$(sha256sum <"$1")" == "$sum  -" ]] && ! holds_template_text "$1" "$rel" || return 1
   for file in "$1.lightxdm.bak" "$1.lightxdm-edited"*; do
-    [[ "$file" -ef "$1" ]] || ! cmp -s -- "$1" "$file" || return 1
+    [[ ! -f "$file" || "$file" -ef "$1" ]] || ! cmp -s -- "$1" "$file" || return 1
   done
   saved_de="$(saved_install_de 2>/dev/null)" || return 0
   file="$HOME/.config/lightxdm/$rel-$saved_de"
-  [[ ! -e "$file" || "$file" -ef "$1" || "$(start_script_de "$1")" != "$(start_script_de "$file" 2>/dev/null)" ]]
+  # An empty or unreadable file, a folder or a link to the script in its place says nothing about the script.
+  [[ -f "$file" && -r "$file" && -s "$file" && ! "$file" -ef "$1" ]] || return 0
+  [[ "$(start_script_de "$1")" != "$(start_script_de "$file")" ]]
 }
 
 # Load a regular record into the caller's empty array $2. mapfile alone takes a read error for the end of the file, so cat
