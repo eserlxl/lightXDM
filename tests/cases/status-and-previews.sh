@@ -258,6 +258,31 @@ for status_update_case in "with-update|$status_cmd_dir/update_bin:$status_no_upd
     status_cmd_report+=" [pacnew $status_update_name still names lightxdm-update: out=$status_update_out]"
   fi
 done
+# While no desktop is saved the preview stops, so the line names the desktop of an unfinished install, else <id>.
+status_nochoice_dir="$status_cmd_dir/nochoice_state/lightxdm"
+mkdir -p "$status_nochoice_dir"
+for status_nochoice_case in "|--de <id>" "de=i3|--de i3"; do
+  if [[ -n "${status_nochoice_case%%|*}" ]]; then
+    printf '%s\nupdate=0\nstarted=1700000000\n' "${status_nochoice_case%%|*}" >"$status_nochoice_dir/install-pending"
+  fi
+  status_nochoice_out="$(
+    env -u STATUS_GETTY_STATE -u STATUS_DM_STATE \
+      HOME="$status_cmd_dir/active_home" \
+      XDG_STATE_HOME="${status_nochoice_dir%/*}" \
+      USER=statususer \
+      PATH="$status_update_path" \
+      STATUS_SUDO_LOG="$status_sudo_log" \
+      LOGIN_FILE="$status_cmd_dir/active_login" \
+      GNOME_SESSION_TYPE_DEST="$status_cmd_dir/state/gnome-session-type.conf" \
+      PAM_KEYRING_STATE="$status_cmd_dir/state/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$status_cmd_dir/state/pam-login-base" \
+      DM_STATE_FILE="$status_cmd_dir/state/disabled-display-managers" \
+      AUTOLOGIN_DROPIN_DIR="$status_cmd_dir/getty.d" \
+      bash "$REPO_ROOT/install.sh" --status 2>&1
+  )" || true
+  [[ "$status_nochoice_out" == *"PAM pacnew: $status_cmd_dir/active_login.pacnew waiting"*"--pam-only --take-pacnew ${status_nochoice_case#*|} --dry-run)"* ]] ||
+    status_cmd_report+=" [pacnew without a saved desktop, $status_nochoice_case: out=$status_nochoice_out]"
+done
 
 # 2c) A --no-keyring --autologin install: the Reproduce line and reproduce_args carry --no-keyring
 # and --autologin (this user's drop-in is active); a drop-in for another user adds no --autologin.

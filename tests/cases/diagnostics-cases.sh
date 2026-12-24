@@ -2204,6 +2204,17 @@ PY
   # 6. Once i3 runs, --recover and --fix work with its id, and the rows go away after them.
   printf 'de=i3\nupdate=0\nstarted=1700000005\n' >"$pending"
   cp "$bin/startxfce4" "$bin/i3"
+  # The takeover preview of a waiting .pacnew stops without a desktop too, so the row names the one of this install.
+  dip_case="first install, waiting .pacnew"
+  cp "$etc/pam.d/login" "$etc/pam.d/login.pacnew"
+  printf 'gnome\n' >"$etc/lightxdm/pam-keyring"
+  check_dip_rows "PAM .pacnew: WARN ($etc/pam.d/login.pacnew waiting — merge carefully without dropping lightXDM PAM lines, or preview automatic takeover with: $CMD_INSTALL --pam-only --take-pacnew --de i3 --dry-run)" || return 1
+  doc_out="$(run_dip --pam-only --take-pacnew --de i3 --dry-run 2>&1)" || true
+  if [[ "$doc_out" != *"Desktop: i3 (--pam-only"* ]]; then
+    echo "$dip_case: the preview stops before its desktop is known: out=[$doc_out]"
+    return 1
+  fi
+  rm -- "$etc/pam.d/login.pacnew" "$etc/lightxdm/pam-keyring"
   dip_case="first install, programs present"
   # shellcheck disable=SC2088 # literal home-relative display path in the doctor's row
   want_rows=("Login shell auto-start: FAIL (~/.bash_profile is missing or lacks TTY1 auto-start trigger — restore with: $CMD_INSTALL --recover --de i3)"

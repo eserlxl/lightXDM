@@ -604,9 +604,10 @@ gnome_pam_restore_cmd() {
   printf '%s\n' "--pam-only --de ${1:-gnome}$(keyring_off_opt)"
 }
 
-# Options of the takeover preview that --status and --doctor name for a waiting .pacnew.
+# Options of the takeover preview that --status and --doctor name for a waiting .pacnew. $1 is " --de <id>" while no
+# desktop is saved, because the command stops without one.
 take_pacnew_preview_opts() {
-  printf '%s\n' "--pam-only --take-pacnew$(keyring_off_opt) --dry-run"
+  printf '%s\n' "--pam-only --take-pacnew${1:-}$(keyring_off_opt) --dry-run"
 }
 
 pam_write_failed() {

@@ -1610,8 +1610,9 @@ doctor_check_pam() {
         diag_record_check "$json_mode" "PAM .pacnew" "fail" "$diag_msg"
         issues=$((issues + 1))
       else
-        local take_opts=""
-        take_opts="$(take_pacnew_preview_opts)"
+        local take_opts="" pacnew_de_arg=""
+        [[ -n "$saved_de" ]] || pacnew_de_arg="$fix_de_arg"
+        take_opts="$(take_pacnew_preview_opts "$pacnew_de_arg")"
         # A takeover without keyring unlock drops the lines.
         [[ $owner_lines -eq 0 ]] || take_opts="${take_opts/ --no-keyring/}"
         printf -v diag_msg '%s.pacnew waiting — merge carefully without dropping lightXDM PAM lines, or preview automatic takeover with: %s %s' "$LOGIN_FILE" "$install_cmd" "$take_opts"
