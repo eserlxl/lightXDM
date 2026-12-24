@@ -158,7 +158,14 @@ run_preflight_checks() {
     fi
 
     if check_active_autologin_dropin diag_msg; then
-      if [[ $existing_no_keyring -eq 1 ]] || { [[ -n "$existing_de" ]] && keyring_unlock_removed; }; then
+      if [[ $shared_login -eq 0 ]]; then
+        # The note names the owner's commands; its source, --status, starts with whose login a lightXDM drop-in enables.
+        diag_msg="$(export OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" LOGIN_FILE; "${BASH:-/bin/bash}" "$SCRIPT_DIR/enable-autologin.sh" --status 2>/dev/null || true)"
+        diag_msg="${diag_msg%%$'\n'*}"
+        [[ "$diag_msg" == "enabled for "* ]] || diag_msg="enabled"
+        diag_msg+=". This install leaves it as it is; only the machine login owner can change it."
+        diag_record_check "$json_mode" "TTY1 autologin" "info" "$diag_msg" "$diag_msg"
+      elif [[ $existing_no_keyring -eq 1 ]] || { [[ -n "$existing_de" ]] && keyring_unlock_removed; }; then
         diag_record_check "$json_mode" "TTY1 autologin" "info" "$diag_msg" "$diag_msg"
       else
         diag_record_check "$json_mode" "TTY1 autologin" "warn" "$diag_msg"

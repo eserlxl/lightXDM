@@ -1167,8 +1167,9 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
   `DESKTOP_USER`, empty `install_uid`, `shared_login`, `claim_owner`, `claim_pending`,
   `MACHINE_OWNER_UID` and `OWNER_NOTE`. This keeps the installer's cached plan intact
   and takes no lock. The owner and a possible first install keep the handover blockers
-  and matching autologin command. With `shared_login=0`, getty failures become warnings
-  and display-manager handover conflicts become informational. Discovery still fills
+  and matching autologin command. With `shared_login=0`, getty failures become warnings,
+  display-manager handover conflicts become informational, and so does an active TTY1 autologin,
+  whose row then names no command. Discovery still fills
   the same JSON fields and guided menu variables. Home and state checks apply to both plans.
 - **Preview outputs & privileges:** Read-only and never runs `sudo` (flags `EUID -eq 0` as a
   `User/sudo` blocker). Emits prose check lines plus `Next step:` and `Preflight: PASS|FAIL ...`,

@@ -2871,12 +2871,12 @@ pf_auto_report=""
 set +e
 pf_auto_lxdm_out="$(env -i HOME="$pf_auto_home_plain" USER=testuser PATH="$preflight_bin" \
   PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
-  "${preflight_env[@]}" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_lxdm" \
+  "${preflight_env[@]}" MACHINE_OWNER_FILE="$FIXTURE_OWNER_FILE" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_lxdm" \
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 pf_auto_lxdm_rc=$?
 pf_auto_lxdm_js="$(env -i HOME="$pf_auto_home_keyring" USER=testuser PATH="$preflight_bin" \
   PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
-  "${preflight_env[@]}" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_lxdm" \
+  "${preflight_env[@]}" MACHINE_OWNER_FILE="$FIXTURE_OWNER_FILE" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_lxdm" \
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$pf_auto_dir/js_lxdm.err")"
 pf_auto_lxdm_js_rc=$?
 
@@ -2893,23 +2893,23 @@ pf_auto_foreign_js_rc=$?
 
 pf_auto_info_lxdm_out="$(env -i HOME="$pf_auto_home_nokeyring" USER=testuser PATH="$preflight_bin" \
   PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
-  "${preflight_env[@]}" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_lxdm" \
+  "${preflight_env[@]}" MACHINE_OWNER_FILE="$FIXTURE_OWNER_FILE" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_lxdm" \
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 pf_auto_info_lxdm_rc=$?
 pf_auto_info_lxdm_js="$(env -i HOME="$pf_auto_home_nokeyring" USER=testuser PATH="$preflight_bin" \
   PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
-  "${preflight_env[@]}" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_lxdm" \
+  "${preflight_env[@]}" MACHINE_OWNER_FILE="$FIXTURE_OWNER_FILE" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_lxdm" \
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$pf_auto_dir/js_info_lxdm.err")"
 pf_auto_info_lxdm_js_rc=$?
 
 pf_auto_info_foreign_out="$(env -i HOME="$pf_auto_home_nokeyring" USER=testuser PATH="$preflight_bin" \
   PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
-  "${preflight_env[@]}" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_foreign" \
+  "${preflight_env[@]}" MACHINE_OWNER_FILE="$FIXTURE_OWNER_FILE" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_foreign" \
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 pf_auto_info_foreign_rc=$?
 pf_auto_info_foreign_js="$(env -i HOME="$pf_auto_home_nokeyring" USER=testuser PATH="$preflight_bin" \
   PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
-  "${preflight_env[@]}" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_foreign" \
+  "${preflight_env[@]}" MACHINE_OWNER_FILE="$FIXTURE_OWNER_FILE" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_foreign" \
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$pf_auto_dir/js_info_foreign.err")"
 pf_auto_info_foreign_js_rc=$?
 
@@ -2924,7 +2924,7 @@ printf 'de=xfce\nno_packages=0\n' >"$pf_auto_dir/home_removed/.local/state/light
 printf '#%%PAM-1.0\nauth       include      system-local-login\n' >"$pf_auto_dir/login_removed"
 pf_auto_removed_out="$(env -i HOME="$pf_auto_dir/home_removed" USER=testuser PATH="$preflight_bin" \
   PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
-  "${preflight_env[@]}" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_foreign" \
+  "${preflight_env[@]}" MACHINE_OWNER_FILE="$FIXTURE_OWNER_FILE" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_foreign" \
   LOGIN_FILE="$pf_auto_dir/login_removed" PAM_KEYRING_STATE="$pf_auto_dir/missing-pam-keyring" \
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 pf_auto_removed_rc=$?
@@ -2991,6 +2991,47 @@ if [[ $pf_auto_ok -eq 1 ]]; then
   pass "install.sh --preflight warns (or reports info with no_keyring=1) when a lightXDM or foreign TTY1 autologin drop-in is active"
 else
   fail "install.sh --preflight autologin drop-in check:$pf_auto_report"
+fi
+
+# A second account cannot change the owner's autologin: the row is information and names no command.
+pf_auto_second_case() (
+  local owner="$pf_auto_dir/second-owner-uid" kind dropin want out js rc jrc
+  printf '%s\n' "$((EUID + 1))" >"$owner"
+  chmod 755 "$pf_auto_dir"
+  chmod 644 "$owner"
+  for kind in lxdm foreign; do
+    dropin="$pf_auto_dir/getty_$kind.d"
+    want="enabled"
+    [[ "$kind" == foreign ]] || want="enabled for testuser ($dropin/lightxdm-autologin.conf)"
+    want+=". This install leaves it as it is; only the machine login owner can change it."
+    rc=0 jrc=0
+    out="$(env -i HOME="$pf_auto_home_plain" USER=testuser PATH="$preflight_bin" \
+      PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+      "${preflight_env[@]}" MACHINE_OWNER_FILE="$owner" AUTOLOGIN_DROPIN_DIR="$dropin" \
+      "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)" || rc=$?
+    js="$(env -i HOME="$pf_auto_home_plain" USER=testuser PATH="$preflight_bin" \
+      PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+      "${preflight_env[@]}" MACHINE_OWNER_FILE="$owner" AUTOLOGIN_DROPIN_DIR="$dropin" \
+      "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json 2>&1)" || jrc=$?
+    if [[ $rc -ne 0 || $jrc -ne 0 || $'\n'"$out"$'\n' != *$'\n'"TTY1 autologin: $want"$'\n'* ||
+      "$out$js" == *"--disable"* || "$out$js" == *"sudo rm"* ]] ||
+      ! JSON_OUT="$js" WANT="$want" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["ready"] is True and d["status"] == "pass" and d["warnings"] == 0, d
+row = {c["name"]: c for c in d["checks"]}["TTY1 autologin"]
+assert row["status"] == "info" and row["detail"] == os.environ["WANT"], row
+PY
+    then
+      echo "$kind: rc=$rc/$jrc out=$out json=$js"
+      return 1
+    fi
+  done
+)
+if pf_auto_second_out="$(pf_auto_second_case 2>&1)"; then
+  pass "install.sh --preflight tells a second account that the owner's TTY1 autologin stays as it is, without a command"
+else
+  fail "install.sh --preflight owner's autologin for a second account ($pf_auto_second_out)"
 fi
 
 # --preflight and --preflight --json report an enabled display manager's autologin only when it matches the current user,
