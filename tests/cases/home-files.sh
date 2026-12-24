@@ -3467,6 +3467,33 @@ else
   fail "native uwsm start unwrapping:$uw_wrap_report"
 fi
 
+# uwsm looks an entry up in the wayland-sessions folders of the XDG data folders alone and starts the first match, the
+# user's own folder before the system ones. lightXDM has to judge the entry that uwsm starts, so an X11 entry of the same
+# name never comes before a Wayland one. Which X11 folder comes first is not known to matter to uwsm: not checked here.
+uwsm_order_case() (
+  local dir="$TMP_DIR/uwsm_order" folder
+  local _UWSM_WRAPPED_ENTRY="" _UWSM_WRAPPED_TRY_EXEC="" _UWSM_WRAPPED_CMD="" _UWSM_WRAPPED_EXEC_LINE=""
+  local _UWSM_WRAPPED_MISSING_CMD="" _UWSM_WRAPPED_MISSING_REASON=""
+  unset SESSION_ROOT
+  WAYLAND_SESSIONS_DIR="$dir/wayland" USER_WAYLAND_SESSIONS_DIR="$dir/user-wayland"
+  XSESSIONS_DIR="$dir/x11" USER_XSESSIONS_DIR="$dir/user-x11"
+  for folder in wayland user-wayland x11 user-x11; do
+    mkdir -p "$dir/$folder"
+    printf '[Desktop Entry]\nType=Application\nName=Foo\nExec=true\n' >"$dir/$folder/foo.desktop"
+  done
+  for folder in user-wayland wayland; do
+    unwrap_uwsm_start_exec "uwsm start foo.desktop" || echo "refused"
+    [[ "$_UWSM_WRAPPED_ENTRY" == "$dir/$folder/foo.desktop" ]] || echo "want $folder, got $_UWSM_WRAPPED_ENTRY"
+    rm -- "$dir/$folder/foo.desktop"
+  done
+)
+uwsm_order_out="$(uwsm_order_case 2>&1)" || uwsm_order_out+=" (rc=$?)"
+if [[ -z "$uwsm_order_out" ]]; then
+  pass "uwsm start <name>.desktop takes the user's own Wayland entry, then the system one, before any X11 entry"
+else
+  fail "uwsm start <name>.desktop with the name in several folders: $uwsm_order_out"
+fi
+
 # Read-only ~/.config/lightxdm makes template creation fail non-zero without logging "Created"
 if [[ $EUID -eq 0 ]]; then
   skip "install.sh --install-session and --init-template fail on unwritable template dir without logging Created (running as root)"
