@@ -1301,7 +1301,7 @@ EOF
   esac
   run_tty1_snippet() {
     snippet_status=0
-    timeout 5 env -i -C "$case_home" HOME="$case_home" PATH="$snippet_dir/bin:/usr/bin:/bin" TERM=dumb \
+    timeout 5 env -i -C "$case_home" HOME="$case_home" PATH="${1:-$snippet_dir/bin:/usr/bin:/bin}" TERM=dumb \
       XDG_STATE_HOME="$snippet_state" XDG_RUNTIME_DIR="$case_home/runtime" \
       "$snippet_shell_path" "${snippet_args[@]}" "$snippet_dir/snippet" </dev/null \
       >"$case_home/out" 2>"$case_home/err" || snippet_status=$?
@@ -1409,13 +1409,13 @@ EOF
         ;;
       paused)
         snippet_title="$snippet_shell TTY1 snippet respects no-autostart"
-        snippet_hint_cmd="install.sh"
+        snippet_hint_cmd="bash install.sh" snippet_hint_note=" (type install.sh commands in the lightXDM folder)"
         if PATH="$snippet_dir/bin:/usr/bin:/bin" command -v lightxdm-install >/dev/null 2>&1; then
-          snippet_hint_cmd="lightxdm-install"
+          snippet_hint_cmd="lightxdm-install" snippet_hint_note=""
         fi
         if [[ $snippet_status -eq 0 && -f "$case_home/after-source" &&
           ! -e "$case_home/session-started" && ! -e "$case_home/startx-started" && ! -e "$attempts" ]] &&
-          grep -Fxq "TTY1 auto-start is paused (~/.config/lightxdm/no-autostart). Diagnose: $snippet_hint_cmd --doctor; restore and resume: $snippet_hint_cmd --recover; read the crash log: $snippet_hint_cmd --session-log; resume without restoring dotfiles: $snippet_hint_cmd --resume-autostart" \
+          grep -Fxq "TTY1 auto-start is paused (~/.config/lightxdm/no-autostart). Diagnose: $snippet_hint_cmd --doctor; restore and resume: $snippet_hint_cmd --recover; read the crash log: $snippet_hint_cmd --session-log; resume without restoring dotfiles: $snippet_hint_cmd --resume-autostart$snippet_hint_note" \
             "$case_home/err"; then
           pass "$snippet_title"
         else
@@ -1574,6 +1574,54 @@ EOF
         ;;
     esac
   done
+
+  # Without lightxdm-install on PATH every hint names commands that run as printed in the lightXDM folder. One home goes
+  # through all three hints. The folder on PATH holds no startx and no lightxdm-install of the host.
+  snippet_hint_bin="$snippet_dir/hint-bin"
+  mkdir -p "$snippet_hint_bin"
+  cp "$snippet_dir/bin/tty" "$snippet_hint_bin/"
+  for utility in flock mkdir mktemp mv rm stat touch; do
+    ln -s "$(command -p -v "$utility")" "$snippet_hint_bin/"
+  done
+  snippet_hint_detail=""
+  for snippet_hint_cmd in "bash install.sh" lightxdm-install; do
+    snippet_hint_note=" (type install.sh commands in the lightXDM folder)"
+    if [[ "$snippet_hint_cmd" == lightxdm-install ]]; then
+      snippet_hint_note=""
+      printf '#!/bin/sh\nexit 0\n' >"$snippet_hint_bin/lightxdm-install"
+      chmod 755 "$snippet_hint_bin/lightxdm-install"
+    fi
+    case_home="$snippet_dir/hint-${snippet_hint_cmd##* }/home"
+    snippet_state="$case_home/state"
+    attempts="$case_home/state/lightxdm/startx-attempts"
+    mkdir -p "$case_home/.local/bin" "${attempts%/*}"
+    snippet_hint_all="Diagnose: $snippet_hint_cmd --doctor; restore and resume: $snippet_hint_cmd --recover; read the crash log: $snippet_hint_cmd --session-log; resume without restoring dotfiles: $snippet_hint_cmd --resume-autostart$snippet_hint_note"
+    for snippet_case in no-launcher third-crash paused; do
+      case "$snippet_case" in
+        no-launcher) snippet_hint_want="TTY1 auto-start found no launcher (~/.wayland-session not executable, startx not installed); run $snippet_hint_cmd --doctor$snippet_hint_note" ;;
+        third-crash)
+          snippet_hint_want="TTY1 auto-start paused: the session was started 3 times within 30s; run 'rm ~/.config/lightxdm/no-autostart' to resume. $snippet_hint_all"
+          printf '#!/bin/sh\nexit 1\n' >"$case_home/.local/bin/startx"
+          chmod 755 "$case_home/.local/bin/startx"
+          printf -v snippet_now '%(%s)T' -1
+          printf '%s\n' "$((snippet_now - 3))" "$((snippet_now - 2))" "$((snippet_now - 1))" >"$attempts"
+          ;;
+        paused) snippet_hint_want="TTY1 auto-start is paused (~/.config/lightxdm/no-autostart). $snippet_hint_all" ;;
+      esac
+      rm -f "$case_home/after-source"
+      run_tty1_snippet "$snippet_hint_bin"
+      snippet_hint_got="$(grep -h 'TTY1 auto-start' "$case_home/out" "$case_home/err" || true)"
+      if [[ $snippet_status -ne 0 || ! -f "$case_home/after-source" || "$snippet_hint_got" != "$snippet_hint_want" ]]; then
+        snippet_hint_detail+=" [$snippet_hint_cmd $snippet_case status=$snippet_status out=$(<"$case_home/out") err=$(<"$case_home/err")]"
+      fi
+    done
+  done
+  snippet_title="$snippet_shell TTY1 hints name commands that run as printed, from a clone and from the package"
+  if [[ -z "$snippet_hint_detail" ]]; then
+    pass "$snippet_title"
+  else
+    fail "$snippet_title:$snippet_hint_detail"
+  fi
 done
 
 if zsh_path="$(command -v zsh)"; then
@@ -1624,11 +1672,12 @@ EOF
     zsh_err="$(cat "$err_file" 2>/dev/null || true)"
   }
 
-  zsh_host_cmd="install.sh"
+  zsh_clone_note=" (type install.sh commands in the lightXDM folder)"
+  zsh_host_cmd="bash install.sh" zsh_host_note="$zsh_clone_note"
   if PATH="$zsh_bin:/usr/bin:/bin" command -v lightxdm-install >/dev/null 2>&1; then
-    zsh_host_cmd="lightxdm-install"
+    zsh_host_cmd="lightxdm-install" zsh_host_note=""
   fi
-  zsh_pause_msg="TTY1 auto-start paused: the session was started 3 times within 30s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: $zsh_host_cmd --doctor; restore and resume: $zsh_host_cmd --recover; read the crash log: $zsh_host_cmd --session-log; resume without restoring dotfiles: $zsh_host_cmd --resume-autostart"
+  zsh_pause_msg="TTY1 auto-start paused: the session was started 3 times within 30s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: $zsh_host_cmd --doctor; restore and resume: $zsh_host_cmd --recover; read the crash log: $zsh_host_cmd --session-log; resume without restoring dotfiles: $zsh_host_cmd --resume-autostart$zsh_host_note"
   zsh_attempts="$zsh_home/.local/state/lightxdm/startx-attempts"
   mkdir -p "${zsh_attempts%/*}"
   printf -v zsh_now '%(%s)T' -1
@@ -1643,7 +1692,7 @@ EOF
     fail "zsh TTY1 snippet pause on three recent attempts (status=$zsh_status, log=$zsh_log, out=$zsh_out, err=$zsh_err)"
   fi
 
-  zsh_pause_msg_60="TTY1 auto-start paused: the session was started 3 times within 60s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: $zsh_host_cmd --doctor; restore and resume: $zsh_host_cmd --recover; read the crash log: $zsh_host_cmd --session-log; resume without restoring dotfiles: $zsh_host_cmd --resume-autostart"
+  zsh_pause_msg_60="TTY1 auto-start paused: the session was started 3 times within 60s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: $zsh_host_cmd --doctor; restore and resume: $zsh_host_cmd --recover; read the crash log: $zsh_host_cmd --session-log; resume without restoring dotfiles: $zsh_host_cmd --resume-autostart$zsh_host_note"
   rm -f "$zsh_home/.config/lightxdm/no-autostart"
   mkdir -p "$zsh_home/.config/lightxdm"
   printf '60\n' >"$zsh_home/.config/lightxdm/crash-window"
@@ -1925,13 +1974,15 @@ EOF
   rm -f "$zsh_attempts" "$zsh_hint_bin/lightxdm-install"
   zsh_paused_ok=1
   zsh_paused_detail=""
-  for zsh_paused_cmd in install.sh lightxdm-install; do
+  for zsh_paused_cmd in "bash install.sh" lightxdm-install; do
+    zsh_paused_note="$zsh_clone_note"
     if [[ "$zsh_paused_cmd" == lightxdm-install ]]; then
+      zsh_paused_note=""
       printf '#!/bin/sh\nexit 0\n' >"$zsh_hint_bin/lightxdm-install"
       chmod 755 "$zsh_hint_bin/lightxdm-install"
     fi
     run_zsh_hint_probe /dev/tty1 "" "" 1
-    zsh_paused_want="TTY1 auto-start is paused (~/.config/lightxdm/no-autostart). Diagnose: $zsh_paused_cmd --doctor; restore and resume: $zsh_paused_cmd --recover; read the crash log: $zsh_paused_cmd --session-log; resume without restoring dotfiles: $zsh_paused_cmd --resume-autostart"
+    zsh_paused_want="TTY1 auto-start is paused (~/.config/lightxdm/no-autostart). Diagnose: $zsh_paused_cmd --doctor; restore and resume: $zsh_paused_cmd --recover; read the crash log: $zsh_paused_cmd --session-log; resume without restoring dotfiles: $zsh_paused_cmd --resume-autostart$zsh_paused_note"
     if [[ $zsh_status -ne 0 || -n "$zsh_log" || "$zsh_out" != "after|" || -e "$zsh_attempts" ||
       "$zsh_err" != "$zsh_paused_want" || "$(wc -l <"$zsh_home/zsh.err")" -ne 1 ]]; then
       zsh_paused_ok=0
@@ -1958,13 +2009,15 @@ EOF
   rm -f "$zsh_home/.config/lightxdm/no-autostart" "$zsh_home/.wayland-session" "$zsh_attempts" "$zsh_hint_bin/lightxdm-install"
   zsh_nolaunch_ok=1
   zsh_nolaunch_detail=""
-  for zsh_nolaunch_cmd in install.sh lightxdm-install; do
+  for zsh_nolaunch_cmd in "bash install.sh" lightxdm-install; do
+    zsh_nolaunch_note="$zsh_clone_note"
     if [[ "$zsh_nolaunch_cmd" == lightxdm-install ]]; then
+      zsh_nolaunch_note=""
       printf '#!/bin/sh\nexit 0\n' >"$zsh_hint_bin/lightxdm-install"
       chmod 755 "$zsh_hint_bin/lightxdm-install"
     fi
     run_zsh_hint_probe /dev/tty1 "" "" 1
-    zsh_nolaunch_want="TTY1 auto-start found no launcher (~/.wayland-session not executable, startx not installed); run $zsh_nolaunch_cmd --doctor"
+    zsh_nolaunch_want="TTY1 auto-start found no launcher (~/.wayland-session not executable, startx not installed); run $zsh_nolaunch_cmd --doctor$zsh_nolaunch_note"
     if [[ $zsh_status -ne 0 || -n "$zsh_log" || "$zsh_out" != "after|" || -e "$zsh_attempts" ||
       "$zsh_err" != "$zsh_nolaunch_want" || "$(wc -l <"$zsh_home/zsh.err")" -ne 1 ]]; then
       zsh_nolaunch_ok=0

@@ -1374,9 +1374,10 @@ for utility in mkdir stat flock mktemp mv; do
   ln -s "$(command -p -v "$utility")" "$profile_bin/"
 done
 
-profile_host_cmd="install.sh"
+tty1_clone_note=" (type install.sh commands in the lightXDM folder)"
+profile_host_cmd="bash install.sh" profile_host_note="$tty1_clone_note"
 if PATH="$profile_bin:/usr/bin:/bin" command -v lightxdm-install >/dev/null 2>&1; then
-  profile_host_cmd="lightxdm-install"
+  profile_host_cmd="lightxdm-install" profile_host_note=""
 fi
 profile_returned="Desktop session ended (status 3); this shell stays logged in on TTY1. Type exit to log out."
 for profile_case in interactive journal journal-no-systemd-cat no-autostart autostart-restored non-interactive display tty2 unset-home unset-path return-to-shell return-to-shell-journal \
@@ -1476,10 +1477,10 @@ for profile_case in interactive journal journal-no-systemd-cat no-autostart auto
     wrapper | wrapper-journal | wrapper-return-to-shell*) expected_log="wrapper|startx"$'\n'"$expected_log" ;;
     wrapper-unsafe-*) profile_expected_err="TTY1 session wrapper ignored: $profile_wrapper must be a regular executable file you own." ;;
     no-autostart)
-      profile_expected_err="TTY1 auto-start is paused (~/.config/lightxdm/no-autostart). Diagnose: $profile_host_cmd --doctor; restore and resume: $profile_host_cmd --recover; read the crash log: $profile_host_cmd --session-log; resume without restoring dotfiles: $profile_host_cmd --resume-autostart"
+      profile_expected_err="TTY1 auto-start is paused (~/.config/lightxdm/no-autostart). Diagnose: $profile_host_cmd --doctor; restore and resume: $profile_host_cmd --recover; read the crash log: $profile_host_cmd --session-log; resume without restoring dotfiles: $profile_host_cmd --resume-autostart$profile_host_note"
       ;;
     missing-startx)
-      profile_expected_err="TTY1 auto-start found no launcher (~/.wayland-session not executable, startx not installed); run install.sh --doctor"
+      profile_expected_err="TTY1 auto-start found no launcher (~/.wayland-session not executable, startx not installed); run bash install.sh --doctor$tty1_clone_note"
       ;;
   esac
   if [[ "$profile_case" == wrapper-journal || "$profile_case" == wrapper-return-to-shell-journal ]]; then
@@ -1536,7 +1537,7 @@ run_tty1_profile() {
 profile_expected_bashrc="bashrc|$profile_home/.local/bin:$profile_bin:/usr/bin:/bin"
 profile_expected_startx="startx|$profile_home/.local/bin:$profile_bin:/usr/bin:/bin"
 profile_attempts="$profile_home/.local/state/lightxdm/startx-attempts"
-profile_pause_msg="TTY1 auto-start paused: the session was started 3 times within 30s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: $profile_host_cmd --doctor; restore and resume: $profile_host_cmd --recover; read the crash log: $profile_host_cmd --session-log; resume without restoring dotfiles: $profile_host_cmd --resume-autostart"
+profile_pause_msg="TTY1 auto-start paused: the session was started 3 times within 30s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: $profile_host_cmd --doctor; restore and resume: $profile_host_cmd --recover; read the crash log: $profile_host_cmd --session-log; resume without restoring dotfiles: $profile_host_cmd --resume-autostart$profile_host_note"
 
 rm -rf "$profile_home/.config/lightxdm" "$profile_home/.local/state"
 mkdir -p "${profile_attempts%/*}"
@@ -1574,7 +1575,7 @@ fi
 # and fall back to 30s with an ignored warning when crash-window is invalid or symlinked.
 profile_window_file="$profile_home/.config/lightxdm/crash-window"
 profile_window_warn="TTY1 crash window ignored: $profile_window_file must be a regular file whose first line is 30 to 300 seconds; using 30s."
-profile_pause_msg_60="TTY1 auto-start paused: the session was started 3 times within 60s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: $profile_host_cmd --doctor; restore and resume: $profile_host_cmd --recover; read the crash log: $profile_host_cmd --session-log; resume without restoring dotfiles: $profile_host_cmd --resume-autostart"
+profile_pause_msg_60="TTY1 auto-start paused: the session was started 3 times within 60s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: $profile_host_cmd --doctor; restore and resume: $profile_host_cmd --recover; read the crash log: $profile_host_cmd --session-log; resume without restoring dotfiles: $profile_host_cmd --resume-autostart$profile_host_note"
 rm -rf "$profile_window_file" "$profile_home/.config/lightxdm/no-autostart" "$profile_attempts"
 mkdir -p "${profile_attempts%/*}" "$profile_home/.config/lightxdm"
 printf -v profile_now '%(%s)T' -1
@@ -2926,7 +2927,7 @@ actual_log="$(cat "$profile_home/profile.log")"
 no_launcher_ok=0
 if [[ $status -eq 0 && "$actual_log" == "bashrc|$profile_home/.local/bin:$profile_bin" &&
   "$output" == "after|" && ! -e "$profile_attempts" &&
-  "$(cat "$profile_home/profile.err")" == "TTY1 auto-start found no launcher (~/.wayland-session not executable, startx not installed); run install.sh --doctor" ]]; then
+  "$(cat "$profile_home/profile.err")" == "TTY1 auto-start found no launcher (~/.wayland-session not executable, startx not installed); run bash install.sh --doctor$tty1_clone_note" ]]; then
   no_launcher_ok=1
 fi
 mv "$profile_bin/startx.off" "$profile_bin/startx"
@@ -2966,7 +2967,7 @@ for wl_disp_mode in with-wayland-session startx-only; do
 done
 
 # Paused-marker and no-launcher hints go to stderr on interactive TTY1 without DISPLAY/WAYLAND_DISPLAY, name
-# lightxdm-install when on PATH (else install.sh), never run a launcher or record an attempt, and stay quiet off TTY1,
+# lightxdm-install when on PATH (else bash install.sh and the folder to type it in), never run a launcher or record an attempt, and stay quiet off TTY1,
 # under DISPLAY/WAYLAND_DISPLAY, or in non-interactive shells.
 run_tty1_hint_probe() {
   local probe_tty="$1" probe_disp="$2" probe_wl="$3" probe_interactive="$4" probe_path="$5"
@@ -2998,13 +2999,15 @@ chmod 755 "$profile_home/.wayland-session"
 rm -f "$profile_attempts" "$profile_bin/lightxdm-install"
 paused_hint_ok=1
 paused_hint_detail=""
-for paused_cmd in install.sh lightxdm-install; do
+for paused_cmd in "bash install.sh" lightxdm-install; do
+  paused_note="$tty1_clone_note"
   if [[ "$paused_cmd" == lightxdm-install ]]; then
+    paused_note=""
     printf '#!/bin/sh\nexit 0\n' >"$profile_bin/lightxdm-install"
     chmod 755 "$profile_bin/lightxdm-install"
   fi
   run_tty1_hint_probe /dev/tty1 "" "" 1 "$profile_bin"
-  paused_want="TTY1 auto-start is paused (~/.config/lightxdm/no-autostart). Diagnose: $paused_cmd --doctor; restore and resume: $paused_cmd --recover; read the crash log: $paused_cmd --session-log; resume without restoring dotfiles: $paused_cmd --resume-autostart"
+  paused_want="TTY1 auto-start is paused (~/.config/lightxdm/no-autostart). Diagnose: $paused_cmd --doctor; restore and resume: $paused_cmd --recover; read the crash log: $paused_cmd --session-log; resume without restoring dotfiles: $paused_cmd --resume-autostart$paused_note"
   if [[ $status -ne 0 || "$actual_log" != "bashrc|$profile_home/.local/bin:$profile_bin" ||
     "$output" != "after|" || -e "$profile_attempts" || "$profile_err" != "$paused_want" ||
     "$(wc -l <"$profile_home/profile.err")" -ne 1 ]]; then
@@ -3048,13 +3051,15 @@ mv "$profile_bin/startx" "$profile_bin/startx.off"
 rm -f "$profile_home/.config/lightxdm/no-autostart" "$profile_home/.wayland-session" "$profile_attempts" "$profile_bin/lightxdm-install"
 nolaunch_hint_ok=1
 nolaunch_hint_detail=""
-for nolaunch_cmd in install.sh lightxdm-install; do
+for nolaunch_cmd in "bash install.sh" lightxdm-install; do
+  nolaunch_note="$tty1_clone_note"
   if [[ "$nolaunch_cmd" == lightxdm-install ]]; then
+    nolaunch_note=""
     printf '#!/bin/sh\nexit 0\n' >"$profile_bin/lightxdm-install"
     chmod 755 "$profile_bin/lightxdm-install"
   fi
   run_tty1_hint_probe /dev/tty1 "" "" 1 "$profile_bin"
-  nolaunch_want="TTY1 auto-start found no launcher (~/.wayland-session not executable, startx not installed); run $nolaunch_cmd --doctor"
+  nolaunch_want="TTY1 auto-start found no launcher (~/.wayland-session not executable, startx not installed); run $nolaunch_cmd --doctor$nolaunch_note"
   if [[ $status -ne 0 || "$actual_log" != "bashrc|$profile_home/.local/bin:$profile_bin" ||
     "$output" != "after|" || -e "$profile_attempts" || "$profile_err" != "$nolaunch_want" ||
     "$(wc -l <"$profile_home/profile.err")" -ne 1 ]]; then

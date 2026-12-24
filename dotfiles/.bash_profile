@@ -125,11 +125,11 @@ _lightxdm_record_attempt() (
             tmp=$(mktemp -- "${marker%/*}/.no-autostart.XXXXXX" 2>/dev/null) &&
             mv -Tf -- "$tmp" "$marker" 2>/dev/null; then
             rm -f -- "${files[@]}" 2>/dev/null || :
-            local cmd="install.sh"
+            local cmd="bash install.sh" note=" (type install.sh commands in the lightXDM folder)"
             if command -v lightxdm-install >/dev/null 2>&1; then
-                cmd="lightxdm-install"
+                cmd="lightxdm-install" note=""
             fi
-            printf "%s\n" "TTY1 auto-start paused: the session was started 3 times within ${window}s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: $cmd --doctor; restore and resume: $cmd --recover; read the crash log: $cmd --session-log; resume without restoring dotfiles: $cmd --resume-autostart"
+            printf "%s\n" "TTY1 auto-start paused: the session was started 3 times within ${window}s; run 'rm ~/.config/lightxdm/no-autostart' to resume. Diagnose: $cmd --doctor; restore and resume: $cmd --recover; read the crash log: $cmd --session-log; resume without restoring dotfiles: $cmd --resume-autostart$note"
         else
             [[ -z $tmp ]] || rm -f -- "$tmp"
             printf "%s\n" "TTY1 auto-start paused for this login after 3 starts within ${window}s. Could not create $marker." >&2
@@ -160,11 +160,11 @@ if [[ $- == *i* && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == /dev/
         _lightxdm_launcher="startx"
     fi
     if [[ -z $_lightxdm_launcher ]]; then
-        _lightxdm_cmd="install.sh"
+        _lightxdm_cmd="bash install.sh" _lightxdm_note=" (type install.sh commands in the lightXDM folder)"
         if command -v lightxdm-install >/dev/null 2>&1; then
-            _lightxdm_cmd="lightxdm-install"
+            _lightxdm_cmd="lightxdm-install" _lightxdm_note=""
         fi
-        printf "%s\n" "TTY1 auto-start found no launcher (~/.wayland-session not executable, startx not installed); run $_lightxdm_cmd --doctor" >&2
+        printf "%s\n" "TTY1 auto-start found no launcher (~/.wayland-session not executable, startx not installed); run $_lightxdm_cmd --doctor$_lightxdm_note" >&2
     elif _lightxdm_record_attempt; then
         # An optional user-owned wrapper runs in front of the launcher and receives it as its last argument.
         _lightxdm_command=("$_lightxdm_launcher")
@@ -189,14 +189,14 @@ if [[ $- == *i* && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == /dev/
             exec "${_lightxdm_command[@]}"
         fi
     fi
-    unset _lightxdm_launcher _lightxdm_wrapper _lightxdm_command _lightxdm_cmd
+    unset _lightxdm_launcher _lightxdm_wrapper _lightxdm_command _lightxdm_cmd _lightxdm_note
 elif [[ $- == *i* && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == /dev/tty1 && -e $HOME/.config/lightxdm/no-autostart ]]; then
-    _lightxdm_cmd="install.sh"
+    _lightxdm_cmd="bash install.sh" _lightxdm_note=" (type install.sh commands in the lightXDM folder)"
     if command -v lightxdm-install >/dev/null 2>&1; then
-        _lightxdm_cmd="lightxdm-install"
+        _lightxdm_cmd="lightxdm-install" _lightxdm_note=""
     fi
-    printf "%s\n" "TTY1 auto-start is paused (~/.config/lightxdm/no-autostart). Diagnose: $_lightxdm_cmd --doctor; restore and resume: $_lightxdm_cmd --recover; read the crash log: $_lightxdm_cmd --session-log; resume without restoring dotfiles: $_lightxdm_cmd --resume-autostart" >&2
-    unset _lightxdm_cmd
+    printf "%s\n" "TTY1 auto-start is paused (~/.config/lightxdm/no-autostart). Diagnose: $_lightxdm_cmd --doctor; restore and resume: $_lightxdm_cmd --recover; read the crash log: $_lightxdm_cmd --session-log; resume without restoring dotfiles: $_lightxdm_cmd --resume-autostart$_lightxdm_note" >&2
+    unset _lightxdm_cmd _lightxdm_note
 fi
 unset -f _lightxdm_record_attempt
 
