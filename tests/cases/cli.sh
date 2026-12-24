@@ -325,19 +325,20 @@ ls_start_home="$ls_dir/start home"
 mkdir -p "$ls_start_home"
 for ls_start_case in own own-private waiting unnamed unnamed-not-recorded unnamed-wrong-type wayland-entry no-entry no-entry-both \
   no-entry-own-xinitrc no-entry-unnamed link unreadable other-desktop not-saved other-name other-name-waiting bundled \
-  other-template unnamed-other-template stopped-switch; do
+  other-template unnamed-other-template stopped-switch old-xinitrc old-xinitrc-no-entry x11-entry x11-entry-other-pending \
+  stopped-builtin stopped-builtin-launcher; do
   ls_start_id=openbox ls_start_saved="" ls_start_mode_bits=755 ls_start_file=.xinitrc ls_start_text=""
   ls_start_modes=("--recover") ls_start_own=""
   rm -f -- "$ls_start_home"/.xinitrc* "$ls_start_home/.wayland-session" "$ls_start_home/.config/lightxdm/.xinitrc-dwm"
   rm -f -- "$ls_dir/state/lightxdm/"{installed-dotfiles,install-pending}
   case "$ls_start_case" in
-    unnamed | unnamed-wrong-type | unnamed-other-template | no-entry-unnamed | other-desktop | stopped-switch)
+    unnamed | unnamed-wrong-type | unnamed-other-template | no-entry-unnamed | other-desktop | stopped-* | old-xinitrc* | x11-entry*)
       printf '%064d  .xinitrc\n%064d  .wayland-session\n' 0 0 >"$ls_dir/state/lightxdm/installed-dotfiles"
       ;;
   esac
   case "$ls_start_case" in
-    unnamed-wrong-type | wayland-entry) ls_start_id=missingcmd ;;
-    no-entry*) ls_start_id=no-such-wm ;;
+    unnamed-wrong-type | wayland-entry | old-xinitrc) ls_start_id=missingcmd ;;
+    no-entry* | old-xinitrc-no-entry) ls_start_id=no-such-wm ;;
   esac
   printf '  export DESKTOP_SESSION=%s\r\n# my line\n' "$ls_start_id" >"$ls_start_home/.xinitrc"
   case "$ls_start_case" in
@@ -409,6 +410,34 @@ for ls_start_case in own own-private waiting unnamed unnamed-not-recorded unname
       ls_start_text="--init-template --de openbox" ls_start_modes=("--no-packages")
       printf '# the script of dwm\n' >"$ls_start_home/.xinitrc"
       printf 'de=dwm\nupdate=0\n' >"$ls_dir/state/lightxdm/install-pending"
+      ;;
+    # A ~/.xinitrc that names the id is left from the X11 template the user had before, beside an edited Wayland launcher.
+    old-xinitrc | old-xinitrc-no-entry)
+      ls_start_text="--init-template --wayland --de $ls_start_id"
+      cp "$ls_start_home/.xinitrc" "$ls_start_home/.xinitrc.lightxdm-new"
+      printf 'export DESKTOP_SESSION=Other # my line\n' >"$ls_start_home/.wayland-session"
+      chmod 755 "$ls_start_home/.wayland-session"
+      ;;
+    # The entry of openbox is for X11, but the last install was for Wayland. A stopped one for dwm proves nothing for openbox.
+    x11-entry | x11-entry-other-pending)
+      printf '# my line\n' >"$ls_start_home/.wayland-session"
+      chmod 755 "$ls_start_home/.wayland-session"
+      if [[ "$ls_start_case" == x11-entry ]]; then
+        ls_start_file=.wayland-session
+      else
+        ls_start_text="--init-template --de openbox"
+        printf '# my line\n' >"$ls_start_home/.xinitrc"
+        printf 'de=dwm\nupdate=0\n' >"$ls_dir/state/lightxdm/install-pending"
+      fi
+      ;;
+    # A stopped install for a built-in desktop left the script as it was, or put its own launcher beside it.
+    stopped-builtin | stopped-builtin-launcher)
+      printf '# my line\n' >"$ls_start_home/.xinitrc"
+      printf 'de=plasma\nupdate=0\n' >"$ls_dir/state/lightxdm/install-pending"
+      if [[ "$ls_start_case" == stopped-builtin-launcher ]]; then
+        cp "$REPO_ROOT/dotfiles/.wayland-session-plasma" "$ls_start_home/.wayland-session"
+        chmod 755 "$ls_start_home/.wayland-session"
+      fi
       ;;
   esac
   case "$ls_start_case" in
