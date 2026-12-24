@@ -20,6 +20,7 @@ package:
       - "lightXDM is installed, but nothing is set up yet. As your regular user, run: lightxdm-install"
       - "The first install on a clean machine records your account as the TTY1 login owner. Preview with lightxdm-install --de <id> --dry-run."
     post_upgrade:
+      - "Security: lightXDM 1.1.0 and older wrote a keyring line to /etc/pam.d/login that can accept a wrong password when no other rule there decides. The stock Arch login file is not affected. Updating the package does not replace the line: record the owner as described next, then run lightxdm-update as that user. lightxdm-install --doctor tells whether the line is still there."
       - "Only if an older installation has no owner record (/etc/lightxdm/owner-uid), run sudo lightxdm-install --set-owner <user> once for the account that set up lightXDM. Until then, lightxdm-update leaves PAM unchanged and sudo lightxdm-uninstall stops."
       - "Each configured user can run lightxdm-update to refresh their home files. Only the machine login owner updates shared login settings."
       - "lightxdm-update --dry-run shows the current owner and planned changes. When an owner is already recorded, skip --set-owner during routine upgrades; use it only to deliberately transfer ownership to another account."

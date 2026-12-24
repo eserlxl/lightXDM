@@ -132,6 +132,27 @@ read_pam_file() {
   fi
 }
 
+# Print the GNOME auth line of an earlier release when the login file text $1 has it. The line takes the module's success
+# after a wrong password as an answer (KWallet's module gives none).
+old_gnome_auth_line() {
+  local line
+  for line in "${LIGHTXDM_KEYRING_LINES[@]}"; do
+    if [[ "$line" == auth*pam_gnome_keyring.so* && "$line" != "$PAM_GNOME_KEYRING_AUTH" ]] && grep -Fxq -- "$line" <<<"$1"; then
+      printf '%s\n' "$line"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# For a run that leaves the login settings alone. A setup by lightXDM 1.1.0 or older has no owner record, so its first
+# update is such a run, and would otherwise end without a word about the line.
+warn_old_gnome_auth_line() {
+  local line
+  line="$(old_gnome_auth_line "$(read_pam_file "$LOGIN_FILE" 1)")" || return 0
+  log "WARNING: $LOGIN_FILE has a keyring line of an older lightXDM ($line), which accepts a wrong password when no other rule decides. This run does not change that file; the machine login owner replaces the line with: $(script_cmd install.sh) --update"
+}
+
 # Check the login file (or its readable copy in $2) for authentication independent of the keyring hooks.
 # Return 1 for a missing authentication rule and 2 for a read failure.
 check_login_pam_auth() (

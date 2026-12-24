@@ -3452,7 +3452,7 @@ else
 fi
 # Package post_upgrade guidance conditions --set-owner on an absent owner record and distinguishes deliberate transfer.
 post_upgrade_notes="$(awk '/^    post_upgrade:/{in_sec=1; next} in_sec && /^    [a-z_]+:/{exit} in_sec{print}' "$REPO_ROOT/aur/aurgen.install.yaml")"
-if [[ "$post_upgrade_notes" != *"before this version"* &&
+if [[ "$post_upgrade_notes" != *"before this version"* && "$post_upgrade_notes" == *"accept a wrong password"*"--set-owner <user>"* &&
   "$post_upgrade_notes" == *"no owner record"*"/etc/lightxdm/owner-uid"*"--set-owner <user>"* &&
   "$post_upgrade_notes" == *"run lightxdm-update"* &&
   "$post_upgrade_notes" == *"skip --set-owner"*"transfer ownership"* ]]; then

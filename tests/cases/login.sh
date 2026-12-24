@@ -742,6 +742,9 @@ guided_owner_case() (
   printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$sec/etc/pam.d/login"
   cp "$sec/etc/pam.d/login" "$unowned/etc/pam.d/login"
   cp "$sec/etc/pam.d/login" "$unowned/etc/pam.d/login.lightxdm.bak"
+  # The auth line of lightXDM 1.1.0, whose installations have no owner record.
+  printf 'auth       optional   pam_gnome_keyring.so\n' >>"$unowned/etc/pam.d/login"
+  local old_line_note="=> WARNING: $unowned/etc/pam.d/login has a keyring line of an older lightXDM (auth       optional   pam_gnome_keyring.so), which accepts a wrong password when no other rule decides. This run does not change that file; the machine login owner replaces the line with: $CMD_INSTALL --update"
   printf 'gnome\n' >"$unowned/etc/lightxdm/pam-keyring"
   cp "$sec/etc/pam.d/login" "$fresh/etc/pam.d/login"
   local sec_before="" unowned_before=""
@@ -800,7 +803,7 @@ guided_owner_case() (
   if [[ $rc -ne 0 || "$out" == *"Step 2"* ||
     "$out" != *"Equivalent command: $CMD_INSTALL --de xfce"$'\n'* ||
     "$out" != *"=> Running: $CMD_INSTALL --de xfce"$'\n'* ||
-    "$out" != *"Configured the xfce home files for testuser."* ||
+    "$out" != *"Configured the xfce home files for testuser."* || "$out" == *"accepts a wrong password"* ||
     ! -f "$sec/home_live/.xinitrc" || ! -f "$sec/home_live/.bash_profile" ||
     ! -f "$sec/home_live/.local/state/lightxdm/install-choices" ||
     "$(sha256sum -- "$sec/etc/lightxdm/owner-uid" "$sec/etc/pam.d/login")" != "$sec_before" ||
@@ -827,7 +830,7 @@ guided_owner_case() (
   out="$(printf '4\n' | "${unowned_env[@]}" HOME="$unowned/home_dry" \
     bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" == *"Step 2"* ||
-    "$out" != *"Machine login owner: unassigned."* ||
+    "$out" != *"Machine login owner: unassigned."* || "$out" != *"$old_line_note"$'\n'* ||
     "$out" != *"Shared login configuration is skipped for testuser (UID $EUID)."* ||
     "$out" != *"Skipping login and keyring settings (home files only)."* ||
     "$out" != *"Equivalent command: $CMD_INSTALL --de xfce"$'\n'* ||
@@ -841,6 +844,7 @@ guided_owner_case() (
     bash "$REPO_ROOT/install.sh" --guided 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" == *"Step 2"* ||
     "$out" != *"Configured the xfce home files for testuser."* ||
+    "$out" != *"$old_line_note"$'\n'*"=> Running: "*"$old_line_note"$'\n'* ||
     ! -f "$unowned/home_live/.xinitrc" || ! -f "$unowned/home_live/.local/state/lightxdm/install-choices" ||
     -e "$unowned/etc/lightxdm/owner-uid" ||
     "$(sha256sum -- "$unowned/etc/pam.d/login" "$unowned/etc/pam.d/login.lightxdm.bak" "$unowned/etc/lightxdm/pam-keyring")" != "$unowned_before" ||

@@ -217,6 +217,7 @@ preview_install() {
     check_session_commands "$template" || return 1
   fi
   printf '%s\n' "$OWNER_NOTE"
+  [[ $shared_login -eq 1 ]] || warn_old_gnome_auth_line
   printf 'Desktop: %s\nTemplate: %s\n' "$de" "${SESSION_PREVIEW_DEST:-$template}"
   if [[ ! -r "$template" ]]; then
     printf '  template contents: unknown (needs root)\n'
@@ -2636,6 +2637,7 @@ install_main() {
   fi
 
   log "$OWNER_NOTE"
+  [[ $shared_login -eq 1 ]] || warn_old_gnome_auth_line
   if [[ $sudo_ready -ne 1 && ( $shared_login -eq 1 || $EUID -eq 0 ) ]]; then
     check_root
     authenticate_sudo "$non_interactive" "$real_user"

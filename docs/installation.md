@@ -32,7 +32,7 @@ From a git clone, run `git pull` in it and then `bash install.sh --update`; use 
 
 Installations made before lightXDM tracked ownership still have no `/etc/lightxdm/owner-uid` after a package upgrade. lightXDM never guesses which account set it up because several accounts may use the same machine.
 
-- `lightxdm-update` refreshes only your home files. It skips the PAM keyring lines, GNOME's PAM session-type block, and all other shared login settings.
+- `lightxdm-update` refreshes only your home files. It skips the PAM keyring lines, GNOME's PAM session-type block, and all other shared login settings, and warns when `/etc/pam.d/login` still has the GNOME Keyring line of an older version, which can accept a wrong password.
 - `sudo lightxdm-uninstall` stops before changing anything and asks you to assign an owner with `--set-owner`.
 - lightXDM refuses `--pam-only`, `--login-mode`, and requests to enable or disable autologin with standalone `lightxdm-autologin`.
 
