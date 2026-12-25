@@ -246,7 +246,7 @@ preview_install() {
     list_packages "$de" "$no_keyring" || return 1
   fi
   if [[ "$install_login" == --password-login ]]; then
-    configure_password_login "$de" "$real_user" "$keyring" "$no_keyring" 1 || return 1
+    configure_password_login "$de" "$real_user" "$keyring" "$no_keyring" 1 "$picture" || return 1
   elif [[ $no_keyring -eq 1 ]]; then
     skip_keyring_pam 1
   else
@@ -258,7 +258,7 @@ preview_install() {
     _login_mode_check_dropin_paths 0 1 || return 1
     printf 'TTY1 autologin: enable for %s (--autologin)\n' "$real_user"
     preview_autologin_dropins
-    preview_tty1_picture remove
+    preview_tty1_picture
   elif [[ -z "$install_login" ]]; then
     printf 'TTY1 autologin: unchanged (--autologin not requested)\n'
   fi
@@ -885,6 +885,8 @@ Options:
   --autologin       also log in on TTY1 without a password (requires --no-keyring)
   --password-login  remove lightXDM's TTY1 autologin override and verify password login before configuring PAM
                     (with --no-keyring, remove lightXDM's keyring PAM setup)
+  --picture <tux|arch> with --password-login or --login-mode preset-user, TTY1 shows Tux or the Arch Linux logo and
+                    asks only for your password
   --update          apply a newer lightXDM to the last finished install with its saved choices, changing
                     only what lightXDM installed and you left as it was: edited dotfiles stay (the template
                     goes beside them as *.lightxdm-new), removed packages stay removed, display managers you
@@ -963,10 +965,11 @@ Options:
                     state needs repair or inspection, and re-runs --doctor
                     (optional --dry-run, --non-interactive, and --de <id>)
   --login-mode <password|preset-user|autologin> switch an existing setup between password login with PAM keyring
-                    unlock (or without keyring unlock with --no-keyring), the same login with a picture of Tux that
+                    unlock (or without keyring unlock with --no-keyring), the same login with a picture that
                     asks only for your password (preset-user), and passwordless TTY1 autologin without touching
                     dotfiles, packages, shell hooks, or display managers (optional --dry-run, --non-interactive,
-                    and except for autologin: --de <id>, --keyring <gnome|kwallet>, --no-keyring)
+                    except for autologin: --de <id>, --keyring <gnome|kwallet>, --no-keyring,
+                    and with preset-user: --picture <tux|arch>)
   --dotfile-updates <diff|accept|dismiss|interactive> inspect, adopt (preserving *.lightxdm-edited* backups,
                     permissions, and installed-dotfiles hashes), or dismiss pending *.lightxdm-new updates
                     left by --update without sudo (optional --dry-run; also combinable with --update)
@@ -1175,6 +1178,17 @@ EOF
         install_login="$1"
         shift
         ;;
+      --picture)
+        case "${2:-}" in
+          tux | arch) picture="$2" ;;
+          *)
+            log "--picture needs one of: tux arch"
+            echo "$usage" >&2
+            exit 1
+            ;;
+        esac
+        shift 2
+        ;;
       --update)
         update=1
         shift
@@ -1369,6 +1383,7 @@ print_install_summary() {
   elif [[ "$install_login" == --password-login ]]; then
     [[ $no_keyring -eq 0 ]] || unlock_summary="lightXDM keyring unlock is off"
     unlock_summary+="; TTY1 requires a password"
+    [[ -z "$picture" ]] || unlock_summary+=", but not your user name"
   elif [[ $autologin_active -eq 1 ]]; then
     unlock_summary="The keyring lines are set, but TTY1 autologin cannot unlock the keyring"
   fi
@@ -1692,7 +1707,7 @@ apply_install() {
   if [[ $shared_login -eq 1 ]]; then
     if [[ "$install_login" == --password-login ]]; then
       install_step="configure_password_login"
-      configure_password_login "$de" "$real_user" "$keyring" "$no_keyring" 0 || exit 1
+      configure_password_login "$de" "$real_user" "$keyring" "$no_keyring" 0 "$picture" || exit 1
       completed_steps+=("$install_step")
     elif [[ $no_keyring -eq 1 ]]; then
       skip_keyring_pam 0
@@ -1982,9 +1997,15 @@ run_install_mode() {
     return 2
   fi
 
+  if [[ -n "$picture" && "$login_mode" != preset-user && "$install_login" != --password-login ]]; then
+    log "--picture goes with --login-mode preset-user or --password-login."
+    echo "$usage" >&2
+    exit 1
+  fi
+
   if [[ -n "$login_mode" ]]; then
-    if ! only_options_seen --login-mode --dry-run --non-interactive --de --keyring --no-keyring; then
-      log "--login-mode takes only optional --dry-run, --non-interactive, and (except with autologin) --de <id> / --keyring <gnome|kwallet> / --no-keyring."
+    if ! only_options_seen --login-mode --dry-run --non-interactive --de --keyring --no-keyring --picture; then
+      log "--login-mode takes only optional --dry-run, --non-interactive, (except with autologin) --de <id> / --keyring <gnome|kwallet> / --no-keyring, and (with preset-user) --picture <tux|arch>."
       echo "$usage" >&2
       exit 1
     fi
@@ -2004,7 +2025,7 @@ run_install_mode() {
       exit 1
     fi
     check_home_dir_safe || exit 1
-    run_login_mode "$login_mode" "$de" "$de_specified" "$keyring" "$dry_run" "$non_interactive" "$no_keyring" || mode_rc=$?
+    run_login_mode "$login_mode" "$de" "$de_specified" "$keyring" "$dry_run" "$non_interactive" "$no_keyring" "$picture" || mode_rc=$?
     return 0
   fi
 
@@ -2381,9 +2402,9 @@ install_main() {
   local pam_only=0
   local take_pacnew=0
   local pam_only_saved=0
-  local login_mode=""
+  local login_mode="" picture=""
   local dotfile_updates=""
-  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--gpg-replace-pinentry] [--dry-run]] [--autostart-delay <seconds|off> [--dry-run]] [--crash-window <seconds|default> [--dry-run]] [--session-journal <on|off> [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--resume-autostart [--dry-run]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|preset-user|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json] | --verify-session --sync-env [--dry-run]] [--session-log] [--no-keyring] [--autologin|--password-login] [--update [--dry-run] [--non-interactive] [--dotfile-updates <diff|accept|dismiss|interactive>]] [--pam-only [--take-pacnew]] [--set-owner <user> [--dry-run]]"
+  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--gpg-replace-pinentry] [--dry-run]] [--autostart-delay <seconds|off> [--dry-run]] [--crash-window <seconds|default> [--dry-run]] [--session-journal <on|off> [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--resume-autostart [--dry-run]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|preset-user|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json] | --verify-session --sync-env [--dry-run]] [--session-log] [--no-keyring] [--autologin|--password-login [--picture <tux|arch>]] [--update [--dry-run] [--non-interactive] [--dotfile-updates <diff|accept|dismiss|interactive>]] [--pam-only [--take-pacnew]] [--set-owner <user> [--dry-run]]"
   local login_shell="" shell_profile="" shell_hint="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
   local mode_rc=0 mode_dispatch=0 saved_args=() update_dotfile_action=""
   local -a mode_cmd=()

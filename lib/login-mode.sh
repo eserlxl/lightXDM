@@ -270,7 +270,7 @@ preview_autologin_dropins() {
 # Switch an existing lightXDM setup between password+PAM keyring unlock, the same with a preset user, and
 # passwordless TTY1 autologin without modifying dotfiles, packages, shell hooks, or display managers.
 run_login_mode() {
-  local LC_ALL=C target_mode="$1" target_de="$2" de_specified="$3" keyring="$4" preview="${5:-0}" non_interactive="${6:-0}" no_keyring="${7:-0}" preset=0
+  local LC_ALL=C target_mode="$1" target_de="$2" de_specified="$3" keyring="$4" preview="${5:-0}" non_interactive="${6:-0}" no_keyring="${7:-0}" picture="${8:-}"
   if [[ $preview -eq 0 ]]; then
     check_root || return $?
   fi
@@ -314,7 +314,7 @@ run_login_mode() {
       printf 'Note: dotfiles, packages, shell hooks, GNOME session-type config, and display managers stay unchanged.\n'
       printf 'TTY1 autologin: enable for %s (%s/lightxdm-autologin.conf)\n' "$real_user" "$AUTOLOGIN_DROPIN_DIR"
       preview_autologin_dropins
-      preview_tty1_picture remove
+      preview_tty1_picture
       return 0
     fi
 
@@ -387,15 +387,18 @@ run_login_mode() {
     printf 'Login mode: %s (de=%s, keyring=%s; dry run; no files or systemd units changed)\n' \
       "$target_mode" "$target_de" "${resolved_keyring:-none (--no-keyring)}"
   fi
-  [[ "$target_mode" != preset-user ]] || preset=1
-  configure_password_login "$target_de" "$real_user" "$resolved_keyring" "$no_keyring" "$preview" "$preset" || return 1
+  if [[ "$target_mode" == preset-user && -z "$picture" ]]; then
+    picture=tux
+    [[ $preview -eq 1 || $non_interactive -eq 1 || ! -t 0 ]] || ask_tty1_picture || return 1
+  fi
+  configure_password_login "$target_de" "$real_user" "$resolved_keyring" "$no_keyring" "$preview" "$picture" || return 1
   if needs_gnome_session_type "$target_de"; then
     configure_gnome_session_type "$target_de" "$real_user" "$preview" "$no_keyring" || return 1
   fi
   [[ $preview -eq 0 ]] || return 0
   update_install_choices_keyring "$resolved_keyring" "$no_keyring" "$target_de" || return 1
   local login_kind="password login"
-  [[ $preset -eq 0 ]] || login_kind="password login with the preset user $real_user"
+  [[ -z "$picture" ]] || login_kind="password login with the preset user $real_user"
   if [[ $no_keyring -eq 1 ]]; then
     log "Login mode switched to $login_kind without PAM keyring unlock (--no-keyring) for $target_de (dotfiles, packages, shell hooks, and display managers unchanged)."
   else
@@ -522,18 +525,35 @@ preview_password_getty() {
   done
 }
 
-# Remove managed autologin, or preset the user name, and verify the loaded getty before changing keyring PAM.
+# Set the caller's picture to the answer: tux or arch.
+ask_tty1_picture() {
+  local reply=""
+  while true; do
+    printf 'Picture on TTY1:\n  1) Tux (default)\n  2) Arch Linux logo\nChoice [1-2, default 1, q to quit]: '
+    if ! IFS= read -r reply || [[ "$reply" =~ ^[qQ] ]]; then
+      log "Cancelled by user; no changes were made."
+      return 1
+    fi
+    case "$reply" in
+      "" | 1) picture=tux; return 0 ;;
+      2) picture=arch; return 0 ;;
+      *) printf 'Invalid choice (%s); enter 1-2 or q.\n' "$reply" ;;
+    esac
+  done
+}
+
+# Remove managed autologin, or preset the user name under picture $6, and verify the loaded getty before changing keyring PAM.
 configure_password_login() {
-  local LC_ALL=C target_de="$1" real_user="$2" keyring="$3" no_keyring="$4" preview="$5" preset="${6:-0}"
+  local LC_ALL=C target_de="$1" real_user="$2" keyring="$3" no_keyring="$4" preview="$5" picture="${6:-}"
   if [[ $preview -eq 1 ]]; then
     check_password_login_paths "$target_de" "$no_keyring" 0 || return 1
-    if [[ $preset -eq 1 ]]; then
-      printf 'TTY1 login: ask only for the password of %s (%s)\n' "$real_user" "$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf"
+    if [[ -n "$picture" ]]; then
+      printf 'TTY1 login: ask only for the password of %s, picture %s (%s)\n' "$real_user" "$picture" "$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf"
       preview_autologin_dropins "the preset user"
-      preview_tty1_picture replace
+      [[ ! -e "${MACHINE_OWNER_FILE%/*}/tty1.issue" ]] || printf 'TTY1 picture: keep %s if you edited it\n' "${MACHINE_OWNER_FILE%/*}/tty1.issue"
     else
       preview_password_getty
-      preview_tty1_picture remove
+      preview_tty1_picture
     fi
     if [[ $no_keyring -eq 1 ]]; then
       printf 'PAM keyring: skipped (--no-keyring)\n'
@@ -602,7 +622,7 @@ configure_password_login() {
     fi
   fi
   local getty_args=(--disable --require-password)
-  [[ $preset -eq 0 ]] || getty_args=(--preset-user "$real_user")
+  [[ -z "$picture" ]] || getty_args=(--preset-user "$real_user" --picture "$picture")
   _login_mode_sudo_script "$SCRIPT_DIR/enable-autologin.sh" "${getty_args[@]}" || return 1
   if [[ $no_keyring -eq 1 ]]; then
     _login_mode_keyring_only

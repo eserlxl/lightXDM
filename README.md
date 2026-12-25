@@ -3,9 +3,9 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Platform: Arch Linux](https://img.shields.io/badge/platform-Arch%20Linux-1793d1.svg)](https://archlinux.org)
 
-<img src="docs/images/tty1-preset-user.png" width="512" alt="TTY1 with a text picture of Tux, the account and host name, and a password prompt">
+<img src="docs/images/tty1-tux.png" width="380" alt="TTY1 with a picture of Tux, the account and host name, and a password prompt in the middle of the screen"> <img src="docs/images/tty1-arch.png" width="380" alt="The same screen with the Arch Linux logo">
 
-*Optional: `bash install.sh --login-mode preset-user` makes TTY1 show this picture and ask only for your password.*
+*Optional: TTY1 shows one of these pictures, sized for your screen, and asks only for your password (`bash install.sh --login-mode preset-user --picture tux` or `--picture arch`). If the text is too small, [choose a larger console font](docs/startx-autologin.md#larger-text-on-the-console).*
 
 Display-manager-free TTY1 login: your desktop starts and its keyring unlocks. lightXDM is for minimalists, Arch Linux users, and those who prefer a TTY1 login over SDDM/LightDM: X11 desktops start with `startx`; KDE Plasma, GNOME, and Budgie start on Wayland. The installer sets up keyring unlock through PAM and turns off display managers. `uninstall.sh` reverts these configuration changes; the packages it installed stay.
 
@@ -70,7 +70,7 @@ Wayland desktops do not install `xorg-server` or `xorg-xinit`. See [GNOME sessio
 ## Login modes
 
 1. **Password login (default):** type your password on TTY1; the desktop starts and PAM unlocks your keyring with that password.
-2. **Preset user:** `bash install.sh --login-mode preset-user` on an existing install shows a picture of Tux on TTY1 and asks only for your password, not for your user name; the keyring still unlocks. `bash install.sh --login-mode password` switches back. See [Preset user](docs/startx-autologin.md#preset-user-type-only-your-password).
+2. **Preset user:** `bash install.sh --login-mode preset-user` on an existing install shows Tux or the Arch Linux logo on TTY1 and asks only for your password, not for your user name; the keyring still unlocks. `--guided` offers it for a new install. `bash install.sh --login-mode password` switches back. See [Preset user](docs/startx-autologin.md#preset-user-type-only-your-password).
 3. **Autologin:** `sudo bash enable-autologin.sh YOURUSER` (or `bash install.sh --no-keyring --autologin`, or `bash install.sh --login-mode autologin` on an existing install; `bash install.sh --login-mode password` switches back) logs you in without a password, so the keyring cannot unlock automatically (`bash enable-autologin.sh --status` or `--status --json` inspects saved autologin state without sudo). With the AUR package, `lightxdm-autologin` takes the same arguments as `enable-autologin.sh`: `sudo lightxdm-autologin YOURUSER`, `sudo lightxdm-autologin --disable`, and `lightxdm-autologin --status [--json]`. See [docs/startx-autologin.md](docs/startx-autologin.md).
 
 ## Before you install

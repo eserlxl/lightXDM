@@ -337,6 +337,14 @@ guided_live_out="$(printf '4\n1\ny\ny\n' | env HOME="$guided_case/home" USER=oth
   GUIDED_LOG="$guided_live_log" \
   bash "$guided_case/run_live.sh" "$REPO_ROOT" 2>&1)"
 guided_live_rc=$?
+: >"$guided_live_log.picture"
+mkdir -p "$guided_case/live_picture_home"
+guided_picture_out="$(printf '4\n5\ny\ny\n' | env HOME="$guided_case/live_picture_home" USER=testuser PATH="$guided_case/bin:$PATH" \
+  GUIDED_SHELL=/usr/bin/fish GUIDED_PKGS="" SESSION_ROOT="$guided_case/empty_sess" \
+  DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+  GUIDED_LOG="$guided_live_log.picture" \
+  bash "$guided_case/run_live.sh" "$REPO_ROOT" 2>&1)"
+guided_picture_rc=$?
 guided_pkg_fail_log="$guided_case/live_pkg_fail.log"
 : >"$guided_pkg_fail_log"
 mkdir -p "$guided_case/pkg_fail_home" "$guided_case/empty_db"
@@ -354,6 +362,11 @@ if [[ $guided_live_rc -ne 0 || "$guided_live_out" != *"Running:"*"--de xfce --pa
   "$guided_live_steps" != *$'sudo:testuser\npkg:xfce\ncopy:xfce\nhook:fish:0\nlogin:--disable --require-password\npam:xfce\nsave:xfce'* ]]; then
   guided_ok=0
   guided_report+=" [live confirm rc=$guided_live_rc steps=$guided_live_steps out=$guided_live_out]"
+fi
+if [[ $guided_picture_rc -ne 0 || "$guided_picture_out" != *"TTY1 requires a password, but not your user name"* ]] ||
+  ! grep -Fxq 'login:--preset-user testuser --picture arch' "$guided_live_log.picture"; then
+  guided_ok=0
+  guided_report+=" [live picture rc=$guided_picture_rc steps=$(<"$guided_live_log.picture") out=$guided_picture_out]"
 fi
 guided_pkg_fail_steps="$(cat "$guided_pkg_fail_log" 2>/dev/null || true)"
 if [[ $guided_pkg_fail_rc -eq 0 ||
@@ -551,6 +564,19 @@ guided_dm_autologin_case() (
     echo "builtin option 3 failed (rc=$rc): $out"
     return 1
   fi
+
+  # The options after autologin choose a picture for TTY1.
+  local pick=""
+  for pick in "4\n4\n|empty_sess|--de xfce|tux" "4\n5\n|empty_sess|--de xfce|arch" "1\n5\n|sess|hyprland.desktop --wayland|tux" "1\n6\n|sess|hyprland.desktop --wayland|arch"; do
+    IFS='|' read -r -a pick <<<"$pick"
+    rc=0
+    out="$(run_guided_dm "${pick[0]}" "${pick[1]}")" || rc=$?
+    if [[ $rc -ne 0 || "$out" != *"Equivalent command: $CMD_INSTALL "*"${pick[2]} --password-login --picture ${pick[3]}"$'\n'* ||
+      "$out" != *"TTY1 login: ask only for the password of testuser, picture ${pick[3]} ("* ]]; then
+      echo "picture choice ${pick[*]} failed (rc=$rc): $out"
+      return 1
+    fi
+  done
 
   # 3. Custom session with matching SDDM autologin: Step 2 option 4 carries label and note, default "1" still yields --password-login.
   rc=0
@@ -3168,7 +3194,7 @@ fi
 preset_user_case() (
   local original="$lm_case" part="$1" lm_case="$TMP_DIR/preset-user-$1" out="" rc=0 item="" args="" cmd="" want="" argv=()
   local dropins="$lm_case/getty.d" state="$lm_case/etc/lightxdm" login="$lm_case/etc/pam.d/login" lm_sudo_log="$lm_case/sudo.log"
-  local dropin="$dropins/lightxdm-autologin.conf" picture="$state/tty1.issue" json="" files=""
+  local dropin="$dropins/lightxdm-autologin.conf" picture="$state/tty1.issue" start="$state/tty1-login" json="" files=""
   local choices="$lm_case/home/.local/state/lightxdm/install-choices"
   # shellcheck disable=SC2016  # systemd expands $TERM.
   local legacy=$'[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin legacy --noclear %I $TERM'
@@ -3189,13 +3215,31 @@ preset_user_case() (
   }
   broken() {
     printf '%s: rc=%s out=%s sudo=%s\n' "$1" "$rc" "$out" "$(<"$lm_sudo_log")"
-    tail -n +1 -- "$dropins"/*.conf "$picture" 2>&1 || true
+    tail -n +1 -- "$dropins"/*.conf 2>&1 || true
+    ls -la -- "$state"
     exit 1
   }
+  # The drop-in names the start script, which is the one of the repository with picture $1.
   is_preset() {
     # shellcheck disable=SC2016  # systemd expands $TERM.
-    local expected=$'[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --skip-login -o \'-- testuser\' --noclear --issue-file '"$picture"' %I $TERM'
-    [[ "$(<"$dropin")" == "$expected" ]] && grep -Fq 'testuser on \n' "$picture" && ! grep -Fq ACCOUNT "$picture"
+    local expected=$'[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --skip-login --login-program '"$start"$' -o \'-- testuser\' --noclear --issue-file '"$picture"' %I $TERM'
+    [[ "$(<"$dropin")" == "$expected" && "$(stat -c %a -- "$start")" == 755 && "$(grep -c "^picture=${1:-tux}\$" "$start")" -eq 1 ]] &&
+      diff <(grep -v '^picture=' "$REPO_ROOT/lib/tty1-login.sh") <(grep -v '^picture=' "$start")
+  }
+  # The picture that v1.4.0 wrote for testuser.
+  old_picture() {
+    sed 's/ACCOUNT/testuser/' >"$picture" <<'EOF'
+
+              \e{bold}.---.\e{reset}
+             \e{bold}/ o o \\\e{reset}
+             \e{bold}\\\e{reset}  \e{yellow}v\e{reset}  \e{bold}/\e{reset}
+            \e{bold}/ '---' \\\e{reset}          \e{bold}lightXDM\e{reset}
+           \e{bold}/ |     | \\\e{reset}         ACCOUNT on \n
+          \e{bold}(  |     |  )\e{reset}        other accounts: Ctrl+Alt+F2
+           \e{bold}\\_|     |_/\e{reset}
+            \e{yellow}(_)\e{reset}\e{bold}---\e{reset}\e{yellow}(_)\e{reset}
+
+EOF
   }
 
   case "$part" in
@@ -3203,7 +3247,7 @@ preset_user_case() (
       printf '%s\n' "$legacy" >"$dropins/override.conf"
       getty --preset-user testuser
       [[ $rc -eq 0 && "$out" == *"TTY1 asks only for the password of testuser."* && ! -e "$dropins/override.conf" &&
-        "$(stat -c %a -- "$dropin" "$picture")" == $'644\n644' ]] || broken "switch on"
+        "$(stat -c %a -- "$dropin")" == 644 && ! -e "$picture" ]] || broken "switch on"
       is_preset || broken "files of the switch on"
       getty --status
       [[ $rc -eq 0 && "$out" == "disabled"$'\n'"preset user testuser ($dropin)" ]] || broken status
@@ -3214,18 +3258,31 @@ preset_user_case() (
       getty --status
       [[ "$out" == *"Warning: $dropins/zz-later.conf overrides the preset user with a later ExecStart= setting."* ]] || broken "status with a later drop-in"
       rm -- "$dropins/zz-later.conf"
-      # Only a new switch replaces a picture of the user's own.
+      chmod 644 -- "$start"
+      getty --status
+      [[ "$out" == *$'\n'"Warning: $start is missing or cannot be executed, so TTY1 cannot ask for a password; "* ]] || broken "status without the start script"
+      # A drop-in of v1.4.0 needs no start script.
+      cp -- "$dropin" "$lm_case/dropin"
+      sed -i "s| --login-program $start||" "$dropin"
+      getty --status
+      [[ "$out" == "disabled"$'\n'"preset user testuser ($dropin)" ]] || broken "status with the drop-in of v1.4.0"
+      mv -- "$lm_case/dropin" "$dropin"
+      # A new switch drops the picture of v1.4.0 and keeps one of the user's own.
+      old_picture
+      getty --preset-user testuser --picture arch
+      { [[ $rc -eq 0 && ! -e "$picture" ]] && is_preset arch; } || broken "switch on over the picture of v1.4.0"
       printf 'mine\n' >"$picture"
-      getty --preset-user testuser
-      { [[ "$out" == *"Replacing the TTY1 picture $picture..."* ]] && is_preset; } || broken "switch on again"
+      getty --preset-user testuser --picture tux
+      { [[ "$out" == *"TTY1 keeps showing your own picture $picture. "* && "$(<"$picture")" == mine ]] && is_preset; } || broken "switch on again"
       getty testuser
-      [[ $rc -eq 0 && "$out" == *"Autologin enabled for user testuser on tty1."* && "$out" == *"Removing the TTY1 picture $picture..."* && ! -e "$picture" &&
+      [[ $rc -eq 0 && "$out" == *"Autologin enabled for user testuser on tty1."* && "$out" == *"Removing the TTY1 picture $picture..."* && ! -e "$picture" && ! -e "$start" &&
         "$(<"$dropin")" == *"--autologin testuser "* ]] || broken "switch to autologin"
       getty --preset-user testuser
       is_preset || broken "switch from autologin"
+      printf 'mine\n' >"$picture"
       getty --disable
       [[ $rc -eq 0 && "$out" == "Removing the preset user testuser from the TTY1 login..."$'\n'"Removing the TTY1 picture $picture..."$'\n'"TTY1 asks for the user name again."* &&
-        ! -e "$dropin" && ! -e "$picture" ]] || broken "switch off"
+        ! -e "$dropin" && ! -e "$picture" && ! -e "$start" ]] || broken "switch off"
       printf 'mine\n' >"$picture"
       getty --disable
       [[ $rc -eq 0 && "$out" == *"Removing the TTY1 picture $picture..."* && ! -e "$picture" ]] || broken "switch off with nothing but a picture"
@@ -3233,8 +3290,8 @@ preset_user_case() (
     failure)
       for item in none edited; do
         if [[ "$item" == edited ]]; then
-          getty --preset-user testuser
-          printf 'mine\n' >"$picture"
+          getty --preset-user testuser --picture arch
+          old_picture
           printf '%s\n' "$legacy" >"$dropins/override.conf"
         fi
         cp -a -- "$dropins" "$lm_case/getty.$item"
@@ -3255,11 +3312,19 @@ preset_user_case() (
       done
       ;;
     command)
+      : >"$start"
+      chmod 755 -- "$start"
       # "<status>|<arguments of verify_tty1_login>|<loaded command>|<text>"
       # shellcheck disable=SC2016  # systemd's argv contains a literal \u, $TERM and ${TERM}.
       for item in \
         '0|--preset testuser|/usr/bin/agetty --skip-login -o -- testuser --noclear --issue-file /etc/lightxdm/tty1.issue tty1 $TERM|' \
         '0|--preset testuser|agetty -o -p -- testuser --noreset --noclear --skip-login - ${TERM}|' \
+        "0|--preset testuser|/usr/bin/agetty --skip-login --login-program $start -o -- testuser --noclear --issue-file $picture tty1 \$TERM|" \
+        "0||/usr/bin/agetty --skip-login --login-program $start -o -- otheruser --noclear tty1 \$TERM|Note: getty@tty1.service asks only for the password of otheruser." \
+        "1|--preset testuser|/usr/bin/agetty --skip-login --login-program $start.old -o -- testuser --noclear tty1 \$TERM|does not ask only for the password of testuser." \
+        "1|--preset testuser|/usr/bin/agetty --skip-login --login-program $start --login-program /bin/sh -o -- testuser tty1 \$TERM|does not ask only for the password of testuser." \
+        "1|--preset testuser|/usr/bin/agetty --skip-login --login-program $start -o -f -- testuser --noclear tty1 \$TERM|does not ask only for the password of testuser." \
+        "1||/usr/bin/agetty --login-program $start --noclear tty1 \$TERM|Cannot verify TTY1 password login" \
         '1|--preset testuser|/usr/bin/agetty --skip-login -o -- otheruser --noclear tty1 $TERM|asks for the password of otheruser instead of testuser.' \
         '1|--preset testuser|/usr/bin/agetty -o -- testuser --noclear tty1 $TERM|does not ask only for the password of testuser.' \
         '1|--preset testuser|/usr/bin/agetty --skip-login -o -f -- testuser --noclear tty1 $TERM|does not ask only for the password of testuser.' \
@@ -3288,19 +3353,30 @@ preset_user_case() (
         out="$(LM_GETTY_EXEC="$cmd" PATH="$lm_case/bin:$PATH" bash -c 'source "$1"; shift; verify_tty1_login "$@"' _ "$REPO_ROOT/enable-autologin.sh" "${argv[@]}" 2>&1)" || rc=$?
         [[ "$rc" == "${want%% *}" && ( "$out" == *"${want#* }"* && -n "${want#* }" || "$out$want" == "0 " ) ]] || broken "$item"
       done
+      for item in file executable link; do
+        rm -f -- "$start"
+        case "$item" in
+          executable) : >"$start" ;;
+          link) ln -s /bin/true "$start" ;;
+        esac
+        rc=0
+        # shellcheck disable=SC2016  # Expanded in the child shell.
+        out="$(LM_GETTY_EXEC="/usr/bin/agetty --skip-login --login-program $start -o -- testuser tty1 linux" PATH="$lm_case/bin:$PATH" bash -c 'source "$1"; verify_tty1_login --preset testuser' _ "$REPO_ROOT/enable-autologin.sh" 2>&1)" || rc=$?
+        [[ $rc -eq 1 ]] || broken "start script: $item"
+      done
       ;;
     refusals)
       getty --preset-user testuser
-      files="$(cat -- "$dropin" "$picture")"
+      files="$(cat -- "$dropin" "$start")"
       # "<arguments>|<text>"
-      for item in "--preset-user|Usage:" "--preset-user testuser more|Usage:" "testuser --preset-user|Usage:" "--preset-user --disable|Usage:" \
+      for item in "--preset-user|Usage:" "--preset-user testuser more|Usage:" "--preset-user testuser --picture|Usage:" "--preset-user testuser --picture bsd|Usage:" "testuser --picture arch|Usage:" "testuser --preset-user|Usage:" "--preset-user --disable|Usage:" \
         "--disable --preset-user|Usage:" "--preset-user bad%name|Invalid username: 'bad%name'." "--preset-user nobodyhere|User 'nobodyhere' does not exist." \
         "--preset-user nologinuser|User 'nologinuser' has non-interactive shell" "--preset-user rootuser|Refusing to set a preset user for root (UID 0)." \
         "--preset-user otheruser|Shared login changes require the owner."; do
         IFS='|' read -r args want <<<"$item"
         read -r -a argv <<<"$args"
         getty "${argv[@]}"
-        [[ $rc -eq 1 && "$out" == *"$want"* && "$(cat -- "$dropin" "$picture")" == "$files" ]] || broken "$args"
+        [[ $rc -eq 1 && "$out" == *"$want"* && "$(cat -- "$dropin" "$start")" == "$files" ]] || broken "$args"
       done
       ;;
     installer)
@@ -3313,10 +3389,10 @@ preset_user_case() (
       printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty tty1\n' >"$dropins/zz-later.conf"
       installer --login-mode preset-user --dry-run
       [[ $rc -eq 0 && ! -s "$lm_sudo_log" && "$out" == *"Login mode: preset-user (de=xfce, keyring=gnome; dry run"* &&
-        "$out" == *"TTY1 login: ask only for the password of testuser ($dropin)"* && "$out" == *"PAM keyring: $login"* &&
+        "$out" == *"TTY1 login: ask only for the password of testuser, picture tux ($dropin)"* && "$out" == *"PAM keyring: $login"* &&
         "$out" == *"Would remove legacy autologin override: $dropins/override.conf"* &&
         "$out" == *"Warning: $dropins/zz-later.conf overrides the preset user with a later ExecStart= setting."* &&
-        "$out" != *"TTY1 picture"* && ! -e "$dropin" && ! -e "$picture" ]] || broken "preview"
+        "$out" != *"TTY1 picture"* && ! -e "$dropin" && ! -e "$start" ]] || broken "preview"
       rm -- "$dropins"/*.conf
       installer --login-mode preset-user --non-interactive
       [[ $rc -eq 0 && "$out" == *"Login mode switched to password login with the preset user testuser with gnome keyring unlock for xfce "* &&
@@ -3329,10 +3405,15 @@ preset_user_case() (
       grep -Fxq '    "preset_user": "testuser",' <<<"$out" || broken "--status --json"
       installer --doctor
       [[ "$out" == *"disabled (TTY1 asks only for the password of testuser)"* ]] || broken "--doctor"
-      # Every switch says before it that an edited picture goes.
-      for item in "password|remove" "preset-user|replace" "autologin|remove"; do
-        installer --login-mode "${item%|*}" --dry-run
-        [[ $rc -eq 0 && "$out"$'\n' == *$'\n'"TTY1 picture: ${item#*|} $picture"$'\n'* ]] || broken "picture in the preview of ${item%|*}"
+      chmod 644 -- "$start"
+      installer --doctor
+      grep -q "^Autologin: FAIL .*$start is missing or cannot be executed" <<<"$out" || broken "--doctor without the start script"
+      chmod 755 -- "$start"
+      # Every switch says before it what happens to an edited picture.
+      printf 'mine\n' >"$picture"
+      for item in "password|remove $picture" "preset-user|keep $picture if you edited it" "autologin|remove $picture"; do
+        installer --login-mode "${item%%|*}" --dry-run
+        [[ $rc -eq 0 && "$out"$'\n' == *$'\n'"TTY1 picture: ${item#*|}"$'\n'* ]] || broken "picture in the preview of ${item%%|*}"
       done
       # Both ways back remove the drop-in, so a later one no longer matters.
       printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty tty1\n' >"$dropins/zz-later.conf"
@@ -3348,17 +3429,49 @@ preset_user_case() (
           "$out" == *"Would remove the TTY1 picture $picture."* && "$out" != *"later ExecStart="* ]] ||
           broken "uninstall preview $item"
       done
-      [[ "$(tr -d ' \n' <<<"$out")" == *'"remove_files":["'"$dropin"'","'"$picture"'"]'* ]] || broken "removed files in the JSON preview"
-      rm -- "$dropins/zz-later.conf"
-      installer --login-mode preset-user --no-keyring --non-interactive
+      [[ "$(tr -d ' \n' <<<"$out")" == *'"remove_files":["'"$dropin"'","'"$start"'","'"$picture"'"]'* ]] || broken "removed files in the JSON preview"
+      rm -- "$dropins/zz-later.conf" "$picture"
+      installer --login-mode preset-user --no-keyring --picture arch --non-interactive
       [[ $rc -eq 0 && "$out" == *"with the preset user testuser without PAM keyring unlock"* &&
         "$(<"$login")" != *pam_gnome_keyring* && "$(<"$choices")" == *no_keyring=1* ]] || broken "live switch without a keyring"
-      is_preset || broken "files of the live switch without a keyring"
+      is_preset arch || broken "files of the live switch without a keyring"
       installer --status
-      [[ "$out" == *$'\n'"  and then: bash install.sh --login-mode preset-user --no-keyring"$'\n'* ]] || broken "--status without a keyring"
+      [[ "$out" == *$'\n'"  and then: bash install.sh --login-mode preset-user --no-keyring --picture arch"$'\n'* ]] || broken "--status without a keyring"
       installer --login-mode password --non-interactive
-      [[ $rc -eq 0 && "$out" == *"Login mode switched to password login with gnome keyring unlock for xfce "* && ! -e "$dropin" && ! -e "$picture" ]] ||
+      [[ $rc -eq 0 && "$out" == *"Login mode switched to password login with gnome keyring unlock for xfce "* && ! -e "$dropin" && ! -e "$start" ]] ||
         broken "live switch back"
+      for item in "1|0|tux" "|0|tux" "x\n2|0|arch" "q|1|"; do
+        IFS='|' read -r args cmd want <<<"$item"
+        rc=0
+        # shellcheck disable=SC2016  # Expanded in the child shell.
+        out="$(printf '%b\n' "$args" | bash -c 'log() { :; }; source "$1"; picture=""; ask_tty1_picture >/dev/null; rc=$?; printf "%s" "$picture"; exit "$rc"' _ "$REPO_ROOT/lib/login-mode.sh")" || rc=$?
+        [[ "$rc|$out" == "$cmd|$want" ]] || broken "question for the picture: $args"
+      done
+      for item in "--picture" "--picture bsd" "--picture tux" "--login-mode password --picture tux" "--login-mode autologin --picture tux" "--no-keyring --autologin --picture tux"; do
+        read -r -a argv <<<"$item"
+        installer "${argv[@]}" --dry-run
+        [[ $rc -eq 1 && "$out" == *"--picture "*"Usage: "* && ! -e "$dropin" ]] || broken "$item"
+      done
+      ;;
+    screen)
+      # "<rows>|<columns>|<picture>|<lines of the picture>|<column of the prompt>"
+      sed "s|^exec /usr/bin/login |exec printf '<%s>' |" "$REPO_ROOT/lib/tty1-login.sh" >"$lm_case/tux"
+      sed 's/^picture=tux$/picture=arch/' "$lm_case/tux" >"$lm_case/arch"
+      chmod 755 -- "$lm_case/tux" "$lm_case/arch"
+      for item in "56|180|tux|36|82" "56|180|arch|36|82" "112|360|tux|72|172" "47|64|tux|36|24" "46|180|tux|18|82" "47|71|arch|18|27" "25|32|tux|18|8" \
+        "24|80|tux|0|32" "56|31|tux|0|7"; do
+        IFS='|' read -r -a argv <<<"$item"
+        rc=0
+        out="$(script -qec "stty rows ${argv[0]} cols ${argv[1]}; exec '$lm_case/${argv[2]}' -- testuser" /dev/null </dev/null)" || rc=$?
+        [[ $rc -eq 0 && "$out" == *$'\e'"[${argv[4]}G<--><testuser>" && "$(grep -c '[█▀▄]' <<<"$out")" -le "${argv[3]}" &&
+          "$(grep -c '[█▀▄]' <<<"$out")" -ge $((argv[3] - argv[3] / 18)) && "$out" == *"testuser on "* && "$(wc -l <<<"$out")" -le "${argv[0]}" ]] || broken "$item"
+      done
+      # Without a terminal, or under the user's own picture, it only starts login.
+      out="$("$lm_case/tux" -- testuser </dev/null 2>&1)" || rc=$?
+      [[ "$rc $out" == "0 <--><testuser>" ]] || broken "no terminal"
+      printf 'mine\n' >"$lm_case/tty1.issue"
+      out="$(script -qec "stty rows 56 cols 180; exec '$lm_case/tux' -- testuser" /dev/null </dev/null)" || rc=$?
+      [[ "$rc $out" == "0 <--><testuser>" ]] || broken "own picture"
       ;;
   esac
 )
@@ -3367,7 +3480,8 @@ for lm_preset_spec in \
   "failure|a failed switch to a preset user leaves the login command and the picture as they were" \
   "command|the check of the loaded TTY1 command tells a preset user from a login without a password" \
   "refusals|--preset-user refuses bad arguments and unusable accounts without changing the TTY1 login" \
-  "installer|install.sh --login-mode preset-user previews, switches on and off, and shows in --status, --doctor and the uninstall preview"; do
+  "installer|install.sh --login-mode preset-user previews, switches on and off, and shows in --status, --doctor and the uninstall preview" \
+  "screen|the start script of a preset user centers the picture that fits the screen and always starts login"; do
   if output="$(preset_user_case "${lm_preset_spec%%|*}" 2>&1)"; then
     pass "${lm_preset_spec#*|}"
   else

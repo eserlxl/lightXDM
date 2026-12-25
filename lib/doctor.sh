@@ -590,7 +590,7 @@ doctor_check_boot() {
       auto_state="disabled"
     elif [[ "$auto_line" == "preset user "* ]]; then
       read -r _ _ auto_preset_user _ <<<"$auto_line"
-    elif [[ "$auto_line" == "Warning: autologin account "* ]]; then
+    elif [[ "$auto_line" == "Warning: autologin account "* || "$auto_line" == "Warning: "*"TTY1 cannot ask for a password"* ]]; then
       auto_warnings+=("${auto_line#Warning: }")
       auto_account_fail=1
     elif [[ "$auto_line" == Warning:\ * ]]; then
@@ -667,8 +667,13 @@ doctor_check_boot() {
       local auto_joined=""
       printf -v auto_joined '%s; ' "${auto_details[@]}"
       printf -v diag_msg 'disabled — %s' "${auto_joined%; }"
-      diag_record_check "$json_mode" "Autologin" "warn" "$diag_msg"
-      warnings=$((warnings + 1))
+      if [[ $auto_account_fail -eq 1 ]]; then
+        diag_record_check "$json_mode" "Autologin" "fail" "$diag_msg"
+        issues=$((issues + 1))
+      else
+        diag_record_check "$json_mode" "Autologin" "warn" "$diag_msg"
+        warnings=$((warnings + 1))
+      fi
     else
       diag_msg="disabled"
       [[ -z "$auto_preset_user" ]] || diag_msg+=" (TTY1 asks only for the password of $auto_preset_user)"

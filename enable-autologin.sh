@@ -11,23 +11,27 @@ OVERRIDE_DIR="${OVERRIDE_DIR:-/etc/systemd/system/getty@tty1.service.d}"
 OVERRIDE_FILE="$OVERRIDE_DIR/lightxdm-autologin.conf"
 LEGACY_OVERRIDE_FILE="$OVERRIDE_DIR/override.conf"
 LOGIN_FILE="${LOGIN_FILE:-/etc/pam.d/login}"
-# The picture above the password prompt of --preset-user
+# The start script of --preset-user, which draws the picture, and the user's own picture, which goes before it
+TTY1_LOGIN="${MACHINE_OWNER_FILE%/*}/tty1-login"
 ISSUE_FILE="${MACHINE_OWNER_FILE%/*}/tty1.issue"
+# The tty1.issue that v1.4.0 wrote, with ACCOUNT for the user name
+OLD_ISSUE_SHA256=bfc3b68305125226f327a9f6dac0238f00b00100cbfa43e545940e7895f988e5
 
 usage() {
-  echo "Usage: sudo bash $0 <username> | --preset-user <username> | --disable [--require-password]; bash $0 --status [--json] | -h | --help" >&2
+  echo "Usage: sudo bash $0 <username> | --preset-user <username> [--picture <tux|arch>] | --disable [--require-password]; bash $0 --status [--json] | -h | --help" >&2
   exit 1
 }
 
 show_help() {
   cat <<EOF
-Usage: sudo bash $0 <username> | --preset-user <username> | --disable [--require-password]; bash $0 --status [--json] | -h | --help
+Usage: sudo bash $0 <username> | --preset-user <username> [--picture <tux|arch>] | --disable [--require-password]; bash $0 --status [--json] | -h | --help
 
 Turn passwordless TTY1 autologin, or a TTY1 login that asks only for the password, on or off
 (changes apply at the next login or reboot).
 Run changes from the machine login owner's account. Both can target that account.
   <username>  log <username> in on TTY1 without a password
-  --preset-user <username>  show a picture of Tux on TTY1 and ask only for the password of <username>
+  --preset-user <username>  show a picture on TTY1 and ask only for the password of <username>
+  --picture <tux|arch>  with --preset-user, show Tux (default) or the Arch Linux logo
   --disable   remove lightXDM's drop-in, so that TTY1 asks for the user name and the password
   --require-password  with --disable, verify the loaded TTY1 login command after reloading systemd
   --status    show whether autologin or a preset user is enabled; read-only, no sudo needed
@@ -78,7 +82,7 @@ warn_keyring_unlock() {
 # Check the loaded TTY1 login command: no argument expects a password login, <user> autologin,
 # and --preset <user> a login that asks only for the password of <user>.
 verify_tty1_login() {
-  local want_user="${1:-}" want_preset="" preset_user="" preset_args_re
+  local want_user="${1:-}" want_preset="" preset_user="" preset_args preset_args_re
   if [[ "$want_user" == --preset ]]; then
     want_preset="$2" want_user=""
   fi
@@ -122,7 +126,13 @@ verify_tty1_login() {
   if [[ $query_ok -eq 1 && "$load_state" == loaded && -v dropins && ${#starts[@]} -eq 1 && ${starts[0]} =~ $exec_re ]]; then
     args="${BASH_REMATCH[2]}"
     # No option value may start with a dash there, so the word is the option itself and not part of a path or a name.
-    if [[ " $args" == *" --skip-login "* && "$args" =~ $preset_args_re ]]; then
+    # The only other login program accepted is lightXDM's own start script, and only while agetty can run it.
+    preset_args="$args "
+    if [[ -f "$TTY1_LOGIN" && ! -L "$TTY1_LOGIN" && -x "$TTY1_LOGIN" ]]; then
+      preset_args="${preset_args/"--login-program $TTY1_LOGIN "/}"
+    fi
+    preset_args="${preset_args% }"
+    if [[ " $preset_args" == *" --skip-login "* && "$preset_args" =~ $preset_args_re ]]; then
       preset_user="${BASH_REMATCH[4]}"
     fi
     if [[ -n "$want_preset" ]]; then
@@ -199,7 +209,7 @@ verify_tty1_login() {
 show_status() {
   local json_mode=0
   [[ "${1:-}" == "--json" ]] && json_mode=1
-  local file line status_file="" target_user="" preset_user="" reset_file="" foreign_autologin=0 any_unreadable=0 LC_ALL=C
+  local file line status_file="" target_user="" preset_user="" reset_file="" login_warn="" foreign_autologin=0 any_unreadable=0 LC_ALL=C
   local -a warnings=() notes=() dropin_files=()
   local LOGIN_KEYRING_STATE="false" LOGIN_KEYRING_NOTE="" LOGIN_KEYRING_WARNING=""
   if [[ -d "$OVERRIDE_DIR" && ! ( -r "$OVERRIDE_DIR" && -x "$OVERRIDE_DIR" ) ]]; then
@@ -236,6 +246,10 @@ show_status() {
     done < "$file"
   done
   preset_user="$(dropin_preset_user "$OVERRIDE_FILE")" || true
+  if [[ -n "$preset_user" && ! -x "$TTY1_LOGIN" ]] && grep -Fq -- "--login-program $TTY1_LOGIN " "$OVERRIDE_FILE"; then
+    login_warn="Warning: $TTY1_LOGIN is missing or cannot be executed, so TTY1 cannot ask for a password; switch the preset user on again."
+    warnings+=("$login_warn")
+  fi
   if [[ $json_mode -eq 0 ]]; then
     if [[ -n "$status_file" ]]; then
       echo "enabled for $target_user ($status_file)"
@@ -243,6 +257,7 @@ show_status() {
       echo "disabled"
     fi
     [[ -z "$preset_user" ]] || echo "preset user $preset_user ($OVERRIDE_FILE)"
+    [[ -z "$login_warn" ]] || echo "$login_warn"
   fi
   if [[ -n "$status_file" ]]; then
     local account_problem="" account_rc=0
@@ -352,11 +367,26 @@ validate_override_paths() {
   fi
 }
 
-# The word starts the message, because an edited picture goes too.
+# Say it for tty1.issue, because that can be the user's own picture.
 remove_tty1_picture() {
+  rm -f -- "$TTY1_LOGIN" || return 1
   [[ -e "$ISSUE_FILE" || -L "$ISSUE_FILE" ]] || return 0
-  echo "$1 the TTY1 picture $ISSUE_FILE..."
+  echo "Removing the TTY1 picture $ISSUE_FILE..."
   rm -f -- "$ISSUE_FILE"
+}
+
+# Install the start script with picture $2 for the preset user $1. A tty1.issue as v1.4.0 wrote it goes, an edited one stays.
+publish_tty1_login() {
+  # Removed first, because the snapshot can be a hard link to the old script.
+  rm -f -- "$TTY1_LOGIN" || return 1
+  sed "s/^picture=tux$/picture=$2/" "$SCRIPT_DIR/lib/tty1-login.sh" >"$TTY1_LOGIN" || return 1
+  chmod 755 -- "$TTY1_LOGIN" || return 1
+  if [[ -f "$ISSUE_FILE" && ! -L "$ISSUE_FILE" ]] &&
+    [[ "$(sed "s/ $1 on / ACCOUNT on /" "$ISSUE_FILE" | sha256sum)" == "$OLD_ISSUE_SHA256 "* ]]; then
+    rm -f -- "$ISSUE_FILE" || return 1
+  elif [[ -e "$ISSUE_FILE" || -L "$ISSUE_FILE" ]]; then
+    echo "TTY1 keeps showing your own picture $ISSUE_FILE. Delete that file to see the one of lightXDM."
+  fi
 }
 
 disable_autologin() {
@@ -374,7 +404,7 @@ disable_autologin() {
     removed=1
   fi
   # Nothing shows a picture that stays behind.
-  remove_tty1_picture Removing || true
+  remove_tty1_picture || true
   if [[ -f "$LEGACY_OVERRIDE_FILE" || -L "$LEGACY_OVERRIDE_FILE" ]]; then
     if is_legacy_autologin_override "$LEGACY_OVERRIDE_FILE"; then
       echo "Removing legacy autologin override..."
@@ -481,28 +511,12 @@ finish_autologin_switch() {
   fi
 }
 
-# agetty shows this above the password prompt. It turns \e{...} into colors, \n into the host name and \\ into a backslash.
-preset_user_issue() {
-  sed "s/ACCOUNT/$1/" <<'EOF'
-
-              \e{bold}.---.\e{reset}
-             \e{bold}/ o o \\\e{reset}
-             \e{bold}\\\e{reset}  \e{yellow}v\e{reset}  \e{bold}/\e{reset}
-            \e{bold}/ '---' \\\e{reset}          \e{bold}lightXDM\e{reset}
-           \e{bold}/ |     | \\\e{reset}         ACCOUNT on \n
-          \e{bold}(  |     |  )\e{reset}        other accounts: Ctrl+Alt+F2
-           \e{bold}\\_|     |_/\e{reset}
-            \e{yellow}(_)\e{reset}\e{bold}---\e{reset}\e{yellow}(_)\e{reset}
-
-EOF
-}
-
-# Turn on autologin for $1, or, with --preset-user as $2, a login that asks only for the password of $1.
+# Turn on autologin for $1, or, with --preset-user as $2, a login with picture $3 that asks only for the password of $1.
 # --remove-keyring, for a switch to autologin, also removes the keyring lines from PAM.
 publish_autologin() (
-  local user="$1" mode="${2:-}" staged_override="" file dir saved pam_backup="" pam_target="$LOGIN_FILE"
+  local user="$1" mode="${2:-}" picture="${3:-tux}" staged_override="" file dir saved pam_backup="" pam_target="$LOGIN_FILE"
   local remove_legacy=0 restore_count=0 created_dir=0 unproven_lines="" verify_args=("$1")
-  local paths=("$OVERRIDE_FILE" "$ISSUE_FILE") snapshots=()
+  local paths=("$OVERRIDE_FILE" "$ISSUE_FILE" "$TTY1_LOGIN") snapshots=()
   umask 022
   trap 'finish_autologin_switch "$?"' EXIT
   trap 'exit 1' HUP INT TERM
@@ -514,8 +528,8 @@ publish_autologin() (
   staged_override="$(mktemp "$OVERRIDE_DIR/.lightxdm-autologin.conf.XXXXXX")" || return 1
   if [[ "$mode" == --preset-user ]]; then
     verify_args=(--preset "$user")
-    printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --skip-login -o '-- %s' --noclear --issue-file %s %%I \$TERM\n" \
-      "$user" "$ISSUE_FILE" >"$staged_override" || return 1
+    printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --skip-login --login-program %s -o '-- %s' --noclear --issue-file %s %%I \$TERM\n" \
+      "$TTY1_LOGIN" "$user" "$ISSUE_FILE" >"$staged_override" || return 1
   else
     printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin %s --noclear %%I \$TERM\n" "$user" >"$staged_override" || return 1
   fi
@@ -552,17 +566,15 @@ publish_autologin() (
     fi
   done
 
-  restore_count=2
+  restore_count=3
   mv -Tf -- "$staged_override" "$OVERRIDE_FILE" || return 1
   if [[ "$mode" == --preset-user ]]; then
-    # Removed first, because the snapshot can be a hard link to the old picture.
-    remove_tty1_picture Replacing || return 1
-    preset_user_issue "$user" >"$ISSUE_FILE" || return 1
+    publish_tty1_login "$user" "$picture" || return 1
   else
-    remove_tty1_picture Removing || return 1
+    remove_tty1_picture || return 1
   fi
   if [[ $remove_legacy -eq 1 ]]; then
-    restore_count=3
+    restore_count=4
     echo "Removing legacy autologin override..."
     rm -f -- "$LEGACY_OVERRIDE_FILE" || return 1
   fi
@@ -623,6 +635,8 @@ main() {
     change_autologin "$@"
   elif [[ $# -eq 2 && "$1" == "--preset-user" && -n "$2" && "$2" != -* ]]; then
     change_autologin "$2" --preset-user
+  elif [[ $# -eq 4 && "$1" == "--preset-user" && -n "$2" && "$2" != -* && "$3" == "--picture" && "$4" =~ ^(tux|arch)$ ]]; then
+    change_autologin "$2" --preset-user "$4"
   else
     usage
   fi
@@ -690,7 +704,7 @@ change_autologin() {
   fi
 
   validate_override_paths 1 || exit 1
-  publish_autologin "$target_user" "${2:-}" || return 1
+  publish_autologin "$target_user" "${2:-}" "${3:-}" || return 1
   if [[ "${2:-}" == --preset-user ]]; then
     echo "TTY1 asks only for the password of $target_user. Change will take effect at the next login or reboot."
     return 0

@@ -20,20 +20,37 @@ GNOME also needs the installer's [session-type PAM block](installation.md#gnome-
 
 ## Preset user: type only your password
 
-This optional mode shows a text picture of Tux on TTY1 and asks only for your password, not for your user name. The rest is a normal password login: the keyring unlocks, and the password goes to the system's own `login` program. On an existing setup, switch it on and off with:
+This optional mode shows a picture on TTY1, Tux or the Arch Linux logo, and asks only for your password, not for your user name. The rest is a normal password login: the keyring unlocks, and the password goes to the system's own `login` program. On an existing setup, switch it on and off with:
 
 ```sh
-bash install.sh --login-mode preset-user   # add --dry-run to see the changes first
-bash install.sh --login-mode password      # back to user name and password
+bash install.sh --login-mode preset-user --picture tux    # add --dry-run to see the changes first
+bash install.sh --login-mode preset-user --picture arch   # or the Arch Linux logo
+bash install.sh --login-mode password                     # back to user name and password
 ```
 
+Without `--picture`, the command asks which one you want. For a new install, choose it in `bash install.sh --guided`, or add `--password-login --picture tux` (or `arch`) to the options.
+
 - **Your account:** it works for the machine login owner. `sudo bash enable-autologin.sh --preset-user YOURUSER` changes only the TTY1 login and leaves the keyring lines in `/etc/pam.d/login` as they are.
-- **After a wrong password** `login` asks for the user name too, as on every console. Type your user name and your password. Enter alone counts as a wrong password.
+- **After a wrong password** `login` asks for the user name too, as on every console. Type your user name and your password. Enter alone counts as a wrong password. On a standard Arch Linux system three wrong passwords lock the account for ten minutes (`man faillock`).
 - **After a minute without a login** (`LOGIN_TIMEOUT` in `/etc/login.defs`) the screen starts over. That does not count as a wrong password, but what you had typed is gone. It repeats until someone logs in, and systemd writes a few lines to the journal each time.
 - **Another account** logs in on another console: press Ctrl+Alt+F2. lightXDM starts a desktop only on TTY1, so an account with its own launcher logs in there: Enter alone makes `login` ask for the user name.
 - **The screen names your account** to everyone who can see it. Use the default mode if you do not want that.
-- **The picture** is the text file `/etc/lightxdm/tty1.issue`, which you may edit; `man agetty` lists the escape codes for colors and system details. An update keeps your version. Switching the mode on again writes the original, and leaving the mode deletes the file. Without the file, TTY1 asks for your password under an empty screen.
+- **The picture fits your screen:** each time the screen starts, a small script (`/etc/lightxdm/tty1-login`) reads its size in rows and columns and draws the largest picture that leaves room for the text and for a second user name and password below it. The picture and the password line stay in the middle. A screen with fewer than 25 rows shows only the text. The script then starts the system's `login`, which alone reads your password.
+- **Your own picture:** put it into the text file `/etc/lightxdm/tty1.issue`, and TTY1 shows that instead; `man agetty` lists the escape codes for colors and system details. Its password line starts at the left edge. Updates and switching the mode on again keep the file, and leaving the mode deletes it. The picture that version 1.4.0 wrote there is replaced the next time you switch the mode on, unless you edited it.
 - **It excludes autologin:** both use the same file in `/etc/systemd/system/getty@tty1.service.d/`, so switching one on switches the other off. lightXDM checks the TTY1 command that systemd has loaded and puts the old one back if it is not the expected one.
+
+### Larger text on the console
+
+On a screen with many pixels the standard console font is very small. `latarcyrheb-sun32` from the `kbd` package is twice as large and has the characters that the pictures need:
+
+```sh
+sudoedit /etc/vconsole.conf   # set the line FONT=latarcyrheb-sun32 (add it if there is none)
+sudo mkinitcpio -P            # use the font from the start of the boot
+```
+
+It changes after the next restart, on every text console and also where the disk password is asked. `setfont latarcyrheb-sun32`, typed on a text console, shows the font at once and only until the restart. The picture adapts to the new number of rows by itself.
+
+Tux is the Linux mascot by Larry Ewing. The Arch Linux name and logo are trademarks; lightXDM is an independent project, not affiliated with or endorsed by Arch Linux.
 
 ## zsh and fish users
 The installer writes `~/.bash_profile` by default. Before you run `--setup-shell`, remove your own line that starts a compositor on TTY1 (`exec sway`, `exec uwsm start ...`), because it runs before lightXDM's block. With zsh, if `~/.zshenv` or `/etc/zsh/zshenv` sets `ZDOTDIR`, `export` it there and log in again first: otherwise lightXDM cannot see it and writes a `~/.zprofile` that zsh does not read. If your login shell is zsh or fish, either manage the fenced block automatically:

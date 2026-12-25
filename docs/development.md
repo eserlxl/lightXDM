@@ -254,7 +254,7 @@ The rules the privilege audit checked, each with what pins it:
 lightXDM/
 ├── README.md
 ├── install.sh
-├── lib/                     # modules sourced beside the scripts (common.sh, x11-startup.sh, status.sh, doctor.sh, repair.sh, shell-hooks.sh, gpg.sh, sessions.sh, checks.sh, preflight.sh, guided.sh, login-mode.sh, desktops.sh, pam.sh, choices.sh, dotfiles.sh, paths.sh, display-managers.sh, owner.sh, verify-session.sh, uninstall-home.sh, uninstall-pam.sh, uninstall-display-managers.sh, uninstall-preview.sh)
+├── lib/                     # modules sourced beside the scripts (common.sh, x11-startup.sh, status.sh, doctor.sh, repair.sh, shell-hooks.sh, gpg.sh, sessions.sh, checks.sh, preflight.sh, guided.sh, login-mode.sh, desktops.sh, pam.sh, choices.sh, dotfiles.sh, paths.sh, display-managers.sh, owner.sh, verify-session.sh, uninstall-home.sh, uninstall-pam.sh, uninstall-display-managers.sh, uninstall-preview.sh) and tty1-login.sh, which runs by itself
 ├── enable-autologin.sh
 ├── uninstall.sh
 ├── lint.sh
@@ -386,7 +386,7 @@ the bundled X11 launchers (`dotfiles/.xinitrc-*`), has no section of its own.
   `lib/preflight.sh`, `lib/guided.sh`, `lib/login-mode.sh`, `lib/desktops.sh`, `lib/pam.sh`,
   `lib/choices.sh`, `lib/dotfiles.sh`, `lib/paths.sh`, `lib/display-managers.sh`, `lib/owner.sh`,
   `lib/verify-session.sh`, `lib/uninstall-home.sh`, `lib/uninstall-pam.sh`,
-  `lib/uninstall-display-managers.sh` and `lib/uninstall-preview.sh` are listed in `scripts=()` in
+  `lib/uninstall-display-managers.sh`, `lib/uninstall-preview.sh` and `lib/tty1-login.sh` are listed in `scripts=()` in
   `lint.sh` (checked by its `git ls-files` completeness check). `lint.sh` checks
   each `lib/*.sh` standalone and also checks `install.sh`, `uninstall.sh`, `enable-autologin.sh`
   and `tests/render-xinitrc.sh` with `shellcheck -x -a` (following
@@ -1317,6 +1317,7 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
 | `check_install_login_paths` | `install_main` (`install.sh`), `tests/cases/state-and-owner.sh` | Reads `PAM_KEYRING_STATE`; scopes `module`, `auth_line`, `session_line`, `backend` (`SC2034` standalone), `removals`, `additions` local for `select_keyring_pam_rules`/`plan_keyring_pam_edits`; calls `_login_mode_check_dropin_paths`, `check_password_login_paths`, `check_install_pam_state_target`, `check_login_pam_edit_dirs`, and `require_login_pam_file`, `check_login_pam_auth`, `select_keyring_pam_rules`, `plan_keyring_pam_edits`, `backup_login_pam_file`, `configure_gnome_session_type` (`lib/pam.sh`) |
 | `check_install_pam_state_target` | `install_main` (`install.sh`), `check_install_login_paths`, `configure_gnome_session_type` (`lib/pam.sh`) | None (calls `check_state_file_parents` in `lib/common.sh`, `check_install_directory`, `_lm_test_path`, `log`) |
 | `preview_password_getty` | `configure_password_login` (preview) | Reads `SCRIPT_DIR`, `LOGIN_FILE`, `AUTOLOGIN_DROPIN_DIR`; runs `enable-autologin.sh --status`, and `verify_tty1_login` (`enable-autologin.sh`) in a child shell unless systemd needs a reload; carries `SC2016`; calls `is_legacy_autologin_override`, `dropin_preset_user` (`lib/common.sh`), `autologin_note_needs_root` (`lib/status.sh`) |
+| `ask_tty1_picture` | `run_login_mode` (`preset-user` without `--picture`, on a terminal) | Writes caller-local `picture`; calls `log` |
 | `configure_password_login` | `run_login_mode` (`lib/login-mode.sh`), `preview_install` and `apply_install` (`install.sh`, `--password-login`) | Reads `SCRIPT_DIR`, `MACHINE_OWNER_FILE` (`lib/common.sh`), `LOGIN_FILE`, `PAM_KEYRING_STATE`, `PAM_LOGIN_BASE_STATE`, `GNOME_SESSION_TYPE_DEST`, `AUTOLOGIN_DROPIN_DIR`, `DM_STATE_FILE`, `POLKIT_RULE`; scopes `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON`, `GNOME_PAM_STATUS_ID`, `GNOME_PAM_STATUS_MSG`, `GNOME_PAM_REQUIRED` (`GNOME_PAM_REQUIRED` unread, `SC2034` standalone), `module`, `auth_line`, `session_line`, `backend` (`SC2034` standalone), `removals`, `additions` local; calls `log`, `preview_tty1_picture` (`lib/common.sh`), `inspect_gnome_pam_status` (`lib/status.sh`), `preview_password_getty`, `preview_autologin_dropins`, `check_password_login_paths`, `check_login_pam_edit_dirs`, `_login_mode_print_keyring_only_preview`, `_login_mode_sudo_script`, `_login_mode_keyring_only`, and `inspect_login_pam_path`, `configure_pam`, `require_login_pam_file`, `needs_gnome_session_type`, `check_login_pam_auth`, `ensure_safe_state_dir`, `read_pam_file`, `backup_login_pam_file`, `select_keyring_pam_rules`, `plan_keyring_pam_edits` (`lib/pam.sh`) |
 
 ### `lib/desktops.sh` (desktop detection, selection menus and package management)
@@ -2031,17 +2032,26 @@ whether TTY1 logs in without a password keeps answering no, and the PAM keyring 
 - **One drop-in for both modes:** `publish_autologin` (`enable-autologin.sh`) writes either mode to
   `lightxdm-autologin.conf`. They exclude each other, and `--disable`, `--login-mode password` and a full
   uninstall remove either one. The command of a preset user is
-  `agetty --skip-login -o '-- <user>' --noclear --issue-file /etc/lightxdm/tty1.issue %I $TERM`.
-  `dropin_preset_user` (`lib/common.sh`) reads the account back from exactly this form.
-- **The picture:** `preset_user_issue` writes it beside the owner record, only when the mode is switched
-  on, so an edited one survives updates. Leaving the mode removes it.
+  `agetty --skip-login --login-program /etc/lightxdm/tty1-login -o '-- <user>' --noclear --issue-file /etc/lightxdm/tty1.issue %I $TERM`.
+  `dropin_preset_user` (`lib/common.sh`) reads the account back from exactly this form, and from the one of
+  v1.4.0, which had no `--login-program`.
+- **The start script:** agetty ends the issue with a line break, so a picture file alone leaves the password prompt
+  at the left edge. `publish_tty1_login` therefore installs `lib/tty1-login.sh` with the chosen picture beside the
+  owner record. It draws the picture for the size of the screen, puts the cursor where the prompt belongs and
+  replaces itself with `/usr/bin/login`. It never reads input, and has no `set -e`, because nothing in it may keep `login` from starting.
+  The row `the start script of a preset user` in `tests/cases/login.sh` runs it on pseudo terminals of several sizes.
+  A copy, because the drop-in must not depend on a checkout in a home directory: `--update` leaves
+  it alone, and the next switch to this mode renews it.
+- **The user's own picture** is `tty1.issue`. While it exists, agetty shows it and the script draws nothing. v1.4.0 wrote
+  its picture there; `publish_tty1_login` knows it by its checksum and removes it. Leaving the mode removes both files.
 - **The check of the loaded command:** `verify_tty1_login --preset <user>` needs
   `--skip-login`, one `-o -- <user>` (or `-o -p -- <user>`) and otherwise only harmless options. It refuses `-f`,
-  `\u`, `--autologin`, `--login-program` and the short `-n`. The password form accepts a preset user too and
+  `\u`, `--autologin`, the short `-n` and every `--login-program` except lightXDM's own start script while it is an executable
+  regular file. The password form accepts a preset user too and
   names the account; the autologin form says that TTY1 still requests a password.
 - **No offline setup:** autologin can be prepared for a system that is not running. A preset user cannot:
   without a reload and this check the switch fails and puts the old files back.
-- **No install option:** a fresh install is a password install, and one command after it switches the mode on.
+- **On a fresh install** `--password-login --picture <tux|arch>` switches the mode on in the same run.
 - **Checked by hand in a VM** (systemd 263, util-linux 2.42), beside the `+loginmode` test: after a wrong or empty
   password `login` asks for the user name and the password, and the owner or another account can log in there;
   after a logout the picture and the password prompt are back; another account can log in on TTY2 meanwhile;
@@ -2050,9 +2060,9 @@ whether TTY1 logs in without a password keeps answering no, and the PAM keyring 
   that the password prompt still comes without the picture file.
 - **An idle screen starts over every minute**, because `login` ends and systemd restarts the getty. `--login-pause`
   does not help: agetty ignores it together with `--skip-login`.
-- **The picture in the README** (`docs/images/tty1-preset-user.png`) is the top of the screen that the
-  `+loginmode` VM test saves as `preset-user-prompt.png`, at twice the size and with a black edge. Replace it when
-  `preset_user_issue` changes.
+- **The pictures in the README** (`docs/images/tty1-tux.png`, `docs/images/tty1-arch.png`) show the output of the start
+  script for 56 rows and 180 columns, drawn with the font `latarcyrheb-sun32`. Replace them when a picture changes. The
+  `+loginmode` VM test saves the real screen as `preset-user-prompt.png`.
 
 ## QEMU login test
 

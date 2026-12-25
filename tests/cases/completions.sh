@@ -889,7 +889,7 @@ if [[ $comp_c_update_rc -ne 0 ||
   comp_c_report+=" [update: rc=$comp_c_update_rc, out=$comp_c_update]"
 fi
 if [[ $comp_c_auto_rc -ne 0 ||
-  "$comp_c_auto" != $'OPTS:--preset-user --disable --require-password --status --json --help\nREG:complete -F _lightxdm_complete lightxdm-autologin' ]]; then
+  "$comp_c_auto" != $'OPTS:--preset-user --picture --disable --require-password --status --json --help\nREG:complete -F _lightxdm_complete lightxdm-autologin' ]]; then
   comp_c_report+=" [autologin: rc=$comp_c_auto_rc, out=$comp_c_auto]"
 fi
 if [[ $comp_c_bare_rc -ne 0 || "$comp_c_bare" != "undefined" || -e "$comp_decoy_dir/decoy-ran" ]]; then
@@ -1151,7 +1151,7 @@ comp_d_neg_rc=$?
 set -e
 
 if [[ $comp_d_neg_rc -ne 0 ||
-  "$comp_d_neg" != $'R1:--preset-user --disable --require-password --status --json --help\nR2:\nR3:' ]]; then
+  "$comp_d_neg" != $'R1:--preset-user --picture --disable --require-password --status --json --help\nR2:\nR3:' ]]; then
   comp_d_neg_report+=" [guards: rc=$comp_d_neg_rc, out=$comp_d_neg]"
 fi
 if [[ -s "$comp_user_neg_getent_log" ]]; then
@@ -2246,10 +2246,10 @@ if comp_fish_path="$(command -v fish)"; then
     esac
   done <<<"$comp_fish_auto"
   mapfile -t comp_fish_auto_arr <<<"$comp_fish_auto_opts"
-  if [[ $comp_fish_auto_rc -ne 0 || ${#comp_fish_auto_arr[@]} -ne 6 ]]; then
+  if [[ $comp_fish_auto_rc -ne 0 || ${#comp_fish_auto_arr[@]} -ne 7 ]]; then
     comp_fish_c_report+=" [autologin rc=$comp_fish_auto_rc out=$comp_fish_auto]"
   else
-    for comp_opt in --preset-user --disable --require-password --status --json --help; do
+    for comp_opt in --preset-user --picture --disable --require-password --status --json --help; do
       grep -Fxq -- "$comp_opt" <<<"$comp_fish_auto_opts" || comp_fish_c_report+=" [autologin missing $comp_opt]"
     done
     # The stub getent of block (d): alice is eligible, aroot has UID 0.
@@ -2350,10 +2350,10 @@ if comp_zsh_path="$(command -v zsh)"; then
     fi
 
     mapfile -t comp_zsh_auto_arr <<<"$comp_zsh_c_auto"
-    if [[ ${#comp_zsh_auto_arr[@]} -ne 6 ]]; then
+    if [[ ${#comp_zsh_auto_arr[@]} -ne 7 ]]; then
       comp_zsh_c_report+=" [autologin count=${#comp_zsh_auto_arr[@]}]"
     fi
-    for comp_opt in --preset-user --disable --require-password --status --json --help; do
+    for comp_opt in --preset-user --picture --disable --require-password --status --json --help; do
       grep -Fxq -- "$comp_opt" <<<"$comp_zsh_c_auto" || comp_zsh_c_report+=" [autologin missing $comp_opt]"
     done
 

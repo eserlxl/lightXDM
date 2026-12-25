@@ -279,7 +279,7 @@ run_guided_wizard() {
   local shared_login=0 claim_owner=0 claim_pending=0 install_uid="" OWNER_NOTE=""
   plan_install_owner 1 1 || return 1
 
-  local chosen_keyring="" chosen_no_keyring="" chosen_login=""
+  local chosen_keyring="" chosen_no_keyring="" chosen_login="" chosen_picture=""
   local dm_autologin_dm="" dm_autologin_suffix=""
   if [[ -n "$_PREFLIGHT_DM_AUTOLOGIN_DM" && -n "$DESKTOP_USER" && "$_PREFLIGHT_DM_AUTOLOGIN_USER" == "$DESKTOP_USER" ]]; then
     dm_autologin_dm="$_PREFLIGHT_DM_AUTOLOGIN_DM"
@@ -299,7 +299,9 @@ run_guided_wizard() {
       printf '  2) Password login at TTY1 + KWallet auto-unlock (--keyring kwallet)\n'
       printf '  3) Password login at TTY1 without keyring PAM setup (--no-keyring)\n'
       printf '  4) Passwordless TTY1 autologin (--no-keyring --autologin; keyring cannot auto-unlock)%s\n' "$dm_autologin_suffix"
-      printf 'Choice [1-4, default 1, q to quit]: '
+      printf '  5) As 1, but TTY1 asks only for your password, under a picture of Tux (--picture tux)\n'
+      printf '  6) As 1, but TTY1 asks only for your password, under the Arch Linux logo (--picture arch)\n'
+      printf 'Choice [1-6, default 1, q to quit]: '
       if ! IFS= read -r reply; then
         log "Input closed (EOF) during guided setup; no changes were made."
         return 1
@@ -309,11 +311,13 @@ run_guided_wizard() {
         2) chosen_keyring="kwallet"; break ;;
         3) chosen_no_keyring=1; break ;;
         4) chosen_no_keyring=1; chosen_login=--autologin; break ;;
+        5) chosen_picture=tux; break ;;
+        6) chosen_picture=arch; break ;;
         q | Q | quit | QUIT)
           log "Cancelled by user; no changes were made."
           return 0
           ;;
-        *) printf 'Invalid choice (%s); enter 1-4 or q.\n' "$reply" ;;
+        *) printf 'Invalid choice (%s); enter 1-6 or q.\n' "$reply" ;;
       esac
     done
   else
@@ -329,7 +333,9 @@ run_guided_wizard() {
       printf '  1) Password login at TTY1 + %s auto-unlock (recommended)\n' "$unlock_label"
       printf '  2) Password login at TTY1 without keyring PAM setup (--no-keyring)\n'
       printf '  3) Passwordless TTY1 autologin (--no-keyring --autologin; keyring cannot auto-unlock)%s\n' "$dm_autologin_suffix"
-      printf 'Choice [1-3, default 1, q to quit]: '
+      printf '  4) As 1, but TTY1 asks only for your password, under a picture of Tux (--picture tux)\n'
+      printf '  5) As 1, but TTY1 asks only for your password, under the Arch Linux logo (--picture arch)\n'
+      printf 'Choice [1-5, default 1, q to quit]: '
       if ! IFS= read -r reply; then
         log "Input closed (EOF) during guided setup; no changes were made."
         return 1
@@ -338,11 +344,13 @@ run_guided_wizard() {
         "" | 1) break ;;
         2) chosen_no_keyring=1; break ;;
         3) chosen_no_keyring=1; chosen_login=--autologin; break ;;
+        4) chosen_picture=tux; break ;;
+        5) chosen_picture=arch; break ;;
         q | Q | quit | QUIT)
           log "Cancelled by user; no changes were made."
           return 0
           ;;
-        *) printf 'Invalid choice (%s); enter 1-3 or q.\n' "$reply" ;;
+        *) printf 'Invalid choice (%s); enter 1-5 or q.\n' "$reply" ;;
       esac
     done
   fi
@@ -518,6 +526,7 @@ run_guided_wizard() {
   fi
   [[ "$chosen_no_keyring" == 1 ]] && guided_args+=(--no-keyring)
   [[ -n "$chosen_login" ]] && guided_args+=("$chosen_login")
+  [[ -n "$chosen_picture" ]] && guided_args+=(--picture "$chosen_picture")
   [[ -n "$chosen_setup_shell" ]] && guided_args+=(--setup-shell "$chosen_setup_shell")
   [[ -n "$chosen_setup_gpg" ]] && guided_args+=(--setup-gpg "$chosen_setup_gpg")
   [[ $chosen_gpg_ssh -eq 1 ]] && guided_args+=(--gpg-ssh)

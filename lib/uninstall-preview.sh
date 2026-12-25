@@ -325,11 +325,12 @@ preview_shared_uninstall() {
         autologin_remove_files+=("$override_file")
         autologin_seen=1
       fi
-      local tty1_picture="${MACHINE_OWNER_FILE%/*}/tty1.issue"
-      if [[ -e "$tty1_picture" || -L "$tty1_picture" ]]; then
+      local tty1_picture
+      for tty1_picture in "${MACHINE_OWNER_FILE%/*}"/tty1-login "${MACHINE_OWNER_FILE%/*}"/tty1.issue; do
+        [[ -e "$tty1_picture" || -L "$tty1_picture" ]] || continue
         dry_action "Would remove the TTY1 picture $tty1_picture."
         autologin_remove_files+=("$tty1_picture")
-      fi
+      done
       if [[ -f "$legacy_override" || -L "$legacy_override" ]]; then
         if is_legacy_autologin_override "$legacy_override"; then
           dry_action "Would remove legacy autologin override: $legacy_override."

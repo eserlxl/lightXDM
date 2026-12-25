@@ -4,7 +4,7 @@ Why lightXDM exists and what it sets up for each desktop.
 
 ## Purpose & Target Users
 - **Minimal RAM/boot time**: No display manager, no bloat, just your DE.
-- **Session auto-start, with Keyring auto-unlock or optional Autologin**: Choose between password login on TTY1 with automatic keyring unlock via PAM (default), the same login with a picture of Tux that asks only for your password (`--login-mode preset-user`), or passwordless TTY1 autologin via `enable-autologin.sh` across KDE Plasma, GNOME, and Budgie (Wayland), plus XFCE, LXQt, LXDE, MATE, Cinnamon, and i3 (X11).
+- **Session auto-start, with Keyring auto-unlock or optional Autologin**: Choose between password login on TTY1 with automatic keyring unlock via PAM (default), the same login with a picture of Tux or the Arch Linux logo that asks only for your password (`--login-mode preset-user`), or passwordless TTY1 autologin via `enable-autologin.sh` across KDE Plasma, GNOME, and Budgie (Wayland), plus XFCE, LXQt, LXDE, MATE, Cinnamon, and i3 (X11).
 - **Full Polkit & PAM integration**: the right polkit agent for each desktop, `udisks2` defaults for USB mounting, systemd's defaults for passwordless power actions, and PAM keyring unlock.
 - **Systemd compatible**: Works on Arch Linux and derivatives.
 

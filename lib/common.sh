@@ -312,17 +312,19 @@ is_legacy_autologin_override() {
 
 AUTOLOGIN_EXEC_RE='^[[:space:]]*ExecStart[[:space:]]*=.*([[:space:]]--autologin([[:space:]]+|=)|[[:space:]]-a[[:space:]]+)([^-[:space:]][^[:space:]]*)'
 
-# Say in a preview what a switch of the TTY1 login does with an existing picture of a preset user (remove or replace).
+# Say in a preview that a switch of the TTY1 login removes the start script and the user's own picture of a preset user.
 preview_tty1_picture() {
-  local file="${MACHINE_OWNER_FILE%/*}/tty1.issue"
-  [[ ! -e "$file" && ! -L "$file" ]] || printf 'TTY1 picture: %s %s\n' "$1" "$file"
+  local file
+  for file in "${MACHINE_OWNER_FILE%/*}"/tty1-login "${MACHINE_OWNER_FILE%/*}"/tty1.issue; do
+    [[ ! -e "$file" && ! -L "$file" ]] || printf 'TTY1 picture: remove %s\n' "$file"
+  done
 }
 
 # Print the account of lightXDM's preset-user drop-in $1: TTY1 asks for its password and not for a user name.
 dropin_preset_user() {
   local user=""
   [[ -f "$1" && -r "$1" ]] || return 1
-  user="$(sed -n "s|^ExecStart=-/usr/bin/agetty --skip-login -o '-- \([^' ]*\)' .*|\1|p" -- "$1")" && [[ -n "$user" ]] || return 1
+  user="$(sed -n "s|^ExecStart=-/usr/bin/agetty --skip-login \(--login-program [^' ]* \)\{0,1\}-o '-- \([^' ]*\)' .*|\2|p" -- "$1")" && [[ -n "$user" ]] || return 1
   printf '%s\n' "$user"
 }
 
