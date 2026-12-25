@@ -3382,8 +3382,9 @@ elif [[ "$named" == 1 || -e "${start%/*}/loaded" ]]; then
   [[ -x "$start" && "$(tail -n 1 "$start")" == "exec /usr/bin/login"* ]] || echo "$name while the script is not ready" >>"${start%/*}/order.log"
 fi
 if [[ "$name $1" == "systemctl daemon-reload" ]]; then
-  [[ "${FAIL_RELOAD:-0}" == 0 ]] || exit 1
-  [[ "$named" == 1 ]] || rm -f -- "${start%/*}/loaded"
+  # 1: every reload fails, 2: only the one of the rollback
+  [[ "${FAIL_RELOAD:-0}" == 0 || "$FAIL_RELOAD$named" == 21 ]] || exit 1
+  if [[ "$named" == 1 ]]; then : >"${start%/*}/loaded"; else rm -f -- "${start%/*}/loaded"; fi
 fi
 exec "$next" "$@"
 EOF
@@ -3396,11 +3397,16 @@ EOF
         rm -f -- "$lm_case/bin/$cmd"
         cp -- "$lm_case/order/$cmd" "$lm_case/bin/$cmd"
       done
+      LM_GETTY_EXEC='/usr/bin/agetty --noclear tty1 linux' getty --preset-user testuser
+      [[ $rc -eq 1 && ! -e "$start" && ! -e "$dropin" ]] || broken "failed check"
+      FAIL_RELOAD=2 LM_GETTY_EXEC='/usr/bin/agetty --noclear tty1 linux' getty --preset-user testuser
+      [[ $rc -eq 1 && -x "$start" && ! -e "$dropin" && "$out" == *"failed to reload the previous getty configuration."* ]] || broken "failed check and rollback"
       getty --preset-user testuser
       { [[ $rc -eq 0 ]] && is_preset; } || broken "switch on"
-      : >"$state/loaded"
       getty --preset-user testuser --picture arch
       { [[ $rc -eq 0 ]] && is_preset arch; } || broken "other picture"
+      LM_GETTY_EXEC='/usr/bin/agetty --noclear tty1 linux' getty testuser
+      { [[ $rc -eq 1 ]] && is_preset arch; } || broken "autologin with a failed check"
       FAIL_RELOAD=1 getty testuser
       { [[ $rc -eq 1 ]] && is_preset arch; } || broken "autologin with a failed reload"
       FAIL_RELOAD=1 getty --disable --require-password

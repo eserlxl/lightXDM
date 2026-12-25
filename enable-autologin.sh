@@ -489,9 +489,11 @@ finish_autologin_switch() {
   for ((i = ${#snapshots[@]} - 1; i >= 0; i--)); do
     file="${paths[i]}"
     saved="${snapshots[i]}"
+    # A new start script stays until systemd has forgotten the command that names it.
+    [[ "$file" != "$TTY1_LOGIN" || -n "$saved" || $reloaded -eq 0 ]] || continue
     if [[ $rc -ne 0 && $i -lt $restore_count ]] && ! restore_autologin_file "$file" "$saved"; then
       restored=0
-      if [[ "$file" == "$OVERRIDE_FILE" || "$file" == "$LEGACY_OVERRIDE_FILE" ]]; then
+      if [[ "$file" == "$TTY1_LOGIN" || "$file" == "$OVERRIDE_FILE" || "$file" == "$LEGACY_OVERRIDE_FILE" ]]; then
         getty_restored=0
       fi
     elif [[ -e "$saved" || -L "$saved" ]]; then
@@ -507,7 +509,10 @@ finish_autologin_switch() {
   if [[ $rc -ne 0 && $restore_count -gt 0 && $getty_restored -eq 1 ]]; then
     if ! reload_autologin "$mode"; then
       echo "Error: Autologin rollback failed to reload the previous getty configuration." >&2
-    elif [[ $restored -eq 1 && "$mode" == --preset-user ]]; then
+      return
+    fi
+    [[ -n "${snapshots[0]}" ]] || rm -f -- "$TTY1_LOGIN" || restored=0
+    if [[ $restored -eq 1 && "$mode" == --preset-user ]]; then
       echo "The switch to a preset user did not complete; everything it had changed is back as it was." >&2
     elif [[ $restored -eq 1 ]]; then
       # Autologin may still be on from before, and a fresh install has changed more than this function puts back.
@@ -519,7 +524,7 @@ finish_autologin_switch() {
 # Turn on autologin for $1, or, with --preset-user as $2, a login with picture $3 that asks only for the password of $1.
 # --remove-keyring, for a switch to autologin, also removes the keyring lines from PAM.
 publish_autologin() (
-  local user="$1" mode="${2:-}" picture="${3:-tux}" staged_override="" staged_login="" file dir saved pam_backup="" pam_target="$LOGIN_FILE"
+  local user="$1" mode="${2:-}" picture="${3:-tux}" staged_override="" staged_login="" reloaded=0 file dir saved pam_backup="" pam_target="$LOGIN_FILE"
   local remove_legacy=0 restore_count=0 created_dir=0 unproven_lines="" verify_args=("$1")
   local paths=("$TTY1_LOGIN" "$OVERRIDE_FILE" "$ISSUE_FILE") snapshots=()
   umask 022
@@ -595,12 +600,12 @@ publish_autologin() (
     echo "Error: Could not reload the TTY1 login configuration." >&2
     return 1
   fi
-  if [[ "$mode" != --preset-user ]]; then
-    remove_tty1_picture || return 1
-  fi
+  reloaded=1
   if ! autologin_is_offline "$mode"; then
     verify_tty1_login "${verify_args[@]}" || return 1
   fi
+  # Nothing starts or shows these files any more, so one that stays behind does no harm.
+  [[ "$mode" == --preset-user ]] || remove_tty1_picture || true
   if [[ -n "$unproven_lines" ]]; then
     echo "$unproven_lines" >&2
   elif [[ "$mode" == --remove-keyring ]]; then

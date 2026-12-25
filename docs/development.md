@@ -2040,8 +2040,8 @@ whether TTY1 logs in without a password keeps answering no, and the PAM keyring 
   owner record. It draws the picture for the size of the screen, puts the cursor where the prompt belongs and
   replaces itself with `/usr/bin/login`. It never reads input, and has no `set -e`, because nothing in it may keep `login` from starting.
   The row `the start script of a preset user` in `tests/cases/login.sh` runs it on pseudo terminals of several sizes.
-  TTY1 can start the script at any time, so it is complete before the drop-in names it, and is removed only after systemd has
-  reloaded.
+  TTY1 can start the script at any time, so it is complete before the drop-in names it. Leaving the
+  mode and a rollback remove it only after systemd has reloaded.
   A copy, because the drop-in must not depend on a checkout in a home directory: `--update` leaves
   it alone, and the next switch to this mode renews it.
 - **The user's own picture** is `tty1.issue`. While it exists, agetty shows it and the script draws nothing. v1.4.0 wrote
