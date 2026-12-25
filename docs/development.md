@@ -2050,6 +2050,9 @@ whether TTY1 logs in without a password keeps answering no, and the PAM keyring 
   that the password prompt still comes without the picture file.
 - **An idle screen starts over every minute**, because `login` ends and systemd restarts the getty. `--login-pause`
   does not help: agetty ignores it together with `--skip-login`.
+- **The picture in the README** (`docs/images/tty1-preset-user.png`) is the top of the screen that the
+  `+loginmode` VM test saves as `preset-user-prompt.png`, at twice the size and with a black edge. Replace it when
+  `preset_user_issue` changes.
 
 ## QEMU login test
 
