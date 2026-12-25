@@ -13,7 +13,7 @@ json_contract_keys=(
   "list-sessions|mode count ready_count directories sessions warnings"
   "check-keyring|mode backend collection state unlocked locked reason bus_exit_code"
   "verify-session|mode ok status failures de session_id session_id_source session keyring checks"
-  "autologin-status|mode state user file override_dir login_file keyring_configured dropin_files warnings notes"
+  "autologin-status|mode state user file preset_user override_dir login_file keyring_configured dropin_files warnings notes"
   "uninstall-dry-run|mode keyring_only machine_owner_uid target_home login_file needs_root pam gnome_session_type pam_keyring_state pam_login_base_state polkit autologin display_managers dotfiles shell_hooks state_files actions warnings notes"
 )
 

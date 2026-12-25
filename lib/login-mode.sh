@@ -235,7 +235,7 @@ _resolve_password_keyring_backend() {
   printf 'gnome\n'
 }
 
-# Name the drop-ins that the switch to autologin would remove, cannot read or would lose to.
+# Name the drop-ins that the switch to autologin, or to a preset user ($1), would remove, cannot read or would lose to.
 preview_autologin_dropins() {
   local LC_ALL=C
   if [[ -d "$AUTOLOGIN_DROPIN_DIR" && ! ( -r "$AUTOLOGIN_DROPIN_DIR" && -x "$AUTOLOGIN_DROPIN_DIR" ) ]]; then
@@ -260,17 +260,17 @@ preview_autologin_dropins() {
           fi
         elif [[ "$drop_in" > "$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf" ]] &&
           grep -Eq '^[[:space:]]*ExecStart[[:space:]]*=' "$drop_in"; then
-          printf 'Warning: %s overrides autologin with a later ExecStart= setting.\n' "$drop_in"
+          printf 'Warning: %s overrides %s with a later ExecStart= setting.\n' "$drop_in" "${1:-autologin}"
         fi
       fi
     done
   fi
 }
 
-# Switch an existing lightXDM setup between password+PAM keyring unlock and passwordless TTY1 autologin
-# without modifying dotfiles, packages, shell hooks, or display managers.
+# Switch an existing lightXDM setup between password+PAM keyring unlock, the same with a preset user, and
+# passwordless TTY1 autologin without modifying dotfiles, packages, shell hooks, or display managers.
 run_login_mode() {
-  local LC_ALL=C target_mode="$1" target_de="$2" de_specified="$3" keyring="$4" preview="${5:-0}" non_interactive="${6:-0}" no_keyring="${7:-0}"
+  local LC_ALL=C target_mode="$1" target_de="$2" de_specified="$3" keyring="$4" preview="${5:-0}" non_interactive="${6:-0}" no_keyring="${7:-0}" preset=0
   if [[ $preview -eq 0 ]]; then
     check_root || return $?
   fi
@@ -314,6 +314,7 @@ run_login_mode() {
       printf 'Note: dotfiles, packages, shell hooks, GNOME session-type config, and display managers stay unchanged.\n'
       printf 'TTY1 autologin: enable for %s (%s/lightxdm-autologin.conf)\n' "$real_user" "$AUTOLOGIN_DROPIN_DIR"
       preview_autologin_dropins
+      preview_tty1_picture remove
       return 0
     fi
 
@@ -383,19 +384,22 @@ run_login_mode() {
     fi
   fi
   if [[ $preview -eq 1 ]]; then
-    printf 'Login mode: password (de=%s, keyring=%s; dry run; no files or systemd units changed)\n' \
-      "$target_de" "${resolved_keyring:-none (--no-keyring)}"
+    printf 'Login mode: %s (de=%s, keyring=%s; dry run; no files or systemd units changed)\n' \
+      "$target_mode" "$target_de" "${resolved_keyring:-none (--no-keyring)}"
   fi
-  configure_password_login "$target_de" "$real_user" "$resolved_keyring" "$no_keyring" "$preview" || return 1
+  [[ "$target_mode" != preset-user ]] || preset=1
+  configure_password_login "$target_de" "$real_user" "$resolved_keyring" "$no_keyring" "$preview" "$preset" || return 1
   if needs_gnome_session_type "$target_de"; then
     configure_gnome_session_type "$target_de" "$real_user" "$preview" "$no_keyring" || return 1
   fi
   [[ $preview -eq 0 ]] || return 0
   update_install_choices_keyring "$resolved_keyring" "$no_keyring" "$target_de" || return 1
+  local login_kind="password login"
+  [[ $preset -eq 0 ]] || login_kind="password login with the preset user $real_user"
   if [[ $no_keyring -eq 1 ]]; then
-    log "Login mode switched to password login without PAM keyring unlock (--no-keyring) for $target_de (dotfiles, packages, shell hooks, and display managers unchanged)."
+    log "Login mode switched to $login_kind without PAM keyring unlock (--no-keyring) for $target_de (dotfiles, packages, shell hooks, and display managers unchanged)."
   else
-    log "Login mode switched to password login with $resolved_keyring keyring unlock for $target_de (dotfiles, packages, shell hooks, and display managers unchanged)."
+    log "Login mode switched to $login_kind with $resolved_keyring keyring unlock for $target_de (dotfiles, packages, shell hooks, and display managers unchanged)."
   fi
 }
 
@@ -448,72 +452,89 @@ check_install_pam_state_target() {
   fi
 }
 
-# Remove managed autologin and verify the loaded getty before changing keyring PAM.
+# Name the TTY1 drop-ins that the switch to password login would remove, and a login command that would stop it.
+preview_password_getty() {
+  local LC_ALL=C
+  local auto_status_out="" auto_line="" auto_needs_root=0
+  local override_file="$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf"
+  local legacy_override="$AUTOLOGIN_DROPIN_DIR/override.conf"
+  local override_broken=0 remove_legacy=0
+  local -a auto_remove_files=() auto_warnings=() auto_notes=()
+  if [[ -L "$override_file" && ! -e "$override_file" ]]; then
+    override_broken=1
+    auto_remove_files+=("$override_file")
+  elif [[ -f "$override_file" || -L "$override_file" ]]; then
+    auto_remove_files+=("$override_file")
+  fi
+  if is_legacy_autologin_override "$legacy_override"; then
+    remove_legacy=1
+    auto_remove_files+=("$legacy_override")
+  fi
+  auto_status_out="$(env OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" LOGIN_FILE="$LOGIN_FILE" bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>&1 || true)"
+  while IFS= read -r auto_line || [[ -n "$auto_line" ]]; do
+    [[ -n "$auto_line" ]] || continue
+    if [[ "$auto_line" == Warning:\ * ]]; then
+      # --disable removes these drop-ins, so an unusable autologin account or a later ExecStart= only matters while autologin stays on.
+      [[ "$auto_line" == *"PAM keyring unlock is configured"* ||
+        "$auto_line" == "Warning: autologin account "* ||
+        "$auto_line" == *" with a later ExecStart="* ||
+        "$auto_line" == "Warning: $override_file still enables autologin." ]] && continue
+      if [[ $remove_legacy -eq 1 && "$auto_line" == "Warning: $legacy_override still enables autologin." ]]; then
+        continue
+      fi
+      auto_warnings+=("$auto_line")
+    elif [[ "$auto_line" == Note:\ * ]] && autologin_note_needs_root "$auto_line"; then
+      [[ "$auto_line" == *"cannot read $LOGIN_FILE;"* ]] || auto_notes+=("$auto_line")
+      auto_needs_root=1
+    fi
+  done <<<"$auto_status_out"
+  if [[ ${#auto_remove_files[@]} -eq 1 && $override_broken -eq 1 ]]; then
+    printf 'TTY1 autologin: remove broken symlink (%s)\n' "$override_file"
+  elif [[ ${#auto_remove_files[@]} -gt 0 ]]; then
+    local removed_list=""
+    printf -v removed_list '%s, ' "${auto_remove_files[@]}"
+    if auto_line="$(dropin_preset_user "$override_file")"; then
+      printf 'TTY1 login: ask for the user name again, not only for the password of %s (remove %s)\n' "$auto_line" "${removed_list%, }"
+    else
+      printf 'TTY1 autologin: disable (%s)\n' "${removed_list%, }"
+    fi
+  elif [[ $auto_needs_root -eq 1 ]]; then
+    printf 'TTY1 autologin: unknown (needs root — inspect %s live)\n' "$AUTOLOGIN_DROPIN_DIR"
+  else
+    printf 'TTY1 autologin: already disabled (no lightXDM drop-in)\n'
+    # The live run reloads systemd before this check, so a command that waits for a reload says nothing about it.
+    if [[ "$(systemctl show --property=NeedDaemonReload getty@tty1.service 2>/dev/null)" != NeedDaemonReload=yes ]]; then
+      local login_check_out=""
+      # shellcheck disable=SC2016  # Expand the argument in the child shell.
+      login_check_out="$(env OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" LOGIN_FILE="$LOGIN_FILE" bash -c '
+        source "$1/enable-autologin.sh" && verify_tty1_login
+      ' bash "$SCRIPT_DIR" 2>&1)" ||
+        printf 'TTY1 password login: the live run would stop here\n%s\n' "$login_check_out"
+    fi
+  fi
+  local note_item=""
+  for note_item in "${auto_notes[@]}"; do
+    printf '%s\n' "$note_item"
+  done
+  local warn_item=""
+  for warn_item in "${auto_warnings[@]}"; do
+    printf '%s\n' "$warn_item"
+  done
+}
+
+# Remove managed autologin, or preset the user name, and verify the loaded getty before changing keyring PAM.
 configure_password_login() {
-  local LC_ALL=C target_de="$1" real_user="$2" keyring="$3" no_keyring="$4" preview="$5"
+  local LC_ALL=C target_de="$1" real_user="$2" keyring="$3" no_keyring="$4" preview="$5" preset="${6:-0}"
   if [[ $preview -eq 1 ]]; then
     check_password_login_paths "$target_de" "$no_keyring" 0 || return 1
-    local auto_status_out="" auto_line="" auto_needs_root=0
-    local override_file="$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf"
-    local legacy_override="$AUTOLOGIN_DROPIN_DIR/override.conf"
-    local override_broken=0 remove_legacy=0
-    local -a auto_remove_files=() auto_warnings=() auto_notes=()
-    if [[ -L "$override_file" && ! -e "$override_file" ]]; then
-      override_broken=1
-      auto_remove_files+=("$override_file")
-    elif [[ -f "$override_file" || -L "$override_file" ]]; then
-      auto_remove_files+=("$override_file")
-    fi
-    if is_legacy_autologin_override "$legacy_override"; then
-      remove_legacy=1
-      auto_remove_files+=("$legacy_override")
-    fi
-    auto_status_out="$(env OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" LOGIN_FILE="$LOGIN_FILE" bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>&1 || true)"
-    while IFS= read -r auto_line || [[ -n "$auto_line" ]]; do
-      [[ -n "$auto_line" ]] || continue
-      if [[ "$auto_line" == Warning:\ * ]]; then
-        # --disable removes these drop-ins, so an unusable autologin account or a later ExecStart= only matters while autologin stays on.
-        [[ "$auto_line" == *"PAM keyring unlock is configured"* ||
-          "$auto_line" == "Warning: autologin account "* ||
-          "$auto_line" == *"overrides autologin with a later ExecStart="* ||
-          "$auto_line" == "Warning: $override_file still enables autologin." ]] && continue
-        if [[ $remove_legacy -eq 1 && "$auto_line" == "Warning: $legacy_override still enables autologin." ]]; then
-          continue
-        fi
-        auto_warnings+=("$auto_line")
-      elif [[ "$auto_line" == Note:\ * ]] && autologin_note_needs_root "$auto_line"; then
-        [[ "$auto_line" == *"cannot read $LOGIN_FILE;"* ]] || auto_notes+=("$auto_line")
-        auto_needs_root=1
-      fi
-    done <<<"$auto_status_out"
-    if [[ ${#auto_remove_files[@]} -eq 1 && $override_broken -eq 1 ]]; then
-      printf 'TTY1 autologin: remove broken symlink (%s)\n' "$override_file"
-    elif [[ ${#auto_remove_files[@]} -gt 0 ]]; then
-      local removed_list=""
-      printf -v removed_list '%s, ' "${auto_remove_files[@]}"
-      printf 'TTY1 autologin: disable (%s)\n' "${removed_list%, }"
-    elif [[ $auto_needs_root -eq 1 ]]; then
-      printf 'TTY1 autologin: unknown (needs root — inspect %s live)\n' "$AUTOLOGIN_DROPIN_DIR"
+    if [[ $preset -eq 1 ]]; then
+      printf 'TTY1 login: ask only for the password of %s (%s)\n' "$real_user" "$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf"
+      preview_autologin_dropins "the preset user"
+      preview_tty1_picture replace
     else
-      printf 'TTY1 autologin: already disabled (no lightXDM drop-in)\n'
-      # The live run reloads systemd before this check, so a command that waits for a reload says nothing about it.
-      if [[ "$(systemctl show --property=NeedDaemonReload getty@tty1.service 2>/dev/null)" != NeedDaemonReload=yes ]]; then
-        local login_check_out=""
-        # shellcheck disable=SC2016  # Expand the argument in the child shell.
-        login_check_out="$(env OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" LOGIN_FILE="$LOGIN_FILE" bash -c '
-          source "$1/enable-autologin.sh" && verify_tty1_login
-        ' bash "$SCRIPT_DIR" 2>&1)" ||
-          printf 'TTY1 password login: the live run would stop here\n%s\n' "$login_check_out"
-      fi
+      preview_password_getty
+      preview_tty1_picture remove
     fi
-    local note_item=""
-    for note_item in "${auto_notes[@]}"; do
-      printf '%s\n' "$note_item"
-    done
-    local warn_item=""
-    for warn_item in "${auto_warnings[@]}"; do
-      printf '%s\n' "$warn_item"
-    done
     if [[ $no_keyring -eq 1 ]]; then
       printf 'PAM keyring: skipped (--no-keyring)\n'
       local LOGIN_PATH_STATE="" LOGIN_PATH_REASON=""
@@ -580,7 +601,9 @@ configure_password_login() {
       check_login_pam_edit_dirs || return 1
     fi
   fi
-  _login_mode_sudo_script "$SCRIPT_DIR/enable-autologin.sh" --disable --require-password || return 1
+  local getty_args=(--disable --require-password)
+  [[ $preset -eq 0 ]] || getty_args=(--preset-user "$real_user")
+  _login_mode_sudo_script "$SCRIPT_DIR/enable-autologin.sh" "${getty_args[@]}" || return 1
   if [[ $no_keyring -eq 1 ]]; then
     _login_mode_keyring_only
   else

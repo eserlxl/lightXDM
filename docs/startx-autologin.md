@@ -15,8 +15,25 @@ GNOME also needs the installer's [session-type PAM block](installation.md#gnome-
 - **Default mode (password login on TTY1):** You type your password on TTY1, your desktop starts automatically, and PAM unlocks your keyring (KWallet on Plasma, GNOME Keyring on the other supported desktops; a custom session uses GNOME Keyring unless you install it with `--keyring kwallet`, see [installation.md](installation.md)) using that password.
 - **Autologin mode (`agetty --autologin`):** Login happens without a password, so the PAM keyring module cannot unlock your keyring automatically. The keyring stays locked and asks for its password in the desktop unless its password is empty (`enable-autologin.sh` prints a warning when PAM keyring unlock is configured).
 - **Choosing autologin without keyring unlock:** on a new install, `bash install.sh --no-keyring --autologin` skips the keyring setup and enables autologin in the same run. On an existing default install, `bash install.sh --login-mode autologin` automates switching to passwordless TTY1 autologin without keyring PAM lines (and `bash install.sh --login-mode password` switches back to password login with PAM keyring unlock, both supporting `--dry-run`), or manually run `sudo bash uninstall.sh --keyring-only` (keeping GNOME's session-type block and config) followed by `sudo bash enable-autologin.sh YOURUSER`.
-- **Preset user (planned, not implemented):** a mode that skips the `login:` prompt and asks only for your password keeps keyring unlock and console security while saving the user name at each boot. Its design is in [development.md](development.md#design-username-preset-tty1-login-planned).
+- **Preset user (password login without the user name):** see [below](#preset-user-type-only-your-password). You still type your password, so PAM unlocks your keyring as in the default mode.
 - **systemd-homed accounts:** An account whose home directory is managed by `systemd-homed` (using LUKS or fscrypt storage) requires a password at login to unlock the home directory. Passwordless TTY1 autologin boots to a failed login because `pam_systemd_home` cannot activate an encrypted home without a password; keep password login on TTY1 for homed accounts so the password unlocks both the home directory and keyring. `enable-autologin.sh` and `install.sh --preflight` warn when the target account is managed by systemd-homed.
+
+## Preset user: type only your password
+
+This optional mode shows a text picture of Tux on TTY1 and asks only for your password, not for your user name. The rest is a normal password login: the keyring unlocks, and the password goes to the system's own `login` program. On an existing setup, switch it on and off with:
+
+```sh
+bash install.sh --login-mode preset-user   # add --dry-run to see the changes first
+bash install.sh --login-mode password      # back to user name and password
+```
+
+- **Your account:** it works for the machine login owner. `sudo bash enable-autologin.sh --preset-user YOURUSER` changes only the TTY1 login and leaves the keyring lines in `/etc/pam.d/login` as they are.
+- **After a wrong password** `login` asks for the user name too, as on every console. Type your user name and your password. Enter alone counts as a wrong password.
+- **After a minute without a login** (`LOGIN_TIMEOUT` in `/etc/login.defs`) the screen starts over. That does not count as a wrong password, but what you had typed is gone. It repeats until someone logs in, and systemd writes a few lines to the journal each time.
+- **Another account** logs in on another console: press Ctrl+Alt+F2. lightXDM starts a desktop only on TTY1, so an account with its own launcher logs in there: Enter alone makes `login` ask for the user name.
+- **The screen names your account** to everyone who can see it. Use the default mode if you do not want that.
+- **The picture** is the text file `/etc/lightxdm/tty1.issue`, which you may edit; `man agetty` lists the escape codes for colors and system details. An update keeps your version. Switching the mode on again writes the original, and leaving the mode deletes the file. Without the file, TTY1 asks for your password under an empty screen.
+- **It excludes autologin:** both use the same file in `/etc/systemd/system/getty@tty1.service.d/`, so switching one on switches the other off. lightXDM checks the TTY1 command that systemd has loaded and puts the old one back if it is not the expected one.
 
 ## zsh and fish users
 The installer writes `~/.bash_profile` by default. Before you run `--setup-shell`, remove your own line that starts a compositor on TTY1 (`exec sway`, `exec uwsm start ...`), because it runs before lightXDM's block. With zsh, if `~/.zshenv` or `/etc/zsh/zshenv` sets `ZDOTDIR`, `export` it there and log in again first: otherwise lightXDM cannot see it and writes a `~/.zprofile` that zsh does not read. If your login shell is zsh or fish, either manage the fenced block automatically:
@@ -475,7 +492,7 @@ You can use the provided `enable-autologin.sh` script to automate this setup (ch
 ```sh
 sudo bash enable-autologin.sh YOURUSER
 ```
-This will create the override for you. `YOURUSER` must be the machine login owner, and only that account (or root itself) may turn autologin on or off with the script; `--status` is open to every account. A full install records the owner, and `sudo bash install.sh --set-owner <user>` changes it (see [Shared login settings](installation.md#shared-login-settings)). If `getty@tty1.service` is masked or disabled, the script changes nothing and asks you to run `systemctl unmask getty@tty1.service` or `systemctl enable getty@tty1.service`. If the target account is managed by `systemd-homed`, the script prints a warning to stderr that its home directory may not unlock without a password (autologin is still configured; it does not refuse). To remove autologin, run:
+This will create the override for you. `YOURUSER` must be the machine login owner, and only that account (or root itself) may turn autologin on or off with the script; `--status` is open to every account. A full install records the owner, and `sudo bash install.sh --set-owner <user>` changes it (see [Shared login settings](installation.md#shared-login-settings)). If `getty@tty1.service` is masked or disabled, the script changes nothing and asks you to run `systemctl unmask getty@tty1.service` or `systemctl enable getty@tty1.service`. If the target account is managed by `systemd-homed`, the script prints a warning to stderr that its home directory may not unlock without a password (autologin is still configured; it does not refuse). To remove autologin (or a [preset user](#preset-user-type-only-your-password)), run:
 ```sh
 sudo bash enable-autologin.sh --disable
 ```
@@ -484,7 +501,7 @@ With `--require-password` (`sudo bash enable-autologin.sh --disable --require-pa
 bash enable-autologin.sh --status
 bash enable-autologin.sh --status --json
 ```
-This prints `enabled for <user> (<file>)` for the lightXDM drop-in (or an accepted legacy `override.conf`), otherwise `disabled`, or structured JSON (`"mode": "autologin-status"`, `"state": "enabled" | "disabled" | "unknown-needs-root"`, user/file details, `keyring_configured`, `dropin_files`, `warnings`, and `notes`) when `--json` is passed. It warns about other drop-ins that enable autologin or override it with a later `ExecStart=`, and, when autologin is enabled, about PAM keyring unlock lines and an unusable target account (missing from `getent passwd` with exit status `2`, mismatched passwd name, UID `0`, or a `*nologin`/`*false` shell; another `getent` error adds a `Note:` instead so an offline directory service is not reported as missing). It exits successfully without changing files or calling `systemctl`. The status describes the saved configuration; changes take effect at the next login or reboot.
+This prints `enabled for <user> (<file>)` for the lightXDM drop-in (or an accepted legacy `override.conf`), otherwise `disabled`, with a second line `preset user <user> (<file>)` when TTY1 asks only for that account's password, or structured JSON (`"mode": "autologin-status"`, `"state": "enabled" | "disabled" | "unknown-needs-root"`, user/file details, `preset_user`, `keyring_configured`, `dropin_files`, `warnings`, and `notes`) when `--json` is passed. It warns about other drop-ins that enable autologin or override it or the preset user with a later `ExecStart=`, and, when autologin is enabled, about PAM keyring unlock lines and an unusable target account (missing from `getent passwd` with exit status `2`, mismatched passwd name, UID `0`, or a `*nologin`/`*false` shell; another `getent` error adds a `Note:` instead so an offline directory service is not reported as missing). It exits successfully without changing files or calling `systemctl`. The status describes the saved configuration; changes take effect at the next login or reboot.
 
 ## Recovery
 

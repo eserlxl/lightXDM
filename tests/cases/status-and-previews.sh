@@ -2619,7 +2619,7 @@ assert d["getty_tty1_state"] == "enabled"
 assert d["disabled_display_managers"]["state"] == "none"
 assert d["disabled_display_managers"]["units"] == []
 assert d["disabled_display_managers"]["invalid_unit"] is None
-assert d["autologin"] == {"state": "disabled", "user": None, "file": None, "warnings": [], "notes": []}
+assert d["autologin"] == {"state": "disabled", "user": None, "file": None, "preset_user": None, "warnings": [], "notes": []}
 assert any(item["path"] == os.path.join(js_dir, "home_empty/.bash_profile") and item["state"] == "missing" for item in d["dotfiles"])
 PY
   then

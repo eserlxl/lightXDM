@@ -579,7 +579,7 @@ doctor_check_boot() {
   fi
 
   local autologin_out auto_line auto_state="disabled" auto_user="" auto_warnings=() auto_notes=()
-  local auto_needs_root=0 auto_login_needs_root=0 auto_account_fail=0 auto_other_notes=() auto_warn
+  local auto_needs_root=0 auto_login_needs_root=0 auto_account_fail=0 auto_other_notes=() auto_warn auto_preset_user=""
   autologin_out="$(env OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" LOGIN_FILE="$LOGIN_FILE" bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>&1 || true)"
   while IFS= read -r auto_line || [[ -n "$auto_line" ]]; do
     [[ -n "$auto_line" ]] || continue
@@ -588,6 +588,8 @@ doctor_check_boot() {
       auto_user="${BASH_REMATCH[1]}"
     elif [[ "$auto_line" == disabled ]]; then
       auto_state="disabled"
+    elif [[ "$auto_line" == "preset user "* ]]; then
+      read -r _ _ auto_preset_user _ <<<"$auto_line"
     elif [[ "$auto_line" == "Warning: autologin account "* ]]; then
       auto_warnings+=("${auto_line#Warning: }")
       auto_account_fail=1
@@ -668,7 +670,9 @@ doctor_check_boot() {
       diag_record_check "$json_mode" "Autologin" "warn" "$diag_msg"
       warnings=$((warnings + 1))
     else
-      diag_record_check "$json_mode" "Autologin" "ok" "disabled"
+      diag_msg="disabled"
+      [[ -z "$auto_preset_user" ]] || diag_msg+=" (TTY1 asks only for the password of $auto_preset_user)"
+      diag_record_check "$json_mode" "Autologin" "ok" "$diag_msg"
     fi
   fi
 

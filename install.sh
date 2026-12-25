@@ -258,6 +258,7 @@ preview_install() {
     _login_mode_check_dropin_paths 0 1 || return 1
     printf 'TTY1 autologin: enable for %s (--autologin)\n' "$real_user"
     preview_autologin_dropins
+    preview_tty1_picture remove
   elif [[ -z "$install_login" ]]; then
     printf 'TTY1 autologin: unchanged (--autologin not requested)\n'
   fi
@@ -961,10 +962,11 @@ Options:
                     managers; preserves valid user-edited templates, elevates with sudo only when system
                     state needs repair or inspection, and re-runs --doctor
                     (optional --dry-run, --non-interactive, and --de <id>)
-  --login-mode <password|autologin> switch an existing setup between password login with PAM keyring unlock
-                    (or without keyring unlock with --no-keyring) and passwordless TTY1 autologin without touching
+  --login-mode <password|preset-user|autologin> switch an existing setup between password login with PAM keyring
+                    unlock (or without keyring unlock with --no-keyring), the same login with a picture of Tux that
+                    asks only for your password (preset-user), and passwordless TTY1 autologin without touching
                     dotfiles, packages, shell hooks, or display managers (optional --dry-run, --non-interactive,
-                    and for password: --de <id>, --keyring <gnome|kwallet>, --no-keyring)
+                    and except for autologin: --de <id>, --keyring <gnome|kwallet>, --no-keyring)
   --dotfile-updates <diff|accept|dismiss|interactive> inspect, adopt (preserving *.lightxdm-edited* backups,
                     permissions, and installed-dotfiles hashes), or dismiss pending *.lightxdm-new updates
                     left by --update without sudo (optional --dry-run; also combinable with --update)
@@ -1187,14 +1189,14 @@ EOF
         ;;
       --login-mode)
         if [[ $# -lt 2 || -z "$2" || "$2" == -* ]]; then
-          log "Missing argument for --login-mode (valid modes: password autologin)"
+          log "Missing argument for --login-mode (valid modes: password preset-user autologin)"
           echo "$usage" >&2
           exit 1
         fi
         case "$2" in
-          password | autologin) login_mode="$2" ;;
+          password | preset-user | autologin) login_mode="$2" ;;
           *)
-            log "Invalid login mode: $2 (valid modes: password autologin)"
+            log "Invalid login mode: $2 (valid modes: password preset-user autologin)"
             exit 1
             ;;
         esac
@@ -1982,7 +1984,7 @@ run_install_mode() {
 
   if [[ -n "$login_mode" ]]; then
     if ! only_options_seen --login-mode --dry-run --non-interactive --de --keyring --no-keyring; then
-      log "--login-mode takes only optional --dry-run, --non-interactive, and (with password) --de <id> / --keyring <gnome|kwallet> / --no-keyring."
+      log "--login-mode takes only optional --dry-run, --non-interactive, and (except with autologin) --de <id> / --keyring <gnome|kwallet> / --no-keyring."
       echo "$usage" >&2
       exit 1
     fi
@@ -2381,7 +2383,7 @@ install_main() {
   local pam_only_saved=0
   local login_mode=""
   local dotfile_updates=""
-  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--gpg-replace-pinentry] [--dry-run]] [--autostart-delay <seconds|off> [--dry-run]] [--crash-window <seconds|default> [--dry-run]] [--session-journal <on|off> [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--resume-autostart [--dry-run]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json] | --verify-session --sync-env [--dry-run]] [--session-log] [--no-keyring] [--autologin|--password-login] [--update [--dry-run] [--non-interactive] [--dotfile-updates <diff|accept|dismiss|interactive>]] [--pam-only [--take-pacnew]] [--set-owner <user> [--dry-run]]"
+  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--gpg-replace-pinentry] [--dry-run]] [--autostart-delay <seconds|off> [--dry-run]] [--crash-window <seconds|default> [--dry-run]] [--session-journal <on|off> [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--resume-autostart [--dry-run]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|preset-user|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json] | --verify-session --sync-env [--dry-run]] [--session-log] [--no-keyring] [--autologin|--password-login] [--update [--dry-run] [--non-interactive] [--dotfile-updates <diff|accept|dismiss|interactive>]] [--pam-only [--take-pacnew]] [--set-owner <user> [--dry-run]]"
   local login_shell="" shell_profile="" shell_hint="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
   local mode_rc=0 mode_dispatch=0 saved_args=() update_dotfile_action=""
   local -a mode_cmd=()

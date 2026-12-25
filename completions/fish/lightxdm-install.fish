@@ -256,6 +256,8 @@ function __lightxdm_complete
     set -l is_user_pos 0
     if test -n "$prev"; and contains -- "$prev" $opt_user
         set is_user_opt 1
+        test "$prev" = --preset-user
+        and set is_user_pos 1
     else if test $has_username_pos -eq 1; and test $cword -eq 1; and test -n "$cur"; and not string match -q -- '-*' "$cur"
         set is_user_pos 1
     end

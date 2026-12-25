@@ -248,13 +248,14 @@ _lightxdm_complete() {
   local is_user_opt=0 is_user_pos=0
   if [[ -n "$prev" && -n "${opt_user["$prev"]+x}" ]]; then
     is_user_opt=1
+    [[ "$prev" != --preset-user ]] || is_user_pos=1
   elif [[ $has_username_pos -eq 1 && $cword -eq 1 && -n "$cur" && "$cur" != -* ]]; then
     is_user_pos=1
   fi
   if (( is_user_opt || is_user_pos )); then
     # Mirror autologin_account_problem (lib/common.sh), change_autologin's name check
     # (enable-autologin.sh), and set_machine_owner (lib/owner.sh): keep only accounts with a
-    # numeric non-zero UID, and for the <username> positional also drop *nologin/*false shells
+    # numeric non-zero UID, and for the <username> positional and --preset-user also drop *nologin/*false shells
     # and names outside the spelled-out portable charset (--set-owner keeps any name getent resolves).
     local getent_path="" getent_out="" uname="" uid="" ushell=""
     local -A user_seen=()

@@ -912,7 +912,7 @@ status_print_json() {
   [[ $pacnew_waiting -eq 1 ]] && pacnew_json="true"
   [[ $pacnew_replaced -eq 1 ]] && pacnew_replaced_json="true"
 
-  local auto_state="unknown" auto_user="" auto_file="" auto_line
+  local auto_state="unknown" auto_user="" auto_file="" auto_preset_user="" auto_line
   local auto_warnings=() auto_notes=()
   while IFS= read -r auto_line || [[ -n "$auto_line" ]]; do
     [[ -n "$auto_line" ]] || continue
@@ -922,6 +922,8 @@ status_print_json() {
       auto_file="${BASH_REMATCH[2]}"
     elif [[ "$auto_line" == disabled ]]; then
       auto_state="disabled"
+    elif [[ "$auto_line" == "preset user "* ]]; then
+      read -r _ _ auto_preset_user _ <<<"$auto_line"
     elif [[ "$auto_line" == Warning:\ * ]]; then
       auto_warnings+=("$auto_line")
     elif [[ "$auto_line" == Note:\ * ]]; then
@@ -1052,6 +1054,7 @@ status_print_json() {
   printf '    "state": %s,\n' "$(json_str "$auto_state")"
   printf '    "user": %s,\n' "$(json_str_or_null "$auto_user")"
   printf '    "file": %s,\n' "$(json_str_or_null "$auto_file")"
+  printf '    "preset_user": %s,\n' "$(json_str_or_null "$auto_preset_user")"
   printf '    "warnings": ['
   for ((idx = 0; idx < ${#auto_warnings[@]}; idx++)); do
     [[ $idx -gt 0 ]] && printf ', '
@@ -1100,7 +1103,15 @@ status_print_prose() {
     fi
     printf 'Unfinished install: %s (%s; see --doctor)\n' "$pending_text" "$pending_file"
   fi
-  [[ -z "$reproduce_text" ]] || printf 'Reproduce with: bash install.sh%s\n' "$reproduce_text"
+  if [[ -n "$reproduce_text" ]]; then
+    printf 'Reproduce with: bash install.sh%s\n' "$reproduce_text"
+    if [[ "$autologin_out" == *"preset user $real_user ("* ]]; then
+      local preset_args=""
+      # Without it the switch would turn the keyring unlock on.
+      [[ "$reproduce_text " != *" --no-keyring "* ]] || preset_args=" --no-keyring"
+      printf '  and then: bash install.sh --login-mode preset-user%s\n' "$preset_args"
+    fi
+  fi
   [[ -z "$de" ]] || printf 'Session template: %s\n' "$template_text"
   printf 'TTY1 launcher: %s\n' "$launcher"
   if [[ $autostart_paused -eq 1 ]]; then

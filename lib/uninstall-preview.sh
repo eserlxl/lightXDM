@@ -316,10 +316,19 @@ preview_shared_uninstall() {
       dry_action "TTY1 autologin ($override_dir): unknown (needs root)."
     else
       autologin_status="absent"
-      if [[ -f "$override_file" || -L "$override_file" ]]; then
+      if dropin_preset_user "$override_file" >/dev/null; then
+        dry_action "Would make TTY1 ask for the user name again (remove $override_file)."
+        autologin_remove_files+=("$override_file")
+        autologin_seen=1
+      elif [[ -f "$override_file" || -L "$override_file" ]]; then
         dry_action "Would disable TTY1 autologin (remove $override_file)."
         autologin_remove_files+=("$override_file")
         autologin_seen=1
+      fi
+      local tty1_picture="${MACHINE_OWNER_FILE%/*}/tty1.issue"
+      if [[ -e "$tty1_picture" || -L "$tty1_picture" ]]; then
+        dry_action "Would remove the TTY1 picture $tty1_picture."
+        autologin_remove_files+=("$tty1_picture")
       fi
       if [[ -f "$legacy_override" || -L "$legacy_override" ]]; then
         if is_legacy_autologin_override "$legacy_override"; then
@@ -336,7 +345,7 @@ preview_shared_uninstall() {
       while IFS= read -r status_line || [[ -n "$status_line" ]]; do
         # Uninstall removes the autologin drop-ins, so a later ExecStart= or an unusable or unverifiable account no longer matters.
         if [[ "$status_line" == Warning:* ]]; then
-          if [[ "$status_line" == *"overrides autologin with a later ExecStart="* ||
+          if [[ "$status_line" == *" with a later ExecStart="* ||
             "$status_line" == "Warning: autologin account "* ]]; then
             continue
           fi

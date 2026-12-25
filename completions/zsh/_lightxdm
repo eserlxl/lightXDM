@@ -214,6 +214,7 @@ _lightxdm() {
   local is_user_opt=0 is_user_pos=0
   if [[ -n "$prev" && -n "${opt_user[$prev]+x}" ]]; then
     is_user_opt=1
+    [[ "$prev" != --preset-user ]] || is_user_pos=1
   elif [[ $has_username_pos -eq 1 && $cword -eq 2 && -n "$cur" && "$cur" != -* ]]; then
     is_user_pos=1
   fi

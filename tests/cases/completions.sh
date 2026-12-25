@@ -321,8 +321,8 @@ fi
 if [[ "$comp_b_shell" != "zsh fish auto remove" ]]; then
   comp_b_report+=" [--setup-shell got '$comp_b_shell', expected 'zsh fish auto remove']"
 fi
-if [[ "$comp_b_login" != "password autologin" ]]; then
-  comp_b_report+=" [--login-mode got '$comp_b_login', expected 'password autologin']"
+if [[ "$comp_b_login" != "password preset-user autologin" ]]; then
+  comp_b_report+=" [--login-mode got '$comp_b_login', expected 'password preset-user autologin']"
 fi
 if [[ "$comp_b_delay" != "off" ]]; then
   comp_b_report+=" [--autostart-delay got '$comp_b_delay', expected 'off']"
@@ -889,7 +889,7 @@ if [[ $comp_c_update_rc -ne 0 ||
   comp_c_report+=" [update: rc=$comp_c_update_rc, out=$comp_c_update]"
 fi
 if [[ $comp_c_auto_rc -ne 0 ||
-  "$comp_c_auto" != $'OPTS:--disable --require-password --status --json --help\nREG:complete -F _lightxdm_complete lightxdm-autologin' ]]; then
+  "$comp_c_auto" != $'OPTS:--preset-user --disable --require-password --status --json --help\nREG:complete -F _lightxdm_complete lightxdm-autologin' ]]; then
   comp_c_report+=" [autologin: rc=$comp_c_auto_rc, out=$comp_c_auto]"
 fi
 if [[ $comp_c_bare_rc -ne 0 || "$comp_c_bare" != "undefined" || -e "$comp_decoy_dir/decoy-ran" ]]; then
@@ -993,7 +993,7 @@ else
   fail "bash completion nullglob/failglob preservation:$comp_glob_report"
 fi
 
-# (d) User completion for lightxdm-autologin <username> and lightxdm-install --set-owner <user>:
+# (d) User completion for lightxdm-autologin [--preset-user] <username> and lightxdm-install --set-owner <user>:
 # filter accounts via getent passwd (first entry per name wins; non-numeric and zero/zero-padded
 # UIDs always excluded; *nologin/*false shells and names outside change_autologin's charset excluded
 # for <username> while --set-owner keeps any getent-resolved name), fall back to compgen -u minus
@@ -1047,6 +1047,11 @@ comp_d_auto="$(
   COMP_CWORD=1
   _lightxdm_complete lightxdm-autologin
   (( ${#COMPREPLY[@]} == 0 )) || printf '%s\n' "${COMPREPLY[@]}" | LC_ALL=C sort
+  printf '===PRESET===\n'
+  COMP_WORDS=(lightxdm-autologin --preset-user a)
+  COMP_CWORD=2
+  _lightxdm_complete lightxdm-autologin
+  (( ${#COMPREPLY[@]} == 0 )) || printf '%s\n' "${COMPREPLY[@]}" | LC_ALL=C sort
 )"
 comp_d_auto_rc=$?
 comp_d_owner="$(
@@ -1090,14 +1095,14 @@ comp_d_decoy="$(
 comp_d_decoy_rc=$?
 set -e
 
-if [[ $comp_d_auto_rc -ne 0 || "$comp_d_auto" != $'a.b-c_d\naIdris\nalice' ]]; then
-  comp_d_report+=" [lightxdm-autologin a: rc=$comp_d_auto_rc, out=$comp_d_auto]"
+if [[ $comp_d_auto_rc -ne 0 || "$comp_d_auto" != $'a.b-c_d\naIdris\nalice\n===PRESET===\na.b-c_d\naIdris\nalice' ]]; then
+  comp_d_report+=" [lightxdm-autologin a, then --preset-user a: rc=$comp_d_auto_rc, out=$comp_d_auto]"
 fi
 comp_d_owner_want=$'a.b-c_d\naIdris\nabad@realm\nafalse\nalice\nasvc'
 if [[ $comp_d_owner_rc -ne 0 || "$comp_d_owner" != "$comp_d_owner_want"$'\n===EMPTY===\n'"$comp_d_owner_want" ]]; then
   comp_d_report+=" [lightxdm-install --set-owner a, then an empty word: rc=$comp_d_owner_rc, out=$comp_d_owner]"
 fi
-if [[ "$(<"$comp_user_getent_log")" != $'passwd\npasswd\npasswd' ]]; then
+if [[ "$(<"$comp_user_getent_log")" != $'passwd\npasswd\npasswd\npasswd' ]]; then
   comp_d_report+=" [getent calls: $(tr '\n' ';' <"$comp_user_getent_log")]"
 fi
 if [[ $comp_d_fail_rc -ne 0 ]] || grep -Fxq -- "root" <<<"$comp_d_fail"; then
@@ -1112,7 +1117,7 @@ if [[ -s "$comp_sudo_log" || -n "$(ls -A "$comp_user_home")" ]]; then
 fi
 
 if [[ -z "$comp_d_report" ]]; then
-  pass "bash completion filters accounts for lightxdm-autologin <username> and --set-owner <user>, falls back without root, and ignores relative getent"
+  pass "bash completion filters accounts for lightxdm-autologin [--preset-user] <username> and --set-owner <user>, falls back without root, and ignores relative getent"
 else
   fail "bash completion account filtering:$comp_d_report"
 fi
@@ -1146,7 +1151,7 @@ comp_d_neg_rc=$?
 set -e
 
 if [[ $comp_d_neg_rc -ne 0 ||
-  "$comp_d_neg" != $'R1:--disable --require-password --status --json --help\nR2:\nR3:' ]]; then
+  "$comp_d_neg" != $'R1:--preset-user --disable --require-password --status --json --help\nR2:\nR3:' ]]; then
   comp_d_neg_report+=" [guards: rc=$comp_d_neg_rc, out=$comp_d_neg]"
 fi
 if [[ -s "$comp_user_neg_getent_log" ]]; then
@@ -1734,12 +1739,12 @@ if comp_fish_path="$(command -v fish)"; then
     fi
 
     mapfile -t comp_fish_got_login <<<"$comp_fish_a_login"
-    for comp_val in password autologin; do
+    for comp_val in password preset-user autologin; do
       if ! grep -Fxq -- "$comp_val" <<<"$comp_fish_a_login"; then
         comp_fish_a_report+=" [--login-mode missing $comp_val]"
       fi
     done
-    if [[ ${#comp_fish_got_login[@]} -ne 2 ]]; then
+    if [[ ${#comp_fish_got_login[@]} -ne 3 ]]; then
       comp_fish_a_report+=" [--login-mode count=${#comp_fish_got_login[@]}]"
     fi
 
@@ -2005,12 +2010,12 @@ if comp_zsh_path="$(command -v zsh)"; then
     fi
 
     mapfile -t comp_zsh_got_login <<<"$comp_zsh_b_login"
-    for comp_val in password autologin; do
+    for comp_val in password preset-user autologin; do
       if ! grep -Fxq -- "$comp_val" <<<"$comp_zsh_b_login"; then
         comp_zsh_b_report+=" [--login-mode missing $comp_val]"
       fi
     done
-    if [[ ${#comp_zsh_got_login[@]} -ne 2 ]]; then
+    if [[ ${#comp_zsh_got_login[@]} -ne 3 ]]; then
       comp_zsh_b_report+=" [--login-mode count=${#comp_zsh_got_login[@]}]"
     fi
 
@@ -2069,7 +2074,7 @@ if comp_zsh_path="$(command -v zsh)"; then
   )"
   comp_zsh_cache_rc=$?
   set -e
-  if [[ $comp_zsh_cache_rc -ne 0 || "$comp_zsh_cache_out" != $'password\nautologin' || "$(<"$comp_help_log")" != "--help" ]]; then
+  if [[ $comp_zsh_cache_rc -ne 0 || "$comp_zsh_cache_out" != $'password\npreset-user\nautologin' || "$(<"$comp_help_log")" != "--help" ]]; then
     comp_zsh_b_report+=" [cache check: rc=$comp_zsh_cache_rc, out=$comp_zsh_cache_out, log=$(tr '\n' ';' <"$comp_help_log")]"
   fi
   if [[ -s "$comp_sudo_log" ]]; then
@@ -2241,10 +2246,10 @@ if comp_fish_path="$(command -v fish)"; then
     esac
   done <<<"$comp_fish_auto"
   mapfile -t comp_fish_auto_arr <<<"$comp_fish_auto_opts"
-  if [[ $comp_fish_auto_rc -ne 0 || ${#comp_fish_auto_arr[@]} -ne 5 ]]; then
+  if [[ $comp_fish_auto_rc -ne 0 || ${#comp_fish_auto_arr[@]} -ne 6 ]]; then
     comp_fish_c_report+=" [autologin rc=$comp_fish_auto_rc out=$comp_fish_auto]"
   else
-    for comp_opt in --disable --require-password --status --json --help; do
+    for comp_opt in --preset-user --disable --require-password --status --json --help; do
       grep -Fxq -- "$comp_opt" <<<"$comp_fish_auto_opts" || comp_fish_c_report+=" [autologin missing $comp_opt]"
     done
     # The stub getent of block (d): alice is eligible, aroot has UID 0.
@@ -2345,10 +2350,10 @@ if comp_zsh_path="$(command -v zsh)"; then
     fi
 
     mapfile -t comp_zsh_auto_arr <<<"$comp_zsh_c_auto"
-    if [[ ${#comp_zsh_auto_arr[@]} -ne 5 ]]; then
+    if [[ ${#comp_zsh_auto_arr[@]} -ne 6 ]]; then
       comp_zsh_c_report+=" [autologin count=${#comp_zsh_auto_arr[@]}]"
     fi
-    for comp_opt in --disable --require-password --status --json --help; do
+    for comp_opt in --preset-user --disable --require-password --status --json --help; do
       grep -Fxq -- "$comp_opt" <<<"$comp_zsh_c_auto" || comp_zsh_c_report+=" [autologin missing $comp_opt]"
     done
 
@@ -2535,7 +2540,7 @@ printf '%s\n%s\n%s\n%s\n%s\n%s' 'root:x:0:0::/root:/bin/bash' 'rtoor:x:00:0::/ro
   'rita:x:1000:1000:Rita, R:/home/rita:/bin/bash' >"$comp_acct_dir/passwd"
 sed -i "s#/etc/passwd#$comp_acct_dir/passwd#g" \
   "$comp_acct_dir/completions/zsh/_lightxdm" "$comp_acct_dir/completions/fish/lightxdm-install.fish"
-comp_acct_expected=$'===AUTO===\na.b-c_d\naIdris\nalice\n===OWNER===\na.b-c_d\naIdris\nabad@realm\nafalse\nalice\nasvc'
+comp_acct_expected=$'===AUTO===\na.b-c_d\naIdris\nalice\n===PRESET===\na.b-c_d\naIdris\nalice\n===OWNER===\na.b-c_d\naIdris\nabad@realm\nafalse\nalice\nasvc'
 comp_acct_expected+=$'\n===FAIL_AUTO===\nrita\n===FAIL_OWNER===\nrbad@realm\nrita\nrsvc'
 comp_acct_expected+=$'\n===REL_AUTO===\nrita\n===REL_OWNER===\nrbad@realm\nrita\nrsvc\n===STATE==='
 # shellcheck disable=SC2016  # expand inside child fish
@@ -2548,6 +2553,7 @@ comp_acct_fish='
   set before (set -n)
   set -gx PATH $COMP_ACCT_BIN $base
   printf "===AUTO===\n"; complete -C "lightxdm-autologin a" | sort
+  printf "===PRESET===\n"; complete -C "lightxdm-autologin --preset-user a" | sort
   printf "===OWNER===\n"; complete -C "lightxdm-install --set-owner a" | sort
   set -gx PATH $COMP_FAIL_BIN $base
   printf "===FAIL_AUTO===\n"; complete -C "lightxdm-autologin r" | sort
@@ -2577,6 +2583,8 @@ comp_acct_zsh='
   PATH="$COMP_ACCT_BIN:$base"
   print "===AUTO==="; _lightxdm | sort
   _lightxdm >/dev/null
+  words=(lightxdm-autologin --preset-user a); CURRENT=3
+  print "===PRESET==="; _lightxdm | sort
   words=(lightxdm-install --set-owner a); CURRENT=3
   print "===OWNER==="; _lightxdm | sort
   PATH="$COMP_FAIL_BIN:$base"
@@ -2599,7 +2607,7 @@ comp_acct_zsh='
   if _lightxdm; then print "status 0 without a match"; fi
 '
 for comp_acct_sh in fish zsh; do
-  comp_acct_name="$comp_acct_sh completion offers the same accounts as bash for <username> and --set-owner, falls back without root, ignores relative getent, and leaves shell state alone"
+  comp_acct_name="$comp_acct_sh completion offers the same accounts as bash for [--preset-user] <username> and --set-owner, falls back without root, ignores relative getent, and leaves shell state alone"
   if ! comp_acct_path="$(command -v "$comp_acct_sh")"; then
     skip "$comp_acct_name ($comp_acct_sh missing)"
     continue

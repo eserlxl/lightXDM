@@ -191,15 +191,15 @@ Hand-kept places to check when adding an install option:
   `autologin_account_problem` (`lib/common.sh`), `change_autologin`'s username check
   (`enable-autologin.sh`), and `set_machine_owner` (`lib/owner.sh`) — the first entry of a name
   counts, only numeric non-zero UIDs stay for `--set-owner <user>` and
-  `lightxdm-autologin <username>`, and `<username>` also drops `*nologin`/`*false` shells and names
+  `lightxdm-autologin [--preset-user] <username>`, and `<username>` also drops `*nologin`/`*false` shells and names
   outside the spelled-out portable charset. All three run `getent passwd` only from an absolute path.
   When it fails, bash uses `compgen -u` minus `root` (and minus names outside the charset for
   `<username>`), while zsh and fish apply the full rules to `/etc/passwd`. Zsh's `_users` and fish's
   `__fish_complete_users` are not used: both offer every account, and the fish helper runs `getent`
   from a relative `PATH` entry; a zsh `users` style therefore has no effect here. An option that
   `--help` lists with a `<user>` or `<username>` value joins `opt_user` on its own and gets only the
-  UID rule; one that also needs the shell and charset rules must be added to the `is_user_pos` test
-  in all three files. Pinned by the `"(d) User completion"`
+  UID rule; one that also needs the shell and charset rules sets `is_user_pos` too, as `--preset-user`
+  does in all three files. Pinned by the `"(d) User completion"`
   and `"(f) Fish and zsh user completion"` blocks in `tests/cases/completions.sh`.
 - **`install-pending` no-write row** — `ro_cmds` in `install_pending_lifecycle_case`
   (`tests/cases/templates-and-keyring.sh`): add standalone and `--dry-run` invocations of the new option so
@@ -454,7 +454,9 @@ the bundled X11 launchers (`dotfiles/.xinitrc-*`), has no section of its own.
 | `require_machine_owner` | `change_autologin` (`enable-autologin.sh`) | Reads `OWNER_NOTE`; calls `inspect_machine_owner`, `machine_owner_matches`, `lock_machine_owner`, `log` |
 | `tty1_getty_ready` | `check_tty1_getty`, `diag_tty1_getty` (`lib/doctor.sh`), `run_preflight_checks` (`lib/preflight.sh`, home-only installs), `fix_inspect_systemd_state` and `fix_apply_system` (`lib/repair.sh`) | Writes caller variables named in `$1` and `$2` (`printf -v`) |
 | `check_tty1_getty` | `preview_install` and `install_main` (`install.sh`), `fix_apply_system` (`lib/repair.sh`), `run_login_mode` (`lib/login-mode.sh`), `change_autologin` (`enable-autologin.sh`) | None (calls `tty1_getty_ready`, `log`) |
-| `is_legacy_autologin_override` | `machine_login_is_fresh` (`lib/owner.sh`), `configure_pam` (`lib/pam.sh`), `preview_autologin_dropins` and `configure_password_login` (`lib/login-mode.sh`), `preview_shared_uninstall` (`lib/uninstall-preview.sh`), `shared_login_state_present` (`uninstall.sh`), `show_status`, `disable_autologin` and `publish_autologin` (`enable-autologin.sh`) | None |
+| `is_legacy_autologin_override` | `machine_login_is_fresh` (`lib/owner.sh`), `configure_pam` (`lib/pam.sh`), `preview_autologin_dropins` and `preview_password_getty` (`lib/login-mode.sh`), `preview_shared_uninstall` (`lib/uninstall-preview.sh`), `shared_login_state_present` (`uninstall.sh`), `show_status`, `disable_autologin` and `publish_autologin` (`enable-autologin.sh`) | None |
+| `preview_tty1_picture` | `preview_install` (`install.sh`, `--autologin`), `run_login_mode` and `configure_password_login` (`lib/login-mode.sh`, previews) | Reads `MACHINE_OWNER_FILE` |
+| `dropin_preset_user` | `preview_password_getty` (`lib/login-mode.sh`), `preview_shared_uninstall` (`lib/uninstall-preview.sh`), `show_status` and `disable_autologin` (`enable-autologin.sh`) | None |
 | `dropin_enables_autologin` | `configure_pam` (`lib/pam.sh`), `show_status` and `disable_autologin` (`enable-autologin.sh`) | Reads `AUTOLOGIN_EXEC_RE` (also read directly by `verify_tty1_login` and `show_status` in `enable-autologin.sh`) |
 | `autologin_account_problem` | `check_autologin_account` (`lib/login-mode.sh`), `show_status` and `change_autologin` (`enable-autologin.sh`) | Writes caller variables named in `$2` and optional `$3` (`printf -v`) |
 | `json_escape` | `json_str` | None |
@@ -503,7 +505,7 @@ the bundled X11 launchers (`dotfiles/.xinitrc-*`), has no section of its own.
 | `read_gnome_pam_session_type` | `inspect_gnome_pam_status` | Reads `GNOME_SESSION_TYPE_DEST` |
 | `gnome_pam_transfer_steps` | `inspect_gnome_pam_status`, `status_collect_pam`, `doctor_check_pam` (`lib/doctor.sh`) | Reads the caller's `MACHINE_OWNER_STATUS_CALLER` and `MACHINE_OWNER_UID`; for a secondary user prints that GNOME's block serves the owner alone and how to transfer the ownership (`--set-owner`, then `--pam-only` with that user's own desktop and `--no-keyring`), else nothing, so the callers keep their `--pam-only` remedy; calls `script_cmd` (`lib/common.sh`) and `gnome_pam_restore_cmd` (`lib/pam.sh`) |
 | `inspect_gnome_pam_status` | `status_collect_pam`, `doctor_check_pam` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `configure_password_login` (`lib/login-mode.sh`) | Reads `GNOME_SESSION_TYPE_DEST`, `LOGIN_FILE`; writes caller-local `GNOME_PAM_REQUIRED`, `GNOME_PAM_STATUS_ID`, `GNOME_PAM_STATUS_MSG`; calls `gnome_pam_transfer_steps` for a block of another account |
-| `autologin_note_needs_root` | `status_print_json`, `doctor_check_boot` (`lib/doctor.sh`), `configure_password_login` (`lib/login-mode.sh`) | Reads `AUTOLOGIN_DROPIN_DIR` |
+| `autologin_note_needs_root` | `status_print_json`, `doctor_check_boot` (`lib/doctor.sh`), `preview_password_getty` (`lib/login-mode.sh`) | Reads `AUTOLOGIN_DROPIN_DIR` |
 | `shell_file_has_trigger` | `shell_hook_file_state`, `shell_has_tty1_hook` (`lib/shell-hooks.sh`) | Reads `SCRIPT_DIR`; in `.bash_profile`, `.zprofile` and `config.fish` it accepts this version's start block, taken from the shipped file or `print_shell_snippet`, or the one that v1.0.0 to v1.1.0 shipped (bash) or showed in the guide (zsh, fish), pinned by its hash, with the user's own lines around it, whatever they name; runs `bash -n`, `zsh -f -n` or `fish --no-config -n` on the text before the block (for fish on the whole file too), and without that shell it knows only this version's block |
 | `shell_hook_file_state` | `inspect_shell_hook_status`, `validate_setup_shell` and `apply_shell_hook` (`lib/shell-hooks.sh`) | None |
 | `inspect_shell_hook_status` | `show_install_status`, `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`), `doctor_check_login_hooks` (`lib/doctor.sh`), `run_recover` and `fix_inspect_launch_triggers` (`lib/repair.sh`), `apply_install` and `login_file_lacks_setting` (`install.sh`) | Reads `HOME` (plus `ZDOTDIR`, `XDG_CONFIG_HOME` via path helpers); writes caller-local `SHELL_HOOK_STATUS_LOGIN_SHELL`, `SHELL_HOOK_STATUS_KIND`, `SHELL_HOOK_STATUS_PATH`, `SHELL_HOOK_STATUS_DISPLAY`, `SHELL_HOOK_STATUS_STATE`, `SHELL_HOOK_STATUS_TEXT`; calls `shell_has_tty1_hook` (`lib/shell-hooks.sh`) for a zsh or fish file behind a link: one that starts the desktop is `custom`, any other keeps `symlink` or `refused-symlink-dir` |
@@ -1288,8 +1290,8 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
 - **Live order:** `run_login_mode` calls `check_root` and `plan_install_owner 0 0`, needs
   `shared_login == 1`, then calls `authenticate_sudo` and checks the paths again with `use_sudo=1`.
   Its privileged scripts run only through `_login_mode_sudo_script`. A password switch checks paths and
-  PAM first, then runs `enable-autologin.sh --disable --require-password`, and changes the keyring PAM
-  lines last.
+  PAM first, then runs `enable-autologin.sh --disable --require-password` (`--preset-user <user>` for
+  `--login-mode preset-user`), and changes the keyring PAM lines last.
 - **Only after `sudo` authentication:** `check_install_login_paths`, `check_install_pam_state_target`,
   `check_login_pam_edit_dirs` and `check_install_directory` call `sudo`. `_login_mode_check_state_target`
   takes `use_sudo` instead: 0 in `fix_inspect_systemd_state` (`lib/repair.sh`) before `sudo`, 1 in
@@ -1309,12 +1311,13 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
 | `_login_mode_check_dropin_paths` | `preview_install` (`install.sh`), `run_login_mode`, `check_password_login_paths`, `check_install_login_paths` | Reads `AUTOLOGIN_DROPIN_DIR`; calls `normalize_dir_path` (`lib/sessions.sh`), `_lm_test_path`, `check_install_directory`, `log` (`lib/common.sh`) |
 | `_login_mode_check_state_target` | `check_password_login_paths`, `fix_inspect_systemd_state` and `run_fix` (`lib/repair.sh`) | None (calls `_lm_test_path`, `log` in `lib/common.sh`) |
 | `_resolve_password_keyring_backend` | `run_login_mode` (`lib/login-mode.sh`), `install_main` (`install.sh`, `--pam-only` and live install) | Reads `PAM_KEYRING_STATE`, `LOGIN_FILE`; scopes `SAVED_CHOICES_*` local (`NO_PACKAGES`, `PACKAGES` unread, `SC2034` standalone); calls `builtin_de_keyring_backend`, `read_pam_state_file`, `read_pam_file` (`lib/pam.sh`), `read_install_choices` (`lib/choices.sh`) and `pam_has_keyring_rule` (`lib/common.sh`) |
-| `preview_autologin_dropins` | `preview_install` (`install.sh`, `--autologin`), `run_login_mode` | Reads `AUTOLOGIN_DROPIN_DIR`; calls `is_legacy_autologin_override` (`lib/common.sh`) |
-| `run_login_mode` | `run_install_mode` (`install.sh`, `--login-mode autologin\|password`) | Reads `SCRIPT_DIR`, `MACHINE_OWNER_FILE` and `MACHINE_OWNER_UID` (`lib/common.sh`), `LOGIN_FILE`, `PAM_KEYRING_STATE`, `PAM_LOGIN_BASE_STATE`, `GNOME_SESSION_TYPE_DEST`, `AUTOLOGIN_DROPIN_DIR`, `DM_STATE_FILE`, `POLKIT_RULE`, `DESKTOP_USER`, `OWNER_NOTE`, and `main`'s `shared_login` (`SC2154` standalone; plus `plan_install_owner` locals); scopes `SAVED_CHOICES_*` local (`NO_PACKAGES`, `PACKAGES` unread, `SC2034` standalone); carries `SC2016`; calls `lib/common.sh`, `lib/sessions.sh` (`xinitrc_template`, `builtin_de_ids`, `is_builtin_de_id`, `is_valid_de_id`), `lib/pam.sh` (`builtin_de_keyring_backend`, `needs_gnome_session_type`, `configure_gnome_session_type`), `lib/choices.sh` (`install_choices_file`, `check_install_choices_path`, `read_install_choices`, `update_install_choices_keyring`, `saved_install_de`), `lib/owner.sh` (`plan_install_owner`) and `install.sh` helpers (`authenticate_sudo`) |
+| `preview_autologin_dropins` | `preview_install` (`install.sh`, `--autologin`), `run_login_mode`, `configure_password_login` (with the label of the preset user) | Reads `AUTOLOGIN_DROPIN_DIR`; calls `is_legacy_autologin_override` (`lib/common.sh`) |
+| `run_login_mode` | `run_install_mode` (`install.sh`, `--login-mode password\|preset-user\|autologin`) | Reads `SCRIPT_DIR`, `MACHINE_OWNER_FILE` and `MACHINE_OWNER_UID` (`lib/common.sh`), `LOGIN_FILE`, `PAM_KEYRING_STATE`, `PAM_LOGIN_BASE_STATE`, `GNOME_SESSION_TYPE_DEST`, `AUTOLOGIN_DROPIN_DIR`, `DM_STATE_FILE`, `POLKIT_RULE`, `DESKTOP_USER`, `OWNER_NOTE`, and `main`'s `shared_login` (`SC2154` standalone; plus `plan_install_owner` locals); scopes `SAVED_CHOICES_*` local (`NO_PACKAGES`, `PACKAGES` unread, `SC2034` standalone); carries `SC2016`; calls `lib/common.sh`, `lib/sessions.sh` (`xinitrc_template`, `builtin_de_ids`, `is_builtin_de_id`, `is_valid_de_id`), `lib/pam.sh` (`builtin_de_keyring_backend`, `needs_gnome_session_type`, `configure_gnome_session_type`), `lib/choices.sh` (`install_choices_file`, `check_install_choices_path`, `read_install_choices`, `update_install_choices_keyring`, `saved_install_de`), `lib/owner.sh` (`plan_install_owner`) and `install.sh` helpers (`authenticate_sudo`) |
 | `check_password_login_paths` | `run_login_mode`, `check_install_login_paths`, `configure_password_login` | Reads `SCRIPT_DIR`, `PAM_KEYRING_STATE`, `GNOME_SESSION_TYPE_DEST`; calls `_login_mode_check_dropin_paths`, `_login_mode_check_state_target`, `needs_gnome_session_type` (`lib/pam.sh`) |
 | `check_install_login_paths` | `install_main` (`install.sh`), `tests/cases/state-and-owner.sh` | Reads `PAM_KEYRING_STATE`; scopes `module`, `auth_line`, `session_line`, `backend` (`SC2034` standalone), `removals`, `additions` local for `select_keyring_pam_rules`/`plan_keyring_pam_edits`; calls `_login_mode_check_dropin_paths`, `check_password_login_paths`, `check_install_pam_state_target`, `check_login_pam_edit_dirs`, and `require_login_pam_file`, `check_login_pam_auth`, `select_keyring_pam_rules`, `plan_keyring_pam_edits`, `backup_login_pam_file`, `configure_gnome_session_type` (`lib/pam.sh`) |
 | `check_install_pam_state_target` | `install_main` (`install.sh`), `check_install_login_paths`, `configure_gnome_session_type` (`lib/pam.sh`) | None (calls `check_state_file_parents` in `lib/common.sh`, `check_install_directory`, `_lm_test_path`, `log`) |
-| `configure_password_login` | `run_login_mode` (`lib/login-mode.sh`), `preview_install` and `apply_install` (`install.sh`, `--password-login`) | Reads `SCRIPT_DIR`, `MACHINE_OWNER_FILE` (`lib/common.sh`), `LOGIN_FILE`, `PAM_KEYRING_STATE`, `PAM_LOGIN_BASE_STATE`, `GNOME_SESSION_TYPE_DEST`, `AUTOLOGIN_DROPIN_DIR`, `DM_STATE_FILE`, `POLKIT_RULE`; scopes `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON`, `GNOME_PAM_STATUS_ID`, `GNOME_PAM_STATUS_MSG`, `GNOME_PAM_REQUIRED` (`GNOME_PAM_REQUIRED` unread, `SC2034` standalone), `module`, `auth_line`, `session_line`, `backend` (`SC2034` standalone), `removals`, `additions` local; carries `SC2016`; its preview runs `verify_tty1_login` (`enable-autologin.sh`) in a child shell unless systemd needs a reload; calls `is_legacy_autologin_override`, `log` (`lib/common.sh`), `autologin_note_needs_root`, `inspect_gnome_pam_status` (`lib/status.sh`), `check_password_login_paths`, `check_login_pam_edit_dirs`, `_login_mode_print_keyring_only_preview`, `_login_mode_sudo_script`, `_login_mode_keyring_only`, and `inspect_login_pam_path`, `configure_pam`, `require_login_pam_file`, `needs_gnome_session_type`, `check_login_pam_auth`, `ensure_safe_state_dir`, `read_pam_file`, `backup_login_pam_file`, `select_keyring_pam_rules`, `plan_keyring_pam_edits` (`lib/pam.sh`) |
+| `preview_password_getty` | `configure_password_login` (preview) | Reads `SCRIPT_DIR`, `LOGIN_FILE`, `AUTOLOGIN_DROPIN_DIR`; runs `enable-autologin.sh --status`, and `verify_tty1_login` (`enable-autologin.sh`) in a child shell unless systemd needs a reload; carries `SC2016`; calls `is_legacy_autologin_override`, `dropin_preset_user` (`lib/common.sh`), `autologin_note_needs_root` (`lib/status.sh`) |
+| `configure_password_login` | `run_login_mode` (`lib/login-mode.sh`), `preview_install` and `apply_install` (`install.sh`, `--password-login`) | Reads `SCRIPT_DIR`, `MACHINE_OWNER_FILE` (`lib/common.sh`), `LOGIN_FILE`, `PAM_KEYRING_STATE`, `PAM_LOGIN_BASE_STATE`, `GNOME_SESSION_TYPE_DEST`, `AUTOLOGIN_DROPIN_DIR`, `DM_STATE_FILE`, `POLKIT_RULE`; scopes `LOGIN_PATH_STATE`, `LOGIN_PATH_REASON`, `GNOME_PAM_STATUS_ID`, `GNOME_PAM_STATUS_MSG`, `GNOME_PAM_REQUIRED` (`GNOME_PAM_REQUIRED` unread, `SC2034` standalone), `module`, `auth_line`, `session_line`, `backend` (`SC2034` standalone), `removals`, `additions` local; calls `log`, `preview_tty1_picture` (`lib/common.sh`), `inspect_gnome_pam_status` (`lib/status.sh`), `preview_password_getty`, `preview_autologin_dropins`, `check_password_login_paths`, `check_login_pam_edit_dirs`, `_login_mode_print_keyring_only_preview`, `_login_mode_sudo_script`, `_login_mode_keyring_only`, and `inspect_login_pam_path`, `configure_pam`, `require_login_pam_file`, `needs_gnome_session_type`, `check_login_pam_auth`, `ensure_safe_state_dir`, `read_pam_file`, `backup_login_pam_file`, `select_keyring_pam_rules`, `plan_keyring_pam_edits` (`lib/pam.sh`) |
 
 ### `lib/desktops.sh` (desktop detection, selection menus and package management)
 
@@ -2019,184 +2022,38 @@ The `uninstall-` prefix keeps the rollback modules apart from the installer's `l
 | `shared_login_state_present` | `main`'s owner probe checks PAM, autologin and Polkit state. Requires a successful read and `grep` status `1` on a present regular `LOGIN_FILE` (returning `2` with caller-local `unowned_probe_reason="pam"` on unreadable/failed PAM probes) and uses `polkit_rule_match_status` (returning `2` with `unowned_probe_reason="polkit"` on an inconclusive unmarked Polkit rule) separately from definite absence (`1`). |
 | `main` | Entry point; holds the remaining `$EUID` comparisons, checks `plan_polkit_rollback` under the owner lock before PAM restoration on full rollback, distinguishes PAM and Polkit diagnoses on unowned probe status `2` (passing the probe issue and reason to `preview_uninstall`), applies the classified `polkit_plan`, and scopes the locals the modules read and write |
 
-## Design: username-preset TTY1 login (planned)
+## Preset user: the TTY1 login that asks only for a password
 
-Status: design only, nothing below is implemented. Re-check the cited code with `rg -n` before
-implementing.
+`install.sh --login-mode preset-user` is a variant of password login, not of autologin
+([what the user sees](startx-autologin.md#preset-user-type-only-your-password)). Every check that asks
+whether TTY1 logs in without a password keeps answering no, and the PAM keyring lines stay.
 
-A preset-user login skips the `login:` prompt on TTY1 and asks only for the password of one fixed
-account (the Arch Wiki's "prompt only the password for a default user" agetty setup). Unlike
-`agetty --autologin`, `login` still receives the password, so PAM keyring unlock
-(`pam_gnome_keyring`, `pam_kwallet5`), `pam_systemd_home` and console security work exactly as in
-password login. The payoff is small (one word less to type per boot), but the cost stays bounded
-because the mode is a variant of password login, not of autologin: every check that asks "is TTY1
-passwordless?" keeps answering "no" without change. Conclusion: worth doing, in the three items at
-the end of this section, with no install-time flag in the first cut.
-
-### Mode name and entry points
-
-- **User-facing mode:** `bash install.sh --login-mode preset-user`, the third value next to
-  `password | autologin`. It runs the password branch of `run_login_mode`
-  (`lib/login-mode.sh`; the autologin branch follows it), so the PAM keyring lines are
-  installed or kept and `--de`, `--keyring` and `--no-keyring` keep their password-mode meaning.
-  The user is always the desktop account `plan_install_owner` resolves (`DESKTOP_USER`), like
-  autologin; there is no way to preset another account.
-- **Privileged writer:** `sudo bash enable-autologin.sh --preset-user <username>`, mirroring
-  `enable-autologin.sh <username>` for autologin. The drop-in write, owner checks and rollback
-  already live in `change_autologin` (`enable-autologin.sh`) and `publish_autologin`
-  (`enable-autologin.sh`); a second writer in `lib/login-mode.sh` would duplicate the
-  staged-file and rollback logic in `finish_autologin_switch` (`enable-autologin.sh`).
-- **Rejected:** a `--login-mode` value only (it would need its own writer), and an install-time
-  `--preset-user` next to `--autologin | --password-login` (in `parse_install_args` (`install.sh`)). A fresh install
-  is a password install; `--login-mode preset-user` after it is one command, and the install flag
-  can follow once the mode has shipped.
-
-### Drop-in format and path
-
-`publish_autologin` gains a mode argument and writes, for `preset`:
-
-```ini
-[Service]
-ExecStart=
-ExecStart=-/usr/bin/agetty --skip-login -o '-p -- <user>' --noclear %I $TERM
-```
-
-next to today's autologin line (in `publish_autologin` (`enable-autologin.sh`)). `<user>` passes the same checks as
-autologin in `change_autologin`: the portable passwd-name set, an
-existing passwd entry, not UID 0, an interactive shell, and `require_machine_owner`.
-The systemd-homed warning in `change_autologin` is skipped for presets, because the password unlocks
-the home.
-
-The file is lightXDM's existing drop-in, `$OVERRIDE_DIR/lightxdm-autologin.conf`
-(`OVERRIDE_FILE` (`enable-autologin.sh`)), kept under its historical name. One path for both modes has three
-gains:
-
-- the modes exclude each other by construction: switching is one atomic rename of the staged file
-  (in `publish_autologin` (`enable-autologin.sh`)), with no second lightXDM drop-in whose sort order could override the
-  first;
-- `disable_autologin` (`enable-autologin.sh`) already removes that file whatever it holds,
-  so `--disable`, `--login-mode password` (through `configure_password_login`
-  (`lib/login-mode.sh`)) and the full uninstall (`disable_autologin 0` in `main` (`uninstall.sh`))
-  remove a preset with no change; the dry-run line in `preview_shared_uninstall`
-  (`lib/uninstall-preview.sh`) says "Would disable TTY1 autologin" and needs only a wording branch;
-- `validate_override_paths` (`enable-autologin.sh`), `_login_mode_check_dropin_paths`
-  (`lib/login-mode.sh`) and the legacy `override.conf` cleanup apply unchanged.
-
-The preset writer never takes `--remove-keyring` (in `publish_autologin` (`enable-autologin.sh`)): the keyring lines
-stay installed, unlike the autologin switch and `uninstall.sh --keyring-only`.
-
-### Verifier rules
-
-`verify_tty1_login` (`enable-autologin.sh`) matches the single loaded `ExecStart` as
-`systemctl show` prints it, which joins argv with spaces and drops the shell quotes, so the line
-above reads `--skip-login -o -p -- alice --noclear tty1 $TERM`. Today it knows two shapes:
-`pw_option` accepts `-o (-p )?-- \u` and `auto_flag` in `auto_args_re` requires
-`--autologin <user>` or `-a <user>`.
-The preset shape adds:
-
-- `preset_args_re`: the base options `--(noclear|noreset|noissue|keep-baud)` in any position,
-  exactly one `--skip-login` and exactly one `-o -p -- <name>`, in either order (lightXDM writes
-  `--skip-login` first, the Arch Wiki writes `-o` first), then the same port, speed and `$TERM`
-  tail as `pw_args_re`. `<name>` is `[^-[:space:]][^[:space:]]*`. It rejects `-n` (the
-  short `--skip-login`), `\u`, `-f` anywhere in `-o`, `--login-program` and `--autologin`, so
-  nothing passwordless or non-standard can pass as a preset.
-- A third call form, `verify_tty1_login --preset <user>`, used by `publish_autologin` in place of
-  `verify_tty1_login "$user"` (in `publish_autologin` (`enable-autologin.sh`)). It passes only on `preset_args_re` with
-  `<name> == <user>`. Its errors name the found state: "still enables autologin for X", "presets X
-  instead of Y", or "requests a password without presetting Y".
-- The password form (no argument, from `--disable --require-password` in `disable_autologin` (`enable-autologin.sh`))
-  also accepts `preset_args_re`, with a stderr note naming the preset user. The check exists to
-  prove TTY1 is not passwordless before PAM keyring lines go in; a preset prompt still hands the
-  password to PAM. Today a user's own Arch Wiki preset drop-in makes `--login-mode password` fail
-  with "Cannot verify TTY1 password login".
-- The autologin form (`<user>`) gains one thing: its password branch also accepts `preset_args_re`,
-  so a preset line is rejected with "still requests a password".
-
-`AUTOLOGIN_EXEC_RE` (`lib/common.sh`) stays as it is. A preset line has no `--autologin` or
-`-a`, so it fails that regex, and every consumer that asks "is TTY1 passwordless?" keeps treating
-it as password login, which is correct: `dropin_enables_autologin` (`lib/common.sh`), the
-keyring warning in `configure_pam` (`lib/pam.sh`), `check_active_autologin_dropin`
-(`lib/pam.sh`), the foreign-drop-in warnings in `show_status` (`enable-autologin.sh`) and
-`disable_autologin`. A sibling constant `PRESET_USER_EXEC_RE` goes beside it in
-`lib/common.sh` for the file form, quotes included (`--skip-login` plus
-`-o[[:space:]]+'-p -- (name)'`), and only `show_status` reads it. No third return state is added to
-`dropin_enables_autologin`.
-
-### Status, doctor and reproduce args
-
-- `show_status` (`enable-autologin.sh`): its per-file loop also tracks a
-  `PRESET_USER_EXEC_RE` line in `lightxdm-autologin.conf` (a later plain `ExecStart=` resets it,
-  as for autologin). The first text line stays `enabled for <user> (<file>)` or `disabled`, which
-  these parsers read: `status_reproduce_args` (`lib/status.sh`) and `status_print_json`, `doctor_check_boot` (`lib/doctor.sh`),
-  `configure_password_login` (`lib/login-mode.sh`), `check_active_autologin_dropin` (`lib/pam.sh`), `preview_shared_uninstall` (`lib/uninstall-preview.sh`) and `main` (`uninstall.sh`). A preset adds a second line
-  `preset user <user> (<file>)`; autologin and preset never show together because they share the
-  file. `--status --json` (also in `show_status`) keeps `"state"` as the autologin answer and adds
-  `"preset_user": "<user>" | null`. Foreign preset drop-ins are not reported (they request a
-  password).
-- `install.sh --status` (`status_print_prose` (`lib/status.sh`) text, `status_print_json` JSON): the `TTY1 autologin:` row
-  prints the second line through its existing indent; the JSON `"autologin"` object adds
-  `"preset_user"`. The reproduce args (`status_reproduce_args` (`lib/status.sh`)) stay the password install command,
-  which a preset install is, and a preset adds a separate hint line
-  `bash install.sh --login-mode preset-user` (no install-time flag exists to append).
-- `--doctor` (`doctor_check_boot` (`lib/doctor.sh`)): the `Autologin` row stays `ok`, reading
-  `disabled (preset user <user>; password required)`. `auto_state` stays `disabled`, so the
-  `Return to shell` warning (in `doctor_check_boot`) still fires, which is right because a preset
-  shell is authenticated. The systemd-homed autologin hint (in `doctor_check_boot`) can name
-  `--login-mode preset-user` beside `--login-mode password`.
-- `configure_password_login` (`lib/login-mode.sh`) preview: with a preset on disk it prints
-  `TTY1 preset user: remove (<file>)` for `--login-mode password`, not "already disabled".
-
-### Risks to prove on a real VM
-
-- With `--skip-login`, agetty reads no input and cannot detect the terminal settings; the agetty
-  manual names 7-bit defaults for serial lines. The QEMU row must type a password with a non-ASCII
-  character on the virtual console.
-- After a wrong password, util-linux `login` may ask for the user name again, so the preset covers
-  the first attempt only. Record the observed behaviour in `docs/startx-autologin.md`; it is a
-  limit, not a security gap (every account still needs its password).
-
-### Follow-up items
-
-<!-- dated-record: line numbers as of the commit that wrote it -->
-This is a dated record: its line numbers are as of the commit that wrote it.
-
-Ordered; each depends on the one before it.
-
-```text
-- [ ] Add an enable-autologin.sh --preset-user writer, verifier and status field
-  - Mode: code
-  - Rationale: The writer, verifier and read-only status are the base every preset consumer reads; they share one drop-in path with autologin so the modes exclude each other and the existing removal covers presets.
-  - Evidence: enable-autologin.sh:414 writes only the autologin line; enable-autologin.sh:100-101 accept only "-o (-p )?-- \u" or --autologin; enable-autologin.sh:168 show_status reports only autologin; lib/common.sh:286 has no preset form.
-  - Surfaces: enable-autologin.sh, lib/common.sh, tests/cases/login.sh, tests/cases/uninstall.sh
-  - New Surfaces: (none)
-  - Development: Add --preset-user <username> to main/change_autologin (same name, UID, shell and owner checks; no homed warning; never --remove-keyring), a mode argument to publish_autologin writing "ExecStart=-/usr/bin/agetty --skip-login -o '-p -- <user>' --noclear %I $TERM", preset_args_re and "verify_tty1_login --preset <user>" per docs/development.md "Design: username-preset TTY1 login", acceptance of preset_args_re in the password form and in the password branch of the autologin form, PRESET_USER_EXEC_RE in lib/common.sh, the "preset user <user> (<file>)" status line and "preset_user" JSON field, and usage/help text.
-  - Acceptance: tests/cases/login.sh rows: the writer's drop-in bytes; verifier passes the lightXDM and Arch Wiki orders and rejects -n, \u, -f, --login-program, a mismatched user and an autologin line; --disable --require-password accepts a preset with a note; --status and --status --json show the preset user; a preset-to-autologin switch and back rolls back on a failed verify. tests/cases/uninstall.sh: uninstall.sh removes a preset drop-in and --keyring-only keeps it. Each new row fails with its code change reverted.
-  - Verification: bash tests/run.sh && bash lint.sh
-- [ ] Add install.sh --login-mode preset-user
-  - Mode: code
-  - Rationale: The user-facing switch reuses the password branch so PAM keyring lines are installed or kept, and only the getty step differs.
-  - Evidence: install.sh:1034 accepts only password | autologin; lib/login-mode.sh:533 always calls enable-autologin.sh --disable --require-password; lib/login-mode.sh:447 reads only the autologin status line.
-  - Surfaces: install.sh, lib/login-mode.sh, tests/cases/login.sh, tests/qemu-arch.sh, docs/startx-autologin.md, docs/installation.md
-  - New Surfaces: (none)
-  - Development: Accept preset-user at install.sh:1034 with password's --de/--keyring/--no-keyring rules (install.sh:1388 stays autologin-only) and in usage/help (install.sh:760, :864); in run_login_mode/configure_password_login call "enable-autologin.sh --preset-user <DESKTOP_USER>" in place of --disable --require-password, and print the preset line in the dry-run preview; add a <desktop>+presetuser QEMU row that types only the password, checks keyring unlock, and types a non-ASCII password; document the mode and the wrong-password behaviour the VM shows.
-  - Acceptance: tests/cases/login.sh rows for --login-mode preset-user from password and from autologin (PAM keyring lines present afterwards), --dry-run output, refusal of extra options, and --login-mode password removing a preset; rows fail with the change reverted; the QEMU row passes on one desktop.
-  - Verification: bash tests/run.sh && bash lint.sh (maintainer: bash tests/qemu-arch.sh xfce+presetuser)
-- [ ] Show the preset user in install.sh --status and --doctor
-  - Mode: code
-  - Rationale: Status and doctor must name the preset without turning it into an autologin state, so the return-to-shell warning and keyring checks stay right.
-  - Evidence: lib/status.sh:971 and :1121 know only autologin; lib/doctor.sh:1287-1365 maps everything not "enabled for" to "disabled"; lib/doctor.sh:1326 offers only --login-mode password to homed users.
-  - Surfaces: lib/status.sh, lib/doctor.sh, tests/cases/diagnostics.sh
-  - New Surfaces: (none)
-  - Development: Carry "preset_user" into the install.sh --status JSON autologin object and the text row, add the "bash install.sh --login-mode preset-user" hint beside the reproduce args, make the doctor Autologin row read "disabled (preset user <user>; password required)", and name --login-mode preset-user in the homed hint.
-  - Acceptance: tests/cases/diagnostics.sh rows for text and JSON status, the doctor row with a preset drop-in, and the Return to shell warning still firing under a preset; each fails with its change reverted.
-  - Verification: bash tests/run.sh && bash lint.sh
-```
-
-<!-- /dated-record -->
+- **One drop-in for both modes:** `publish_autologin` (`enable-autologin.sh`) writes either mode to
+  `lightxdm-autologin.conf`. They exclude each other, and `--disable`, `--login-mode password` and a full
+  uninstall remove either one. The command of a preset user is
+  `agetty --skip-login -o '-- <user>' --noclear --issue-file /etc/lightxdm/tty1.issue %I $TERM`.
+  `dropin_preset_user` (`lib/common.sh`) reads the account back from exactly this form.
+- **The picture:** `preset_user_issue` writes it beside the owner record, only when the mode is switched
+  on, so an edited one survives updates. Leaving the mode removes it.
+- **The check of the loaded command:** `verify_tty1_login --preset <user>` needs
+  `--skip-login`, one `-o -- <user>` (or `-o -p -- <user>`) and otherwise only harmless options. It refuses `-f`,
+  `\u`, `--autologin`, `--login-program` and the short `-n`. The password form accepts a preset user too and
+  names the account; the autologin form says that TTY1 still requests a password.
+- **No offline setup:** autologin can be prepared for a system that is not running. A preset user cannot:
+  without a reload and this check the switch fails and puts the old files back.
+- **No install option:** a fresh install is a password install, and one command after it switches the mode on.
+- **Checked by hand in a VM** (systemd 263, util-linux 2.42), beside the `+loginmode` test: after a wrong or empty
+  password `login` asks for the user name and the password, and the owner or another account can log in there;
+  after a logout the picture and the password prompt are back; another account can log in on TTY2 meanwhile;
+  `--login-mode password` removes both files. `login` ends after `LOGIN_TIMEOUT` seconds, which `pam_faillock`
+  does not count as a failed login. Checked only on a pseudo terminal: a password with letters outside ASCII, and
+  that the password prompt still comes without the picture file.
+- **An idle screen starts over every minute**, because `login` ends and systemd restarts the getty. `--login-pause`
+  does not help: agetty ignores it together with `--skip-login`.
 
 ## QEMU login test
 
-`bash tests/qemu-arch.sh [--strict] [--rebuild-image] [desktop | <from>:<to> | (<desktop>|<from>:<to>)+(autologin|loginmode|lightdm|relogin|recovery|fix|zsh|fish|gpg|custom|uwsm|multiuser|package) ...]` (default: `plasma xfce`) proves the whole path on a real system: it builds an Arch Linux VM image in Docker with the requested desktops' packages (rebuilt only when the package set, `tests/qemu/build-image.sh` or the harness SSH key `id_vm.pub` changes), boots one VM per desktop with KVM, runs `install.sh --de <desktop>` as a test user, reboots, types the password at the TTY1 login, and checks twice that the desktop session starts (Xorg or Wayland as expected) and that PAM unlocked the keyring without a prompt. The second login proves an existing keyring unlocks too. An argument `<from>:<to>` (optionally `+<mode>`, such as `xfce:plasma+package`) installs `<from>`, then `<to>` in the same VM and checks `<to>` (for example, `xfce:plasma` verifies that switching desktops swaps the keyring PAM lines cleanly). An argument `<desktop>+autologin` installs with `--no-keyring --autologin`, checks `enable-autologin.sh --status`, and boots twice without typing a password. An argument `<desktop>+loginmode` boots with autologin, uses `--login-mode password` to switch to password login, verifies the owner UID, getty configuration and PAM keyring unlock at login, then uses `--login-mode autologin` and boots without a password again. An argument `<desktop>+lightdm` (for example, `xfce+lightdm`) adds `lightdm` and `lightdm-gtk-greeter` to the image, enables LightDM before installation, checks that `install.sh` disables and records it, runs both password logins and keyring checks, then runs `uninstall.sh` and checks that LightDM is enabled again, the `display-manager.service` link points to `lightdm.service`, and the state file is removed. An argument `<desktop>+relogin` (or `<from>:<to>+relogin`) logs out through the desktop's session manager (Plasma, XFCE, GNOME; other desktops are logged out by force with `loginctl terminate-user`), waits until the login prompt is back while the user's other processes (for example the keyring daemon) may still run, logs in again in the same boot and repeats the session and keyring checks. An argument `<desktop>+recovery` installs with `--no-keyring --autologin`, makes the session crash immediately, and proves that auto-start pauses with `getty@tty1` still active, the paused TTY1 shell executes a command typed through QMP, `--doctor` (prose and `--json`) reports the pause as a failure, and `--session-log` prints the crash line from the real journal. Then `--resume-autostart` must refuse the broken launcher, `--recover --dry-run` and `--resume-autostart --dry-run` must change nothing, `--recover` must restore the launcher and end the pause, `--resume-autostart` must end a second pause, and ending that shell starts the desktop. An argument `<desktop>+fix` installs with a password login and, after the first login, breaks three things on purpose: it removes the launcher and lightXDM's PAM lines and enables a stand-in `lxdm.service`. `--doctor` must name each fault, `--fix --dry-run` must change nothing, `--fix --non-interactive` must end with `Doctor: PASS`, and the second login proves the keyring unlock; with `LIGHTXDM_VM_KEEP=1` the VM is kept before anything is broken. An argument `<desktop>+zsh` or `<desktop>+fish` adds that shell's package to the image, makes it the test user's login shell, gives its startup file (`~/.zprofile` or `~/.config/fish/config.fish`) a line of the user's own and installs with `--setup-shell auto`. It checks the block in that file and what `--doctor` and `--status` say about it, proves on both logins that TTY1 started the desktop through that shell's startup file, and checks that `--setup-shell remove` and, with the hook written again, `uninstall.sh` leave the user's own line. An argument `<desktop>+gpg` needs no extra package: it starts the desktop's pinentry with `--version`, checks that the `--setup-gpg` dry run plans the replacement of the user's `pinentry-program` line and writes nothing, and installs with `--setup-gpg auto --gpg-ssh --gpg-replace-pinentry`. Both logins then require `gpg_agent_display` to be `ok` in `--verify-session --json`, `SSH_AUTH_SOCK` of a desktop process to be the agent's socket and the agent's startup display to be the session's, and at the end `--setup-gpg remove` must restore the replaced line. No passphrase dialog is typed into. One VM directory holds one image, so switching between lanes with and without `+zsh` or `+fish` rebuilds it; a second `LIGHTXDM_VM_DIR` avoids that. An argument `<desktop>+custom` sets up a session lightXDM has no built-in template for, `openbox` on X11, as a fresh install through `install.sh --install-session` (the desktop of the spec only picks the packages of the image): `--list-sessions` must name its entry, the dry run must write nothing, both logins must reach the session with the keyring unlocked, and a second install between them must keep the line the user added to the template. An argument `<desktop>+uwsm` does the same on Wayland with `labwc` started through `uwsm`; `graphical-session.target` must be active after each login, a second `--uwsm` must be refused because the template exists, and no polkit agent is probed because that template starts none. A custom Wayland session without `--uwsm` has no VM lane; the stubbed cases cover it. An argument `<desktop>+multiuser` adds a second account, `tester2`, beside the machine login owner `tester`: `tester2` must have neither the `wheel` group nor sudo rights, installs its home files, is refused `--pam-only` and `--login-mode`, logs in between two logins of the owner and uninstalls again, and after each of its steps the checksums of `/etc/pam.d/login` and of the owner and keyring records in `/etc/lightxdm` must equal those from before; at the end the owner's `uninstall.sh` must remove the owner record and the keyring lines. With `LIGHTXDM_VM_KEEP=1` that VM is kept after the second account's login, and `gnome+multiuser` and `lxqt+multiuser` are not covered. An argument `<desktop>+package` tests the AUR package instead of the copied tree: it builds `lightxdm` from the tracked files (staged or not) with `aurgen --build-only local` in a temporary clone, so `aur/` stays untouched (it needs `aurgen` and `makepkg`), installs it with `pacman -U`, checks the post-install and post-upgrade notes, sets up with `lightxdm-install --de <desktop>`, runs both logins, then `lightxdm-update` and a third login, and ends with `sudo lightxdm-uninstall` and `pacman -R lightxdm`. VM disks are opened with `-snapshot`, so every run starts from the same clean image.
+`bash tests/qemu-arch.sh [--strict] [--rebuild-image] [desktop | <from>:<to> | (<desktop>|<from>:<to>)+(autologin|loginmode|lightdm|relogin|recovery|fix|zsh|fish|gpg|custom|uwsm|multiuser|package) ...]` (default: `plasma xfce`) proves the whole path on a real system: it builds an Arch Linux VM image in Docker with the requested desktops' packages (rebuilt only when the package set, `tests/qemu/build-image.sh` or the harness SSH key `id_vm.pub` changes), boots one VM per desktop with KVM, runs `install.sh --de <desktop>` as a test user, reboots, types the password at the TTY1 login, and checks twice that the desktop session starts (Xorg or Wayland as expected) and that PAM unlocked the keyring without a prompt. The second login proves an existing keyring unlocks too. An argument `<from>:<to>` (optionally `+<mode>`, such as `xfce:plasma+package`) installs `<from>`, then `<to>` in the same VM and checks `<to>` (for example, `xfce:plasma` verifies that switching desktops swaps the keyring PAM lines cleanly). An argument `<desktop>+autologin` installs with `--no-keyring --autologin`, checks `enable-autologin.sh --status`, and boots twice without typing a password. An argument `<desktop>+loginmode` boots with autologin, uses `--login-mode password` to switch to password login, verifies the owner UID, getty configuration and PAM keyring unlock at login, repeats the login and the keyring check with `--login-mode preset-user` (it types only the password and saves the screen before that as `preset-user-prompt.png`), then uses `--login-mode autologin` and boots without a password again. An argument `<desktop>+lightdm` (for example, `xfce+lightdm`) adds `lightdm` and `lightdm-gtk-greeter` to the image, enables LightDM before installation, checks that `install.sh` disables and records it, runs both password logins and keyring checks, then runs `uninstall.sh` and checks that LightDM is enabled again, the `display-manager.service` link points to `lightdm.service`, and the state file is removed. An argument `<desktop>+relogin` (or `<from>:<to>+relogin`) logs out through the desktop's session manager (Plasma, XFCE, GNOME; other desktops are logged out by force with `loginctl terminate-user`), waits until the login prompt is back while the user's other processes (for example the keyring daemon) may still run, logs in again in the same boot and repeats the session and keyring checks. An argument `<desktop>+recovery` installs with `--no-keyring --autologin`, makes the session crash immediately, and proves that auto-start pauses with `getty@tty1` still active, the paused TTY1 shell executes a command typed through QMP, `--doctor` (prose and `--json`) reports the pause as a failure, and `--session-log` prints the crash line from the real journal. Then `--resume-autostart` must refuse the broken launcher, `--recover --dry-run` and `--resume-autostart --dry-run` must change nothing, `--recover` must restore the launcher and end the pause, `--resume-autostart` must end a second pause, and ending that shell starts the desktop. An argument `<desktop>+fix` installs with a password login and, after the first login, breaks three things on purpose: it removes the launcher and lightXDM's PAM lines and enables a stand-in `lxdm.service`. `--doctor` must name each fault, `--fix --dry-run` must change nothing, `--fix --non-interactive` must end with `Doctor: PASS`, and the second login proves the keyring unlock; with `LIGHTXDM_VM_KEEP=1` the VM is kept before anything is broken. An argument `<desktop>+zsh` or `<desktop>+fish` adds that shell's package to the image, makes it the test user's login shell, gives its startup file (`~/.zprofile` or `~/.config/fish/config.fish`) a line of the user's own and installs with `--setup-shell auto`. It checks the block in that file and what `--doctor` and `--status` say about it, proves on both logins that TTY1 started the desktop through that shell's startup file, and checks that `--setup-shell remove` and, with the hook written again, `uninstall.sh` leave the user's own line. An argument `<desktop>+gpg` needs no extra package: it starts the desktop's pinentry with `--version`, checks that the `--setup-gpg` dry run plans the replacement of the user's `pinentry-program` line and writes nothing, and installs with `--setup-gpg auto --gpg-ssh --gpg-replace-pinentry`. Both logins then require `gpg_agent_display` to be `ok` in `--verify-session --json`, `SSH_AUTH_SOCK` of a desktop process to be the agent's socket and the agent's startup display to be the session's, and at the end `--setup-gpg remove` must restore the replaced line. No passphrase dialog is typed into. One VM directory holds one image, so switching between lanes with and without `+zsh` or `+fish` rebuilds it; a second `LIGHTXDM_VM_DIR` avoids that. An argument `<desktop>+custom` sets up a session lightXDM has no built-in template for, `openbox` on X11, as a fresh install through `install.sh --install-session` (the desktop of the spec only picks the packages of the image): `--list-sessions` must name its entry, the dry run must write nothing, both logins must reach the session with the keyring unlocked, and a second install between them must keep the line the user added to the template. An argument `<desktop>+uwsm` does the same on Wayland with `labwc` started through `uwsm`; `graphical-session.target` must be active after each login, a second `--uwsm` must be refused because the template exists, and no polkit agent is probed because that template starts none. A custom Wayland session without `--uwsm` has no VM lane; the stubbed cases cover it. An argument `<desktop>+multiuser` adds a second account, `tester2`, beside the machine login owner `tester`: `tester2` must have neither the `wheel` group nor sudo rights, installs its home files, is refused `--pam-only` and `--login-mode`, logs in between two logins of the owner and uninstalls again, and after each of its steps the checksums of `/etc/pam.d/login` and of the owner and keyring records in `/etc/lightxdm` must equal those from before; at the end the owner's `uninstall.sh` must remove the owner record and the keyring lines. With `LIGHTXDM_VM_KEEP=1` that VM is kept after the second account's login, and `gnome+multiuser` and `lxqt+multiuser` are not covered. An argument `<desktop>+package` tests the AUR package instead of the copied tree: it builds `lightxdm` from the tracked files (staged or not) with `aurgen --build-only local` in a temporary clone, so `aur/` stays untouched (it needs `aurgen` and `makepkg`), installs it with `pacman -U`, checks the post-install and post-upgrade notes, sets up with `lightxdm-install --de <desktop>`, runs both logins, then `lightxdm-update` and a third login, and ends with `sudo lightxdm-uninstall` and `pacman -R lightxdm`. VM disks are opened with `-snapshot`, so every run starts from the same clean image.
 
 Every booted login also runs lightXDM's own diagnostics (`session_checks()` in `tests/qemu/vmtest.py`; `+package` runs them as `lightxdm-install`). `install.sh --verify-session` and `--verify-session --json` run through `run_in_session()` as a short-lived unit of the user's systemd manager (`systemd-run --user`) that is given the variables of the TTY1 desktop session; polkit counts such a unit as part of that session. `run_in_session()` takes those variables from the session's own processes and the Wayland socket, never from the user manager, whose own copy is one of the things `--verify-session` checks. The report must have `ok` true, TTY `tty1`, the expected session type, and the checks `power_off`, `activation_display` and `keyring` passing (`keyring` is `skip` with autologin). `install.sh --doctor` and `--doctor --json` run as the test user in a plain login shell and must report `healthy` true and `issues == 0`; warnings do not fail the run and go to `driver.log`. The first login after the install (`login1`; `+recovery` has none) also proves `--sync-env`: the test removes `WAYLAND_DISPLAY` or `DISPLAY` from the user manager, checks that `--verify-session --sync-env --dry-run` names the repair and changes nothing, and that the live `--verify-session --sync-env` restores the variable.
 

@@ -8,8 +8,8 @@ Boots <vm-dir>/root.img with -snapshot (the image stays unchanged), copies the r
 working tree into the VM, runs install.sh --de <desktop> as user 'tester' (or <from> then
 <to> when given <from>:<to>), reboots, types the login at the TTY1 getty through QMP, and
 checks the desktop session twice (the second login proves PAM unlocks an existing keyring).
-With +loginmode it boots with autologin, switches to password login and checks PAM keyring unlock,
-then switches back to autologin and boots again.
+With +loginmode it boots with autologin, switches to password login and checks PAM keyring unlock, does the same
+with a preset user, whose login needs only the password, then switches back to autologin and boots again.
 With +fix it breaks the launcher, lightXDM's PAM lines and the display manager state after the first
 login, repairs them with install.sh --fix and proves the repair with the second login.
 With +zsh or +fish that shell is the user's login shell: install.sh --setup-shell auto adds the TTY1
@@ -79,6 +79,8 @@ LXQT_SEED = "[General]\nwindow_manager=openbox\n"
 # getty@tty1 is active during the whole session, because login runs inside that unit, and also before agetty runs
 # (Type=idle). Only agetty reads a typed user name.
 LOGIN_PROMPT = "pgrep -x -t tty1 agetty"
+# With a preset user agetty hands TTY1 over to login at once.
+PRESET_PROMPT = "pgrep -x -t tty1 login"
 RECOVERY_PROBE = "lightxdm-recovery-probe: the session launcher failed on purpose"
 # The missing command makes --resume-autostart refuse this launcher on Wayland too, where a plain "exit 1" passes its
 # check. The shell's own error names the path but never holds the whole probe line.
@@ -351,7 +353,7 @@ def boot(port_lock):
                                 env={**os.environ, "TMPDIR": RUN})
 
 
-def reboot_and_login(qmp, tag, *, autologin=False):
+def reboot_and_login(qmp, tag, *, autologin=False, preset=False):
     try:
         rc, out, err = ssh("cat /proc/sys/kernel/random/boot_id", timeout=15)
         old_id = out.strip()
@@ -398,12 +400,16 @@ def reboot_and_login(qmp, tag, *, autologin=False):
         return False
     if autologin:
         return True
-    if not poll_ssh(LOGIN_PROMPT, getty_end - time.monotonic(), interval=1):
-        check(f"{tag}: TTY1 login is ready", False, f"no agetty waits on tty1 within {getty_timeout}s")
+    if not poll_ssh(PRESET_PROMPT if preset else LOGIN_PROMPT, getty_end - time.monotonic(), interval=1):
+        check(f"{tag}: TTY1 login is ready", False,
+              f"no {'login' if preset else 'agetty'} waits on tty1 within {getty_timeout}s")
         return False
     time.sleep(3)
-    qmp.type(USER + "\n")
-    time.sleep(3)
+    if preset:
+        qmp.checked_cmd("screendump", filename=os.path.join(RUN, f"{tag}-prompt.png"), format="png")
+    else:
+        qmp.type(USER + "\n")
+        time.sleep(3)
     qmp.type(PASSWORD + "\n")
     log(f"{tag}: typed the TTY1 login")
     return True
@@ -1056,6 +1062,15 @@ def loginmode_checks(qmp):
     if not (disabled and password_getty) or not reboot_and_login(qmp, "password"):
         return
     session_checks("password", qmp)
+    if not install_as_user(f"--login-mode preset-user --non-interactive --de {TARGET}",
+                           "login-mode-preset-user.log", timeout=120):
+        return
+    rc, out, err = ssh(f"bash /home/{USER}/lightXDM/enable-autologin.sh --status")
+    preset = rc == 0 and out.startswith(f"disabled\npreset user {USER} (")
+    check(f"preset-user: enable-autologin.sh --status names {USER}", preset, (out + err).strip())
+    if not preset or not reboot_and_login(qmp, "preset-user", preset=True):
+        return
+    session_checks("preset-user", qmp)
     if not install_as_user("--login-mode autologin --non-interactive", "login-mode-autologin.log", timeout=120):
         return
     if reboot_and_login(qmp, "autologin", autologin=True):

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2025-2026 Eser KUBALI
 # SPDX-License-Identifier: GPL-3.0-or-later
-# enable-autologin.sh: Enable or disable TTY1 autologin for a user using systemd override
+# enable-autologin.sh: Turn TTY1 autologin, or a login that asks only for one user's password, on or off with a systemd override
 set -e
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -11,22 +11,26 @@ OVERRIDE_DIR="${OVERRIDE_DIR:-/etc/systemd/system/getty@tty1.service.d}"
 OVERRIDE_FILE="$OVERRIDE_DIR/lightxdm-autologin.conf"
 LEGACY_OVERRIDE_FILE="$OVERRIDE_DIR/override.conf"
 LOGIN_FILE="${LOGIN_FILE:-/etc/pam.d/login}"
+# The picture above the password prompt of --preset-user
+ISSUE_FILE="${MACHINE_OWNER_FILE%/*}/tty1.issue"
 
 usage() {
-  echo "Usage: sudo bash $0 <username> | --disable [--require-password]; bash $0 --status [--json] | -h | --help" >&2
+  echo "Usage: sudo bash $0 <username> | --preset-user <username> | --disable [--require-password]; bash $0 --status [--json] | -h | --help" >&2
   exit 1
 }
 
 show_help() {
   cat <<EOF
-Usage: sudo bash $0 <username> | --disable [--require-password]; bash $0 --status [--json] | -h | --help
+Usage: sudo bash $0 <username> | --preset-user <username> | --disable [--require-password]; bash $0 --status [--json] | -h | --help
 
-Turn passwordless TTY1 autologin on or off (changes apply at the next login or reboot).
-Run changes from the machine login owner's account. Autologin can target that account.
+Turn passwordless TTY1 autologin, or a TTY1 login that asks only for the password, on or off
+(changes apply at the next login or reboot).
+Run changes from the machine login owner's account. Both can target that account.
   <username>  log <username> in on TTY1 without a password
-  --disable   remove lightXDM's autologin drop-in
+  --preset-user <username>  show a picture of Tux on TTY1 and ask only for the password of <username>
+  --disable   remove lightXDM's drop-in, so that TTY1 asks for the user name and the password
   --require-password  with --disable, verify the loaded TTY1 login command after reloading systemd
-  --status    show whether autologin is enabled; read-only, no sudo needed
+  --status    show whether autologin or a preset user is enabled; read-only, no sudo needed
   --json      with --status, print the read-only status as structured JSON on stdout
   -h, --help  show this help
 EOF
@@ -71,8 +75,13 @@ warn_keyring_unlock() {
   fi
 }
 
+# Check the loaded TTY1 login command: no argument expects a password login, <user> autologin,
+# and --preset <user> a login that asks only for the password of <user>.
 verify_tty1_login() {
-  local want_user="${1:-}"
+  local want_user="${1:-}" want_preset="" preset_user="" preset_args_re
+  if [[ "$want_user" == --preset ]]; then
+    want_preset="$2" want_user=""
+  fi
   local unit=getty@tty1.service properties line name value load_state="" fragment="" dropins query_ok=1 LC_ALL=C
   local -a starts=()
   properties="$(systemctl show --all --property=LoadState,FragmentPath,DropInPaths,ExecStart "$unit")" || query_ok=0
@@ -103,13 +112,26 @@ verify_tty1_login() {
   local auto_flag='(--autologin[ =]|-a )([^-[:space:]][^[:space:]]*)'
   # shellcheck disable=SC2016  # the term pattern matches a literal $TERM or ${TERM} argument
   local speed='[0-9]+(,[0-9]+)*' term='(\$TERM|\$\{TERM\}|[[:alnum:]][[:alnum:]_.+-]*)'
+  # agetty hands the preset name to login, which asks for the password. A -f there would skip it, and so could a
+  # variable: systemd prints its name and splits its value into arguments.
+  local preset_option='--(skip-login|noclear|noreset|noissue|keep-baud|issue-file[ =][^-$[:space:]][^$[:space:]]*)'
   local port='(-|tty1|%I)' pw_args_re auto_args_re args="" effective_user="" is_password=0
   pw_args_re="^($pw_option )*(($speed )?$port|$port $speed)( $term)?$"
   auto_args_re="^($auto_option )*$auto_flag ($auto_option )*(($speed )?$port|$port $speed)( $term)?$"
+  preset_args_re="^($preset_option )*-o (-p )?-- ([^-\$[:space:]\\\\][^\$[:space:]]*) ($preset_option )*(($speed )?$port|$port $speed)( $term)?$"
   if [[ $query_ok -eq 1 && "$load_state" == loaded && -v dropins && ${#starts[@]} -eq 1 && ${starts[0]} =~ $exec_re ]]; then
     args="${BASH_REMATCH[2]}"
-    if [[ -z "$want_user" ]]; then
+    # No option value may start with a dash there, so the word is the option itself and not part of a path or a name.
+    if [[ " $args" == *" --skip-login "* && "$args" =~ $preset_args_re ]]; then
+      preset_user="${BASH_REMATCH[4]}"
+    fi
+    if [[ -n "$want_preset" ]]; then
+      [[ "$preset_user" != "$want_preset" ]] || return 0
+    elif [[ -z "$want_user" ]]; then
       if [[ "$args" =~ $pw_args_re ]]; then
+        return 0
+      elif [[ -n "$preset_user" ]]; then
+        echo "Note: $unit asks only for the password of $preset_user." >&2
         return 0
       fi
     elif [[ "$args" =~ $auto_args_re && "ExecStart= $args" =~ $AUTOLOGIN_EXEC_RE ]]; then
@@ -117,12 +139,20 @@ verify_tty1_login() {
       if [[ "$effective_user" == "$want_user" ]]; then
         return 0
       fi
-    elif [[ "$args" =~ $pw_args_re ]]; then
+    elif [[ "$args" =~ $pw_args_re || -n "$preset_user" ]]; then
       is_password=1
     fi
   fi
 
-  if [[ -z "$want_user" ]]; then
+  if [[ -n "$want_preset" ]]; then
+    if [[ $query_ok -ne 1 ]]; then
+      echo "Error: Cannot verify the TTY1 login of $want_preset because systemctl could not inspect $unit." >&2
+    elif [[ -n "$preset_user" ]]; then
+      echo "Error: The effective ExecStart of $unit asks for the password of $preset_user instead of $want_preset." >&2
+    else
+      echo "Error: The effective ExecStart of $unit does not ask only for the password of $want_preset." >&2
+    fi
+  elif [[ -z "$want_user" ]]; then
     if [[ $query_ok -ne 1 ]]; then
       echo "Error: Cannot verify TTY1 password login because systemctl could not inspect $unit." >&2
     elif [[ "ExecStart=${starts[*]}" =~ $AUTOLOGIN_EXEC_RE ]]; then
@@ -169,7 +199,7 @@ verify_tty1_login() {
 show_status() {
   local json_mode=0
   [[ "${1:-}" == "--json" ]] && json_mode=1
-  local file line status_file="" target_user="" reset_file="" foreign_autologin=0 any_unreadable=0 LC_ALL=C
+  local file line status_file="" target_user="" preset_user="" reset_file="" foreign_autologin=0 any_unreadable=0 LC_ALL=C
   local -a warnings=() notes=() dropin_files=()
   local LOGIN_KEYRING_STATE="false" LOGIN_KEYRING_NOTE="" LOGIN_KEYRING_WARNING=""
   if [[ -d "$OVERRIDE_DIR" && ! ( -r "$OVERRIDE_DIR" && -x "$OVERRIDE_DIR" ) ]]; then
@@ -205,12 +235,14 @@ show_status() {
       fi
     done < "$file"
   done
+  preset_user="$(dropin_preset_user "$OVERRIDE_FILE")" || true
   if [[ $json_mode -eq 0 ]]; then
     if [[ -n "$status_file" ]]; then
       echo "enabled for $target_user ($status_file)"
     else
       echo "disabled"
     fi
+    [[ -z "$preset_user" ]] || echo "preset user $preset_user ($OVERRIDE_FILE)"
   fi
   if [[ -n "$status_file" ]]; then
     local account_problem="" account_rc=0
@@ -250,9 +282,10 @@ show_status() {
       [[ $json_mode -eq 0 ]] && echo "$foreign_warn"
       foreign_autologin=1
     fi
-    if [[ -n "$status_file" && "$file" > "$status_file" ]] &&
+    if [[ -n "$status_file$preset_user" && "$file" > "${status_file:-$OVERRIDE_FILE}" ]] &&
       grep -Eq '^[[:space:]]*ExecStart[[:space:]]*=' "$file"; then
       local override_warn="Warning: $file overrides autologin with a later ExecStart= setting."
+      [[ -n "$status_file" ]] || override_warn="Warning: $file overrides the preset user with a later ExecStart= setting."
       warnings+=("$override_warn")
       [[ $json_mode -eq 0 ]] && echo "$override_warn"
     fi
@@ -281,6 +314,7 @@ show_status() {
     printf '  "state": %s,\n' "$(json_str "$state_label")"
     printf '  "user": %s,\n' "$(json_str_or_null "$json_user")"
     printf '  "file": %s,\n' "$(json_str_or_null "$json_file")"
+    printf '  "preset_user": %s,\n' "$(json_str_or_null "$preset_user")"
     printf '  "override_dir": %s,\n' "$(json_str "$OVERRIDE_DIR")"
     printf '  "login_file": %s,\n' "$(json_str "$LOGIN_FILE")"
     printf '  "keyring_configured": %s,\n' "$LOGIN_KEYRING_STATE"
@@ -318,16 +352,29 @@ validate_override_paths() {
   fi
 }
 
+# The word starts the message, because an edited picture goes too.
+remove_tty1_picture() {
+  [[ -e "$ISSUE_FILE" || -L "$ISSUE_FILE" ]] || return 0
+  echo "$1 the TTY1 picture $ISSUE_FILE..."
+  rm -f -- "$ISSUE_FILE"
+}
+
 disable_autologin() {
-  local require_password="$1"
+  local require_password="$1" preset_user=""
   validate_override_paths 0 || exit 1
-  echo "Disabling TTY1 autologin..."
+  if preset_user="$(dropin_preset_user "$OVERRIDE_FILE")"; then
+    echo "Removing the preset user $preset_user from the TTY1 login..."
+  else
+    echo "Disabling TTY1 autologin..."
+  fi
   local removed=0
   if [[ -f "$OVERRIDE_FILE" || -L "$OVERRIDE_FILE" ]]; then
-    echo "Removing autologin drop-in..."
+    [[ -n "$preset_user" ]] || echo "Removing autologin drop-in..."
     rm -f "$OVERRIDE_FILE"
     removed=1
   fi
+  # Nothing shows a picture that stays behind.
+  remove_tty1_picture Removing || true
   if [[ -f "$LEGACY_OVERRIDE_FILE" || -L "$LEGACY_OVERRIDE_FILE" ]]; then
     if is_legacy_autologin_override "$LEGACY_OVERRIDE_FILE"; then
       echo "Removing legacy autologin override..."
@@ -361,13 +408,17 @@ disable_autologin() {
     echo "No lightXDM autologin drop-in found; nothing to remove."
     return 0
   fi
-  echo "Autologin disabled. Change will take effect at the next login or reboot."
+  if [[ -n "$preset_user" ]]; then
+    echo "TTY1 asks for the user name again. Change will take effect at the next login or reboot."
+  else
+    echo "Autologin disabled. Change will take effect at the next login or reboot."
+  fi
   return 0
 }
 
 autologin_is_offline() {
   # Standalone enable also supports preparing an offline system.
-  [[ "${1:-}" != --remove-keyring && ! -d "${SYSTEMD_RUN_DIR:-/run/systemd/system}" ]]
+  [[ -z "${1:-}" && ! -d "${SYSTEMD_RUN_DIR:-/run/systemd/system}" ]]
 }
 
 reload_autologin() {
@@ -419,8 +470,10 @@ finish_autologin_switch() {
     }
   fi
   if [[ $rc -ne 0 && $restore_count -gt 0 && $getty_restored -eq 1 ]]; then
-    if ! reload_autologin "$cleanup"; then
+    if ! reload_autologin "$mode"; then
       echo "Error: Autologin rollback failed to reload the previous getty configuration." >&2
+    elif [[ $restored -eq 1 && "$mode" == --preset-user ]]; then
+      echo "The switch to a preset user did not complete; everything it had changed is back as it was." >&2
     elif [[ $restored -eq 1 ]]; then
       # Autologin may still be on from before, and a fresh install has changed more than this function puts back.
       echo "The switch to autologin did not complete; everything it had changed is back as it was." >&2
@@ -428,10 +481,28 @@ finish_autologin_switch() {
   fi
 }
 
+# agetty shows this above the password prompt. It turns \e{...} into colors, \n into the host name and \\ into a backslash.
+preset_user_issue() {
+  sed "s/ACCOUNT/$1/" <<'EOF'
+
+              \e{bold}.---.\e{reset}
+             \e{bold}/ o o \\\e{reset}
+             \e{bold}\\\e{reset}  \e{yellow}v\e{reset}  \e{bold}/\e{reset}
+            \e{bold}/ '---' \\\e{reset}          \e{bold}lightXDM\e{reset}
+           \e{bold}/ |     | \\\e{reset}         ACCOUNT on \n
+          \e{bold}(  |     |  )\e{reset}        other accounts: Ctrl+Alt+F2
+           \e{bold}\\_|     |_/\e{reset}
+            \e{yellow}(_)\e{reset}\e{bold}---\e{reset}\e{yellow}(_)\e{reset}
+
+EOF
+}
+
+# Turn on autologin for $1, or, with --preset-user as $2, a login that asks only for the password of $1.
+# --remove-keyring, for a switch to autologin, also removes the keyring lines from PAM.
 publish_autologin() (
-  local user="$1" cleanup="${2:-}" staged_override="" file dir saved pam_backup="" pam_target="$LOGIN_FILE"
-  local remove_legacy=0 restore_count=0 created_dir=0 unproven_lines=""
-  local paths=("$OVERRIDE_FILE") snapshots=()
+  local user="$1" mode="${2:-}" staged_override="" file dir saved pam_backup="" pam_target="$LOGIN_FILE"
+  local remove_legacy=0 restore_count=0 created_dir=0 unproven_lines="" verify_args=("$1")
+  local paths=("$OVERRIDE_FILE" "$ISSUE_FILE") snapshots=()
   umask 022
   trap 'finish_autologin_switch "$?"' EXIT
   trap 'exit 1' HUP INT TERM
@@ -441,14 +512,20 @@ publish_autologin() (
     mkdir -p -m 755 -- "$OVERRIDE_DIR" || return 1
   fi
   staged_override="$(mktemp "$OVERRIDE_DIR/.lightxdm-autologin.conf.XXXXXX")" || return 1
-  printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin %s --noclear %%I \$TERM\n" "$user" >"$staged_override" || return 1
+  if [[ "$mode" == --preset-user ]]; then
+    verify_args=(--preset "$user")
+    printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --skip-login -o '-- %s' --noclear --issue-file %s %%I \$TERM\n" \
+      "$user" "$ISSUE_FILE" >"$staged_override" || return 1
+  else
+    printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin %s --noclear %%I \$TERM\n" "$user" >"$staged_override" || return 1
+  fi
   chmod 644 -- "$staged_override" || return 1
 
   if is_legacy_autologin_override "$LEGACY_OVERRIDE_FILE"; then
     paths+=("$LEGACY_OVERRIDE_FILE")
     remove_legacy=1
   fi
-  if [[ "$cleanup" == --remove-keyring ]]; then
+  if [[ "$mode" == --remove-keyring ]]; then
     # The installer loads the uninstall helpers for this switch.
     check_state_file_parents "$MACHINE_OWNER_FILE" || return 1
     check_state_file_parents "$PAM_KEYRING_STATE" || return 1
@@ -475,29 +552,36 @@ publish_autologin() (
     fi
   done
 
-  restore_count=1
+  restore_count=2
   mv -Tf -- "$staged_override" "$OVERRIDE_FILE" || return 1
+  if [[ "$mode" == --preset-user ]]; then
+    # Removed first, because the snapshot can be a hard link to the old picture.
+    remove_tty1_picture Replacing || return 1
+    preset_user_issue "$user" >"$ISSUE_FILE" || return 1
+  else
+    remove_tty1_picture Removing || return 1
+  fi
   if [[ $remove_legacy -eq 1 ]]; then
-    restore_count=2
+    restore_count=3
     echo "Removing legacy autologin override..."
     rm -f -- "$LEGACY_OVERRIDE_FILE" || return 1
   fi
-  if [[ "$cleanup" == --remove-keyring ]]; then
+  if [[ "$mode" == --remove-keyring ]]; then
     restore_count=${#paths[@]}
     # Judged first, as in uninstall.sh: uninstall_login_pam removes a backup it has restored.
     unproven_lines="$(unproven_keyring_lines_warning "$pam_backup" keeps)"
     uninstall_login_pam 1 "$pam_backup" || return 1
   fi
-  if ! reload_autologin "$cleanup"; then
-    echo "Error: Could not reload the TTY1 autologin configuration." >&2
+  if ! reload_autologin "$mode"; then
+    echo "Error: Could not reload the TTY1 login configuration." >&2
     return 1
   fi
-  if ! autologin_is_offline "$cleanup"; then
-    verify_tty1_login "$user" || return 1
+  if ! autologin_is_offline "$mode"; then
+    verify_tty1_login "${verify_args[@]}" || return 1
   fi
   if [[ -n "$unproven_lines" ]]; then
     echo "$unproven_lines" >&2
-  elif [[ "$cleanup" == --remove-keyring ]]; then
+  elif [[ "$mode" == --remove-keyring ]]; then
     warn_remaining_keyring_pam
   fi
 )
@@ -537,6 +621,8 @@ main() {
 
   if [[ $# -eq 1 && -n "$1" ]] || [[ $# -eq 2 && "$1" == "--disable" && "$2" == "--require-password" ]]; then
     change_autologin "$@"
+  elif [[ $# -eq 2 && "$1" == "--preset-user" && -n "$2" && "$2" != -* ]]; then
+    change_autologin "$2" --preset-user
   else
     usage
   fi
@@ -574,16 +660,17 @@ change_autologin() {
   local target_user
   target_user="$1"
 
-  local account_problem="" account_rc=0 pw_uid=""
+  local account_problem="" account_rc=0 pw_uid="" refusal="Refusing to enable autologin"
+  [[ "${2:-}" != --preset-user ]] || refusal="Refusing to set a preset user"
   autologin_account_problem "$target_user" account_problem pw_uid || account_rc=$?
   if [[ $account_rc -ne 0 ]]; then
     if [[ $account_rc -eq 2 ]]; then
-      echo "Refusing to enable autologin: $account_problem"
+      echo "$refusal: $account_problem"
       exit 1
     fi
     case "$account_problem" in
       "is root (UID 0)")
-        echo "Refusing to enable autologin for root (UID 0)."
+        echo "$refusal for root (UID 0)."
         ;;
       "has non-interactive shell "*)
         echo "User '$target_user' $account_problem."
@@ -598,12 +685,16 @@ change_autologin() {
   require_machine_owner "$pw_uid" "$actor_uid" || return 1
   check_tty1_getty || return 1
 
-  if command -v homectl >/dev/null 2>&1 && homectl inspect "$target_user" >/dev/null 2>&1; then
+  if [[ "${2:-}" != --preset-user ]] && command -v homectl >/dev/null 2>&1 && homectl inspect "$target_user" >/dev/null 2>&1; then
     echo "Warning: account '$target_user' is managed by systemd-homed; its home may not unlock with passwordless autologin." >&2
   fi
 
   validate_override_paths 1 || exit 1
   publish_autologin "$target_user" "${2:-}" || return 1
+  if [[ "${2:-}" == --preset-user ]]; then
+    echo "TTY1 asks only for the password of $target_user. Change will take effect at the next login or reboot."
+    return 0
+  fi
   if autologin_is_offline "${2:-}"; then
     local drop_in LC_ALL=C
     for drop_in in "$OVERRIDE_DIR"/*.conf; do

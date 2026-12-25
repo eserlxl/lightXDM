@@ -1607,6 +1607,29 @@ class VmPhaseHelpersTests(unittest.TestCase):
             self.assertTrue(vmtest.reboot_and_login(qmp, "login1", autologin=True))
         qmp.type.assert_not_called()
 
+    def test_preset_user_login_types_only_the_password_once_login_runs(self):
+        for prompt, typed in ((0, [mock.call(vmtest.PASSWORD + "\n")]), (1, [])):
+            with self.subTest(prompt=prompt):
+                self._use_spec("xfce+loginmode")
+                boot_ids = iter(("before", "after"))
+                qmp = mock.Mock()
+                guest = _LaneGuest({
+                    "/random/boot_id": lambda cmd, stdin: (0, next(boot_ids), ""),
+                    "systemctl reboot": (0, "", ""),
+                    "systemctl is-active getty@tty1": (0, "active\n", ""),
+                    "pgrep -x -t tty1 login": (prompt, "", ""),
+                })
+                with mock.patch("vmtest.ssh", guest), _stub_clock():
+                    self.assertEqual(vmtest.reboot_and_login(qmp, "preset-user", preset=True), prompt == 0)
+                self.assertEqual(qmp.type.call_args_list, typed)
+                if prompt == 0:
+                    qmp.checked_cmd.assert_called_once_with(
+                        "screendump", filename=os.path.join(vmtest.RUN, "preset-user-prompt.png"), format="png")
+                else:
+                    self.assertEqual(
+                        vmtest.results[-1],
+                        "FAIL: xfce+loginmode: preset-user: TTY1 login is ready (no login waits on tty1 within 120s)")
+
     def test_reboot_and_login_fails_without_a_new_boot_id(self):
         for reply, detail in (((0, "boot-1\n", ""), "boot id did not change"),
                               ((0, "\n", ""), "empty boot id"),
@@ -2843,6 +2866,24 @@ class VmPhaseHelpersTests(unittest.TestCase):
                                  [f"FAIL: xfce+loginmode: password: {name}" for name in names])
                 self.assertEqual(login_mock.called, login)
 
+    def test_loginmode_boots_a_preset_user_only_when_the_status_names_it(self):
+        lines = "auth [default=ignore] pam_gnome_keyring.so\nsession optional pam_gnome_keyring.so auto_start\n"
+        for second, boots in (((0, "disabled\npreset user tester (/x)\n", ""), ["password", "preset-user"]),
+                              ((0, "disabled\n", ""), ["password"]),
+                              ((0, "disabled\npreset user other (/x)\n", ""), ["password"]),
+                              ((1, "disabled\npreset user tester (/x)\n", ""), ["password"])):
+            with self.subTest(second=second):
+                self._use_spec("xfce+loginmode")
+                status = iter([(0, "disabled\n", ""), second])
+                guest = _LaneGuest({"--login-mode": (0, "", ""), "cmp - /etc/lightxdm/owner-uid": (0, "", ""),
+                                    "enable-autologin.sh --status": lambda cmd, stdin: next(status),
+                                    "systemctl show -p ExecStart": (0, "/usr/bin/agetty tty1\n", ""),
+                                    "cat /etc/pam.d/login": (0, lines, "")})
+                with mock.patch("vmtest.ssh", guest), mock.patch("vmtest.session_checks"), \
+                        mock.patch("vmtest.reboot_and_login", side_effect=[True, False]) as login_mock:
+                    vmtest.loginmode_checks(mock.Mock())
+                self.assertEqual([call.args[1] for call in login_mock.call_args_list], boots)
+
 
 class MainModeOrchestrationTests(unittest.TestCase):
     def setUp(self):
@@ -3532,7 +3573,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
         with open(vmtest.RESULT, encoding="utf-8") as f:
             self.assertEqual(f.read().splitlines()[-1], "DONE pass=6 fail=1 kept")
 
-    def test_main_loginmode_boots_with_autologin_password_then_autologin(self):
+    def test_main_loginmode_boots_with_autologin_password_preset_user_then_autologin(self):
         installer = "su - tester -s /bin/bash -c 'bash /home/tester/lightXDM/install.sh "
         for desktop, module, option, collection in (
             ("xfce", "pam_gnome_keyring.so", "auto_start", "login"),
@@ -3556,12 +3597,12 @@ class MainModeOrchestrationTests(unittest.TestCase):
                     elif cmd == "systemctl reboot":
                         steps.append("reboot")
                         boot_id += 1
-                        session.keyring = "ok" if boot_id == 2 else "skip"  # only the password login unlocks it
+                        session.keyring = "ok" if boot_id in (2, 3) else "skip"  # only a typed password unlocks it
                     elif cmd == "systemctl is-active getty@tty1":
                         return (0, "active\n", "")
                     elif cmd == "bash /home/tester/lightXDM/enable-autologin.sh --status":
                         steps.append("autologin status")
-                        return (0, "enabled for tester\n" if boot_id == 0 else "disabled\n", "")
+                        return (0, ("enabled for tester\n", "disabled\n", "disabled\npreset user tester (/x)\n")[boot_id], "")
                     elif cmd == "set -o pipefail; id -u tester | cmp - /etc/lightxdm/owner-uid":
                         steps.append("owner UID")
                     elif cmd == "systemctl show -p ExecStart --value getty@tty1.service":
@@ -3610,6 +3651,8 @@ class MainModeOrchestrationTests(unittest.TestCase):
                     f"{installer}--login-mode password --non-interactive --de {desktop}' 2>&1",
                     "owner UID", "autologin status", "getty ExecStart", "PAM lines",
                     "reboot", vmtest.USER + "\n", vmtest.PASSWORD + "\n", "TTY1 session", "keyring unlock",
+                    f"{installer}--login-mode preset-user --non-interactive --de {desktop}' 2>&1",
+                    "autologin status", "reboot", vmtest.PASSWORD + "\n", "TTY1 session", "keyring unlock",
                     f"{installer}--login-mode autologin --non-interactive' 2>&1",
                     "reboot", "TTY1 session",
                 ])

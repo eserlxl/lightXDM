@@ -20,7 +20,7 @@ VM, runs install.sh --de <desktop> as a test user, reboots, types the password a
 login and checks that the desktop session starts and PAM unlocks the keyring, twice.
 An argument <from>:<to> (optionally +<mode>) installs <from>, then <to> in the same VM, and checks <to>.
 An argument <desktop>+autologin installs with --no-keyring --autologin and boots without typing a password.
-An argument <desktop>+loginmode boots with autologin, switches to password login with --login-mode, checks PAM keyring unlock, then switches back and boots without a password.
+An argument <desktop>+loginmode boots with autologin, switches to password login with --login-mode, checks PAM keyring unlock, repeats that with a preset user (only the password is typed), then switches back and boots without a password.
 An argument <desktop>+lightdm checks that install.sh disables LightDM and uninstall.sh restores it after both logins.
 An argument <desktop>+relogin logs out and back in on TTY1 in the same boot instead of rebooting for the second login.
 An argument <desktop>+recovery installs with autologin, makes the session crash at once, and checks that TTY1 auto-start pauses, the TTY1 shell works, --doctor and --session-log report the crash, and --recover and --resume-autostart bring the desktop back.

@@ -1102,6 +1102,7 @@ assert d == {
     "state": "disabled",
     "user": None,
     "file": None,
+    "preset_user": None,
     "override_dir": sys.argv[2],
     "login_file": sys.argv[3],
     "keyring_configured": True,
