@@ -3385,6 +3385,7 @@ if [[ "$name $1" == "systemctl daemon-reload" ]]; then
   # 1: every reload fails, 2: only the one of the rollback
   [[ "${FAIL_RELOAD:-0}" == 0 || "$FAIL_RELOAD$named" == 21 ]] || exit 1
   if [[ "$named" == 1 ]]; then : >"${start%/*}/loaded"; else rm -f -- "${start%/*}/loaded"; fi
+  [[ "${STOP_RELOAD:-0}$named" != 11 ]] || kill -TERM "$PPID"
 fi
 exec "$next" "$@"
 EOF
@@ -3401,6 +3402,9 @@ EOF
       [[ $rc -eq 1 && ! -e "$start" && ! -e "$dropin" ]] || broken "failed check"
       FAIL_RELOAD=2 LM_GETTY_EXEC='/usr/bin/agetty --noclear tty1 linux' getty --preset-user testuser
       [[ $rc -eq 1 && -x "$start" && ! -e "$dropin" && "$out" == *"failed to reload the previous getty configuration."* ]] || broken "failed check and rollback"
+      rm -f -- "$start" "$state/loaded"
+      STOP_RELOAD=1 FAIL_RELOAD=2 getty --preset-user testuser
+      [[ $rc -eq 1 && -x "$start" && ! -e "$dropin" ]] || broken "stopped during the reload"
       getty --preset-user testuser
       { [[ $rc -eq 0 ]] && is_preset; } || broken "switch on"
       getty --preset-user testuser --picture arch

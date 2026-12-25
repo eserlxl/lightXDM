@@ -480,7 +480,9 @@ finish_autologin_switch() {
   # Ignored, not caught: the mv and rm below inherit it, so a second Ctrl-C to the whole foreground group stops nothing.
   trap '' HUP INT TERM
   # A same-directory rename consumes the staged file, even if interrupted as mv finishes.
-  [[ -z "$staged_login" ]] || rm -f -- "$staged_login"
+  if [[ -e "$staged_login" ]]; then
+    rm -f -- "$staged_login" || echo "Error: Could not remove staged start script $staged_login." >&2
+  fi
   if [[ -e "$staged_override" ]]; then
     # Only the start script goes in before the drop-in.
     [[ $restore_count -eq 0 || "$mode" != --preset-user ]] && restore_count=0 || restore_count=1
@@ -596,11 +598,13 @@ publish_autologin() (
     unproven_lines="$(unproven_keyring_lines_warning "$pam_backup" keeps)"
     uninstall_login_pam 1 "$pam_backup" || return 1
   fi
+  # Set first, because a signal during the reload runs the rollback before the next line.
+  reloaded=1
   if ! reload_autologin "$mode"; then
+    reloaded=0
     echo "Error: Could not reload the TTY1 login configuration." >&2
     return 1
   fi
-  reloaded=1
   if ! autologin_is_offline "$mode"; then
     verify_tty1_login "${verify_args[@]}" || return 1
   fi
