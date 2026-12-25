@@ -3342,7 +3342,8 @@ preset_user_case() (
       for item in "" --json; do
         rc=0
         out="$(env -u SUDO_USER HOME="$lm_case/home" USER=testuser PATH="$lm_case/bin:$PATH" OVERRIDE_DIR="$dropins" LOGIN_FILE="$login" PAM_KEYRING_STATE="$state/pam-keyring" \
-          bash "$REPO_ROOT/uninstall.sh" --dry-run ${item:+"$item"} 2>&1)" || rc=$?
+          PAM_LOGIN_BASE_STATE="$state/pam-login-base" GNOME_SESSION_TYPE_DEST="$state/gnome-session-type.conf" DM_STATE_FILE="$state/disabled-display-managers" \
+          POLKIT_RULE="$lm_case/etc/polkit-1/rules.d/49-nopasswd.rules" bash "$REPO_ROOT/uninstall.sh" --dry-run ${item:+"$item"} 2>&1)" || rc=$?
         [[ $rc -eq 0 && "$out" == *"Would make TTY1 ask for the user name again (remove $dropin)."* &&
           "$out" == *"Would remove the TTY1 picture $picture."* && "$out" != *"later ExecStart="* ]] ||
           broken "uninstall preview $item"
