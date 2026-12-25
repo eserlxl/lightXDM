@@ -3324,6 +3324,9 @@ EOF
         "1|--preset testuser|/usr/bin/agetty --skip-login --login-program $start.old -o -- testuser --noclear tty1 \$TERM|does not ask only for the password of testuser." \
         "1|--preset testuser|/usr/bin/agetty --skip-login --login-program $start --login-program /bin/sh -o -- testuser tty1 \$TERM|does not ask only for the password of testuser." \
         "1|--preset testuser|/usr/bin/agetty --skip-login --login-program $start -o -f -- testuser --noclear tty1 \$TERM|does not ask only for the password of testuser." \
+        "1|--preset testuser|/usr/bin/agetty --skip-login --issue-file x--login-program $start --login-program=/bin/sh -o -- testuser tty1 \$TERM|does not ask only for the password of testuser." \
+        "1||/usr/bin/agetty --skip-login --issue-file x--login-program $start --autologin=root --issue-file y -o -- testuser tty1 \$TERM|still enables autologin" \
+        "1||/usr/bin/agetty --skip-login -o -- testuser--login-program $start --login-program=/bin/sh tty1 \$TERM|Cannot verify TTY1 password login" \
         "1||/usr/bin/agetty --login-program $start --noclear tty1 \$TERM|Cannot verify TTY1 password login" \
         '1|--preset testuser|/usr/bin/agetty --skip-login -o -- otheruser --noclear tty1 $TERM|asks for the password of otheruser instead of testuser.' \
         '1|--preset testuser|/usr/bin/agetty -o -- testuser --noclear tty1 $TERM|does not ask only for the password of testuser.' \
@@ -3364,6 +3367,48 @@ EOF
         out="$(LM_GETTY_EXEC="/usr/bin/agetty --skip-login --login-program $start -o -- testuser tty1 linux" PATH="$lm_case/bin:$PATH" bash -c 'source "$1"; verify_tty1_login --preset testuser' _ "$REPO_ROOT/enable-autologin.sh" 2>&1)" || rc=$?
         [[ $rc -eq 1 ]] || broken "start script: $item"
       done
+      ;;
+    order)
+      # TTY1 can start the script at any time: it is complete before the drop-in names it, and stays until systemd has
+      # forgotten the command.
+      mkdir "$lm_case/order"
+      for cmd in mv sed chmod systemctl; do
+        printf '%s\n' '#!/bin/bash' "name=$cmd" "start=$start dropin=$dropin" "next=$(PATH="$lm_case/bin:$PATH" command -v "$cmd")" >"$lm_case/order/$cmd"
+        cat >>"$lm_case/order/$cmd" <<'EOF'
+named="$(grep -c "login-program $start " "$dropin" 2>/dev/null)"
+if [[ "$name $1" == "systemctl daemon-reload" ]]; then
+  [[ ! -e "${start%/*}/loaded" || ( -x "$start" && -s "$start" ) ]] || echo "reload without the script" >>"${start%/*}/order.log"
+elif [[ "$named" == 1 || -e "${start%/*}/loaded" ]]; then
+  [[ -x "$start" && "$(tail -n 1 "$start")" == "exec /usr/bin/login"* ]] || echo "$name while the script is not ready" >>"${start%/*}/order.log"
+fi
+if [[ "$name $1" == "systemctl daemon-reload" ]]; then
+  [[ "${FAIL_RELOAD:-0}" == 0 ]] || exit 1
+  [[ "$named" == 1 ]] || rm -f -- "${start%/*}/loaded"
+fi
+exec "$next" "$@"
+EOF
+        chmod 755 "$lm_case/order/$cmd"
+      done
+      rm -- "$lm_case/bin"
+      cp -a -- "$original/bin" "$lm_case/bin"
+      for cmd in mv sed chmod systemctl; do
+        sed -i "s|^next=$lm_case/bin/|next=$original/bin/|" "$lm_case/order/$cmd"
+        rm -f -- "$lm_case/bin/$cmd"
+        cp -- "$lm_case/order/$cmd" "$lm_case/bin/$cmd"
+      done
+      getty --preset-user testuser
+      { [[ $rc -eq 0 ]] && is_preset; } || broken "switch on"
+      : >"$state/loaded"
+      getty --preset-user testuser --picture arch
+      { [[ $rc -eq 0 ]] && is_preset arch; } || broken "other picture"
+      FAIL_RELOAD=1 getty testuser
+      { [[ $rc -eq 1 ]] && is_preset arch; } || broken "autologin with a failed reload"
+      FAIL_RELOAD=1 getty --disable --require-password
+      [[ $rc -eq 1 && -x "$start" ]] || broken "switch off with a failed reload"
+      getty --disable --require-password
+      [[ $rc -eq 0 && ! -e "$start" ]] || broken "switch off"
+      [[ ! -e "$state/order.log" ]] || broken "$(<"$state/order.log")"
+      [[ -z "$(find "$state" -name 'tty1-login.*')" ]] || broken "staged script left behind"
       ;;
     refusals)
       getty --preset-user testuser
@@ -3479,6 +3524,7 @@ for lm_preset_spec in \
   "script|enable-autologin.sh --preset-user writes the login command and the picture, and --status, autologin and --disable know them" \
   "failure|a failed switch to a preset user leaves the login command and the picture as they were" \
   "command|the check of the loaded TTY1 command tells a preset user from a login without a password" \
+  "order|TTY1 never names a start script that is missing or incomplete" \
   "refusals|--preset-user refuses bad arguments and unusable accounts without changing the TTY1 login" \
   "installer|install.sh --login-mode preset-user previews, switches on and off, and shows in --status, --doctor and the uninstall preview" \
   "screen|the start script of a preset user centers the picture that fits the screen and always starts login"; do

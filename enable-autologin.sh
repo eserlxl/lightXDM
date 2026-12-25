@@ -82,7 +82,7 @@ warn_keyring_unlock() {
 # Check the loaded TTY1 login command: no argument expects a password login, <user> autologin,
 # and --preset <user> a login that asks only for the password of <user>.
 verify_tty1_login() {
-  local want_user="${1:-}" want_preset="" preset_user="" preset_args preset_args_re
+  local want_user="${1:-}" want_preset="" preset_user="" start_script="" preset_args_re
   if [[ "$want_user" == --preset ]]; then
     want_preset="$2" want_user=""
   fi
@@ -118,7 +118,11 @@ verify_tty1_login() {
   local speed='[0-9]+(,[0-9]+)*' term='(\$TERM|\$\{TERM\}|[[:alnum:]][[:alnum:]_.+-]*)'
   # agetty hands the preset name to login, which asks for the password. A -f there would skip it, and so could a
   # variable: systemd prints its name and splits its value into arguments.
-  local preset_option='--(skip-login|noclear|noreset|noissue|keep-baud|issue-file[ =][^-$[:space:]][^$[:space:]]*)'
+  # The only other login program accepted is lightXDM's own start script, and only while agetty can run it.
+  if [[ -f "$TTY1_LOGIN" && ! -L "$TTY1_LOGIN" && -x "$TTY1_LOGIN" ]]; then
+    start_script="|login-program ${TTY1_LOGIN//./\\.}"
+  fi
+  local preset_option="--(skip-login|noclear|noreset|noissue|keep-baud|issue-file[ =][^-\$[:space:]][^\$[:space:]]*$start_script)"
   local port='(-|tty1|%I)' pw_args_re auto_args_re args="" effective_user="" is_password=0
   pw_args_re="^($pw_option )*(($speed )?$port|$port $speed)( $term)?$"
   auto_args_re="^($auto_option )*$auto_flag ($auto_option )*(($speed )?$port|$port $speed)( $term)?$"
@@ -126,13 +130,7 @@ verify_tty1_login() {
   if [[ $query_ok -eq 1 && "$load_state" == loaded && -v dropins && ${#starts[@]} -eq 1 && ${starts[0]} =~ $exec_re ]]; then
     args="${BASH_REMATCH[2]}"
     # No option value may start with a dash there, so the word is the option itself and not part of a path or a name.
-    # The only other login program accepted is lightXDM's own start script, and only while agetty can run it.
-    preset_args="$args "
-    if [[ -f "$TTY1_LOGIN" && ! -L "$TTY1_LOGIN" && -x "$TTY1_LOGIN" ]]; then
-      preset_args="${preset_args/"--login-program $TTY1_LOGIN "/}"
-    fi
-    preset_args="${preset_args% }"
-    if [[ " $preset_args" == *" --skip-login "* && "$preset_args" =~ $preset_args_re ]]; then
+    if [[ " $args" == *" --skip-login "* && "$args" =~ $preset_args_re ]]; then
       preset_user="${BASH_REMATCH[4]}"
     fi
     if [[ -n "$want_preset" ]]; then
@@ -375,12 +373,16 @@ remove_tty1_picture() {
   rm -f -- "$ISSUE_FILE"
 }
 
-# Install the start script with picture $2 for the preset user $1. A tty1.issue as v1.4.0 wrote it goes, an edited one stays.
+# Install the start script with picture $1 by rename: a loaded TTY1 command can start it at any time.
 publish_tty1_login() {
-  # Removed first, because the snapshot can be a hard link to the old script.
-  rm -f -- "$TTY1_LOGIN" || return 1
-  sed "s/^picture=tux$/picture=$2/" "$SCRIPT_DIR/lib/tty1-login.sh" >"$TTY1_LOGIN" || return 1
-  chmod 755 -- "$TTY1_LOGIN" || return 1
+  staged_login="$(mktemp "$TTY1_LOGIN.XXXXXX")" || return 1
+  sed "s/^picture=tux$/picture=$1/" "$SCRIPT_DIR/lib/tty1-login.sh" >"$staged_login" || return 1
+  chmod 755 -- "$staged_login" || return 1
+  mv -Tf -- "$staged_login" "$TTY1_LOGIN"
+}
+
+# Remove the tty1.issue that v1.4.0 wrote for the preset user $1. An edited one stays.
+remove_old_issue() {
   if [[ -f "$ISSUE_FILE" && ! -L "$ISSUE_FILE" ]] &&
     [[ "$(sed "s/ $1 on / ACCOUNT on /" "$ISSUE_FILE" | sha256sum)" == "$OLD_ISSUE_SHA256 "* ]]; then
     rm -f -- "$ISSUE_FILE" || return 1
@@ -403,8 +405,6 @@ disable_autologin() {
     rm -f "$OVERRIDE_FILE"
     removed=1
   fi
-  # Nothing shows a picture that stays behind.
-  remove_tty1_picture || true
   if [[ -f "$LEGACY_OVERRIDE_FILE" || -L "$LEGACY_OVERRIDE_FILE" ]]; then
     if is_legacy_autologin_override "$LEGACY_OVERRIDE_FILE"; then
       echo "Removing legacy autologin override..."
@@ -420,6 +420,8 @@ disable_autologin() {
       echo "Error: Cannot verify TTY1 password login for getty@tty1.service because systemctl daemon-reload failed." >&2
       return 1
     fi
+    # Only now, because the command loaded before could still start the script. Nothing shows a file that stays behind.
+    remove_tty1_picture || true
     verify_tty1_login
     return
   fi
@@ -434,6 +436,7 @@ disable_autologin() {
   if [[ $removed -eq 1 || -d "$systemd_run_dir" ]]; then
     systemctl daemon-reload || [[ ! -d "$systemd_run_dir" ]]
   fi
+  remove_tty1_picture || true
   if [[ $removed -eq 0 ]]; then
     echo "No lightXDM autologin drop-in found; nothing to remove."
     return 0
@@ -477,8 +480,10 @@ finish_autologin_switch() {
   # Ignored, not caught: the mv and rm below inherit it, so a second Ctrl-C to the whole foreground group stops nothing.
   trap '' HUP INT TERM
   # A same-directory rename consumes the staged file, even if interrupted as mv finishes.
+  [[ -z "$staged_login" ]] || rm -f -- "$staged_login"
   if [[ -e "$staged_override" ]]; then
-    restore_count=0
+    # Only the start script goes in before the drop-in.
+    [[ $restore_count -eq 0 || "$mode" != --preset-user ]] && restore_count=0 || restore_count=1
     rm -f -- "$staged_override" || echo "Error: Could not remove staged override $staged_override." >&2
   fi
   for ((i = ${#snapshots[@]} - 1; i >= 0; i--)); do
@@ -514,9 +519,9 @@ finish_autologin_switch() {
 # Turn on autologin for $1, or, with --preset-user as $2, a login with picture $3 that asks only for the password of $1.
 # --remove-keyring, for a switch to autologin, also removes the keyring lines from PAM.
 publish_autologin() (
-  local user="$1" mode="${2:-}" picture="${3:-tux}" staged_override="" file dir saved pam_backup="" pam_target="$LOGIN_FILE"
+  local user="$1" mode="${2:-}" picture="${3:-tux}" staged_override="" staged_login="" file dir saved pam_backup="" pam_target="$LOGIN_FILE"
   local remove_legacy=0 restore_count=0 created_dir=0 unproven_lines="" verify_args=("$1")
-  local paths=("$OVERRIDE_FILE" "$ISSUE_FILE" "$TTY1_LOGIN") snapshots=()
+  local paths=("$TTY1_LOGIN" "$OVERRIDE_FILE" "$ISSUE_FILE") snapshots=()
   umask 022
   trap 'finish_autologin_switch "$?"' EXIT
   trap 'exit 1' HUP INT TERM
@@ -566,12 +571,14 @@ publish_autologin() (
     fi
   done
 
+  if [[ "$mode" == --preset-user ]]; then
+    restore_count=1
+    publish_tty1_login "$picture" || return 1
+  fi
   restore_count=3
   mv -Tf -- "$staged_override" "$OVERRIDE_FILE" || return 1
   if [[ "$mode" == --preset-user ]]; then
-    publish_tty1_login "$user" "$picture" || return 1
-  else
-    remove_tty1_picture || return 1
+    remove_old_issue "$user" || return 1
   fi
   if [[ $remove_legacy -eq 1 ]]; then
     restore_count=4
@@ -587,6 +594,9 @@ publish_autologin() (
   if ! reload_autologin "$mode"; then
     echo "Error: Could not reload the TTY1 login configuration." >&2
     return 1
+  fi
+  if [[ "$mode" != --preset-user ]]; then
+    remove_tty1_picture || return 1
   fi
   if ! autologin_is_offline "$mode"; then
     verify_tty1_login "${verify_args[@]}" || return 1
