@@ -1475,6 +1475,15 @@ else
   fail "docs/installation.md option coverage (options=${#cli_ref_help_opts[@]}, missing: ${inst_guide_missing[*]})"
 fi
 
+inst_aur="$(sed -n '/^## Install from the AUR/,/^## Machine login ownership/p' "$REPO_ROOT/docs/installation.md")"
+inst_clone="$(sed -n '/^## Quick Install/,/^After the next login/p' "$REPO_ROOT/docs/installation.md")"
+if [[ "$inst_aur" == *"zsh or fish"*"lightxdm-install --setup-shell auto"* &&
+  "$inst_clone" == *"zsh or fish"*"bash install.sh --setup-shell auto"* ]]; then
+  pass "both quick installs set up zsh or fish before the next login"
+else
+  fail "quick installs need the zsh or fish setup command before the next login"
+fi
+
 # The one-line usage text that option errors print names every long option, except the deprecated --no-polkit-rule.
 usage_report=""
 set +e

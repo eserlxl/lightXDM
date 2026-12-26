@@ -9,6 +9,8 @@ yay -S lightxdm    # or: paru -S lightxdm
 lightxdm-install   # as your regular user, not root
 ```
 
+If your login shell is zsh or fish, run `lightxdm-install --setup-shell auto` before your next TTY1 login.
+
 The [`lightxdm`](https://aur.archlinux.org/packages/lightxdm) package installs only the tool: the scripts and templates in `/usr/share/lightxdm`, the README in `/usr/share/doc/lightxdm` and these guides in `/usr/share/doc/lightxdm/docs`, tab completion scripts for bash (`/usr/share/bash-completion/completions`), zsh (`/usr/share/zsh/site-functions/_lightxdm`), and fish (`/usr/share/fish/vendor_completions.d`), and four commands. It changes no setting by itself; pacman prints a note that tells you to run `lightxdm-install`.
 
 | Command | Runs |
@@ -16,7 +18,7 @@ The [`lightxdm`](https://aur.archlinux.org/packages/lightxdm) package installs o
 | `lightxdm-install [options]` | `install.sh` with the same options: every `bash install.sh` command in this guide works as `lightxdm-install` |
 | `lightxdm-update [--dry-run] [--non-interactive] [--dotfile-updates <diff\|accept\|dismiss\|interactive>]` | `install.sh --update`: applies a newer lightXDM to your last finished install, leaving what you changed alone (`--dotfile-updates` runs after a successful update to inspect, adopt, or dismiss pending `*.lightxdm-new` updates without sudo; `interactive` cannot combine with `--non-interactive`) |
 | `sudo lightxdm-uninstall [--keyring-only] [--dry-run [--json]]` | `uninstall.sh` (`--dry-run` previews changes without modifying anything and runs without sudo on readable files) |
-| `sudo lightxdm-autologin <user>`, `sudo lightxdm-autologin --preset-user <user> [--picture <tux|arch>]`, `sudo lightxdm-autologin --disable [--require-password]`, `lightxdm-autologin --status [--json]` | `enable-autologin.sh` |
+| `sudo lightxdm-autologin <user>`, `sudo lightxdm-autologin --preset-user <user> [--picture <tux\|arch>]`, `sudo lightxdm-autologin --disable [--require-password]`, `lightxdm-autologin --status [--json]` | `enable-autologin.sh` |
 
 With `bash-completion` installed (or after sourcing `/usr/share/bash-completion/completions/lightxdm-install` and its sibling loaders), in zsh (via `/usr/share/zsh/site-functions/_lightxdm` with `compinit`), and in fish (via `/usr/share/fish/vendor_completions.d/lightxdm-*.fish`), tab completion covers options and `<a|b|c>` value lists for all four `lightxdm-*` commands from each command's `--help` output (cached once per shell; the scripts run only `--help` and `getent passwd`, never `sudo`), built-in and `~/.config/lightxdm/` custom desktop IDs for `--de`, usernames for `<user>`/`<username>`, and folders and `.desktop` files plus `/usr/share/{xsessions,wayland-sessions}/*.desktop` and `${XDG_DATA_HOME:-~/.local/share}/{xsessions,wayland-sessions}/*.desktop` basenames for `--install-session` and `--from-session`. For username completion, all three shells offer only accounts the command accepts (non-zero UID, and for `lightxdm-autologin <username>` also excluding `*nologin`/`*false` shells and non-portable names). When `getent` itself fails, bash falls back to its own account list and drops only `root` (and, for `<username>`, non-portable names).
 
@@ -69,6 +71,8 @@ git clone https://github.com/eserlxl/lightXDM.git
 cd lightXDM
 bash install.sh
 ```
+
+If your login shell is zsh or fish, run `bash install.sh --setup-shell auto` before your next TTY1 login.
 
 Other ways to start:
 
