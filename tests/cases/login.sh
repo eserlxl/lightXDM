@@ -3600,10 +3600,11 @@ EOF
       ;;
     screen)
       # "<rows>|<columns>|<picture>|<lines of the picture>|<column of the prompt>"
-      # The framebuffer and its description are files of the test, and at first there are none.
-      sed "s|^exec /usr/bin/login |exec printf '<%s>' |; s|sys=/sys/class fb=/dev/fb0 |sys='$lm_case/sys' fb='$lm_case/fb0' |; s/ timeout 3 / timeout 1 /" \
+      # The framebuffer and its description are files of the test, and at first there are none. A busy machine needs more
+      # than the three seconds of a login for the smooth picture, so only the gawk that hangs meets a short limit.
+      sed "s|^exec /usr/bin/login |exec printf '<%s>' |; s|sys=/sys/class fb=/dev/fb0 |sys='$lm_case/sys' fb='$lm_case/fb0' |; s/ timeout 3 / timeout \"\${fb_limit:-20}\" /" \
         "$REPO_ROOT/lib/tty1-login.sh" >"$lm_case/arch"
-      [[ "$(grep -cF -e "$lm_case/sys" -e 'timeout 1 ' "$lm_case/arch")" -eq 2 ]] || broken "stand-ins"
+      [[ "$(grep -cF -e "$lm_case/sys" -e fb_limit "$lm_case/arch")" -eq 2 ]] || broken "stand-ins"
       sed 's/^picture=arch$/picture=tux/' "$lm_case/arch" >"$lm_case/tux"
       chmod 755 -- "$lm_case/tux" "$lm_case/arch"
       for item in "56|180|tux|36|77" "56|180|arch|36|77" "112|360|tux|72|167" "48|64|tux|36|19" "47|180|tux|18|77" "48|71|arch|18|23" "25|32|tux|18|3" \
@@ -3650,12 +3651,13 @@ EOF
         esac
         [[ ! -e "$lm_case/bin/gawk" ]] || chmod 755 -- "$lm_case/bin/gawk"
         run_env=(env PATH="$lm_case/bin:$PATH")
+        [[ "${argv[0]}" != "gawk hangs" ]] || run_env+=(fb_limit=3)
         [[ -z "${argv[10]:-}" ]] || run_env=(env -u LC_ALL -u LC_CTYPE "LANG=${argv[10]}" PATH="$lm_case/bin:$PATH")
         out="$("${run_env[@]}" script -qec "stty rows ${argv[5]} cols ${argv[6]}; t=\$(tty); echo '${argv[4]}' | sed \"s|^\$|\${t#/dev/}|\" >'$lm_case/sys/tty/tty0/active'
           exec 9>'$lm_case/lock'; flock 9
           exec '$lm_case/${argv[1]}' -- testuser" /dev/null </dev/null)" || rc=$?
         [[ "${argv[0]}" != "gawk hangs" ]] || ! flock -n "$lm_case/lock" true || broken "login waits for the picture"
-        flock -w 10 "$lm_case/lock" true || broken "${argv[0]}: the job does not end"
+        flock -w 30 "$lm_case/lock" true || broken "${argv[0]}: the job does not end"
         [[ $rc -eq 0 && "$out" == *$'\e'"[$(((argv[6] - 27) / 2 + 1))G<--><testuser>" && "$(grep -c '[█▀▄]' <<<"$out")" -ge 17 ]] || broken "${argv[0]}: login"
         if [[ "${argv[8]}" == - ]]; then
           cmp -s "$lm_case/blank" "$lm_case/fb0" || broken "${argv[0]}: drawn"

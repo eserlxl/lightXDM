@@ -43,10 +43,11 @@ for f in tests/cases/*.sh tests/fixtures.sh tests/run.sh; do
 done
 ```
 
+The fixtures start with `umask 022` so a group-writable default does not change the permission checks.
 To check that a test refactor keeps every assertion, save the normalized `PASS:`/`SKIP:` rows of a
 `bash tests/run.sh` log before the change and compare them with a run after it (the sed masks the
 per-run `mktemp -d` paths):
-`sed -nE '/^(PASS|SKIP): /{s#/[^[:space:]]*/tmp\.[A-Za-z0-9]{10}#<TMP>#g;p}' run.log | LC_ALL=C sort > after.sorted && diff before.sorted after.sorted`.
+`LC_ALL=C sed -nE '/^(PASS|SKIP): /{s#/[^[:space:]]*/tmp\.[A-Za-z0-9]{10}#<TMP>#g;p}' run.log | LC_ALL=C sort > after.sorted && diff before.sorted after.sorted`.
 
 **Host gpg-agent isolation.** A temporary `HOME` still maps to the host's default gpg-agent socket,
 so a case that reaches the host `gpgconf --kill gpg-agent` (`_reload_gpg_agent`, for example through

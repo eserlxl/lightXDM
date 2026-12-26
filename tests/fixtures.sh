@@ -5,6 +5,8 @@
 # shellcheck shell=bash source-path=SCRIPTDIR/..
 # shellcheck disable=SC2030,SC2031,SC2034,SC2154,SC2317,SC2329
 
+# Group-writable fixtures fail the login path permission checks.
+umask 022
 strict_mode=0
 
 print_harness_help() {

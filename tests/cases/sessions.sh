@@ -493,7 +493,9 @@ git_env_out="$(
     LIGHTXDM_FIXTURES="$REPO_ROOT/tests/fixtures.sh" \
     bash -c '
       set -euo pipefail
+      umask 002
       source "$LIGHTXDM_FIXTURES"
+      [[ "$(umask)" == 0022 ]] || { echo "fixture umask: $(umask)"; exit 1; }
       git_probe_repo=0
       if command -v git >/dev/null 2>&1; then
         mkdir -p "$TMP_DIR/git_probe"
@@ -525,6 +527,19 @@ if [[ $git_env_rc -eq 0 && "$git_env_out" == "unset|unset|unset|unset|unset|unse
 else
   fail "tests/fixtures.sh unsets inherited Git repository and storage overrides (rc=$git_env_rc out=$git_env_out)"
 fi
+
+# Run the guide's normalization command with a name containing a lowercase i.
+# shellcheck disable=SC2016  # the backticks delimit the command in Markdown
+normalize_cmd="$(sed -n 's/^`\([^`]*sed -nE [^`]*\) run.log | .*/\1/p' "$REPO_ROOT/docs/development.md")"
+normalize_locales=(C)
+! tr_locale_available || normalize_locales+=(tr_TR.UTF-8)
+for normalize_locale in "${normalize_locales[@]}"; do
+  if [[ "$(LC_ALL="$normalize_locale" bash -c "$normalize_cmd" <<<"PASS: /tmp/tmp.ABCi4567KW/home")" == 'PASS: <TMP>/home' ]]; then
+    pass "docs/development.md normalizes temporary paths under $normalize_locale"
+  else
+    fail "docs/development.md temporary path normalization under $normalize_locale"
+  fi
+done
 
 # tests/fixtures.sh stubs gpgconf and gpg-connect-agent: a temporary HOME still maps to the host's default
 # gpg-agent socket, so the host binaries would stop or retarget the user's agent. The stub is only run once
