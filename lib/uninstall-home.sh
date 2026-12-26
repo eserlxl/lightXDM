@@ -139,20 +139,6 @@ resolve_uninstall_dotfile() {
   fi
 }
 
-# Return 0 if $1 matches a past bundled template for dotfile $2, 1 if it does not, or 2 on comparison failure.
-past_lightxdm_template_status() {
-  local file="$1" dotfile="$2" sum rc=0
-  [[ -f "$file" && ! -L "$file" ]] || return 1
-  [[ -r "$file" ]] || return 2
-  sum="$({ sha256sum < "$file"; } 2>/dev/null)" || return 2
-  [[ -n "$sum" ]] || return 2
-  is_past_lightxdm_template "$file" "$dotfile" 2>/dev/null || rc=$?
-  if [[ $rc -eq 0 || $rc -eq 1 ]]; then
-    return "$rc"
-  fi
-  return 2
-}
-
 # Return 0 if home dotfile $1, or its waiting <file>.lightxdm-new, matches a lightXDM template, 1 if it does not, or 2 on
 # comparison failure.
 matches_lightxdm_template() {
@@ -239,7 +225,7 @@ matches_lightxdm_template() {
     fi
   fi
   rc=0
-  past_lightxdm_template_status "$path" "$name" || rc=$?
+  is_past_lightxdm_template "$path" "$name" || rc=$?
   if [[ $rc -eq 0 ]]; then
     return 0
   elif [[ $rc -ne 1 ]]; then
@@ -732,7 +718,7 @@ cleanup_home_dotfiles() {
     # as the user's original: drop it and treat the dotfile as one lightXDM created.
     if [[ -f "$path.lightxdm.bak" && ! -L "$path.lightxdm.bak" ]]; then
       past_backup_rc=0
-      past_lightxdm_template_status "$path.lightxdm.bak" "$dotfile" || past_backup_rc=$?
+      is_past_lightxdm_template "$path.lightxdm.bak" "$dotfile" || past_backup_rc=$?
       if [[ $past_backup_rc -eq 0 ]]; then
         past_backup=1
       fi
@@ -750,11 +736,7 @@ cleanup_home_dotfiles() {
             _dotfile_compare_failed "$path" "$path and $path.lightxdm.bak"
           elif [[ $past_backup_rc -eq 2 ]]; then
             _dotfile_backup_compare_failed "$path and $path.lightxdm.bak"
-          elif [[ $match_rc -eq 0 ]]; then
-            if [[ $dry_run -eq 0 ]]; then
-              rm -f -- "$path"
-            fi
-          else
+          elif [[ $match_rc -eq 1 ]]; then
             DRY_LAST_EDITED_DEST=""
             save_edited_dotfile "$path" "$dry_run"
             df_edited_backup="$DRY_LAST_EDITED_DEST"
@@ -773,7 +755,7 @@ cleanup_home_dotfiles() {
           fi
         else
           echo "Restoring $path from backup..."
-          mv -T -- "$path.lightxdm.bak" "$path"
+          mv -fT -- "$path.lightxdm.bak" "$path"
           rm -f -- "$path.lightxdm.absent"
         fi
       fi

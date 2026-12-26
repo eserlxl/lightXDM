@@ -99,8 +99,8 @@ home_link_is_trusted() {
   fi
 }
 
-# True when $1 is a regular file equal to any version of the bundled template for home dotfile $2
-# (a file an older lightXDM installed), as pinned in dotfiles/template-history.sha256.
+# Return 0 if $1 matches a bundled template for home dotfile $2 in template-history.sha256,
+# 1 if it does not, or 2 if it cannot be compared.
 is_past_lightxdm_template() {
   local file="$1" pathspec hash
   case "$2" in
@@ -112,7 +112,9 @@ is_past_lightxdm_template() {
     *) return 1 ;;
   esac
   [[ -f "$file" && ! -L "$file" ]] || return 1
-  hash="$(sha256sum <"$file")" || return 1
+  [[ -r "$file" ]] || return 2
+  hash="$({ sha256sum < "$file"; } 2>/dev/null)" || return 2
+  [[ -n "$hash" ]] || return 2
   grep -Fqx -- "${hash%% *}  $pathspec" "$SCRIPT_DIR/dotfiles/template-history.sha256" 2>/dev/null
 }
 

@@ -735,7 +735,7 @@ else
 #!/bin/bash
 last="\${!#}"
 if [[ "\$last" == */.bash_profile ]]; then
-  ln -s "$restore_victim" "\$last"
+  ln -sfT "$restore_victim" "\$last"
 fi
 exec "$restore_real_mv" "\$@"
 SHIM

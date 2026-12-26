@@ -443,7 +443,7 @@ the bundled X11 launchers (`dotfiles/.xinitrc-*`), has no section of its own.
 | --- | --- | --- |
 | `log` | `install.sh`, `main` (`uninstall.sh`), `lib/*` modules, `lib/common.sh` (`check_state_file_parents`, `lock_machine_owner`, `require_machine_owner`, `check_tty1_getty`, `check_root`) | None |
 | `home_link_is_trusted` | `follow_home_link` and `home_link_refusal` (`lib/paths.sh`), `main` (`uninstall.sh`) | Reads `PWD`, `LIGHTXDM_TRUSTED_ROOT`; writes `HOME_LINK_REAL`, `HOME_LINK_ISSUE` |
-| `is_past_lightxdm_template` | `preserve_dotfile`, `holds_template_text`, `dotfile_match_state` and `dotfile_update_needs_preservation` (`lib/dotfiles.sh`), `shell_file_has_trigger` (`lib/status.sh`), `past_lightxdm_template_status` (`lib/uninstall-home.sh`) | Reads `SCRIPT_DIR` |
+| `is_past_lightxdm_template` | `preserve_dotfile`, `holds_template_text`, `dotfile_match_state` and `dotfile_update_needs_preservation` (`lib/dotfiles.sh`), `shell_file_has_trigger` (`lib/status.sh`), `matches_lightxdm_template` and `cleanup_home_dotfiles` (`lib/uninstall-home.sh`) | Reads `SCRIPT_DIR` |
 | `is_lightxdm_polkit_rule` | `machine_login_is_fresh` (`lib/owner.sh`), `polkit_rule_match_status` (`uninstall.sh`, called by `shared_login_state_present` and `plan_polkit_rollback`) | Reads `LIGHTXDM_OLD_POLKIT_HASHES` to identify regular, readable, non-symlink rules (returns `0` match, `1` non-match, `2` hashing failure) |
 | `check_state_file_parents` | `ensure_safe_state_dir` (`lib/pam.sh`), `check_install_pam_state_target` (`lib/login-mode.sh`), `main` (`uninstall.sh`), `publish_autologin` (`enable-autologin.sh`) | None (calls `log`) |
 | `root_controls_owner_path` | `inspect_machine_owner`, `lock_machine_owner` | None |
@@ -921,7 +921,6 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
 | `save_edited_dotfile` | `cleanup_home_dotfiles`, `preview_shared_uninstall` (`lib/uninstall-preview.sh`) and `main` (`uninstall.sh`, for `POLKIT_RULE`) | Reads `TARGET_HOME`; writes `DRY_LAST_EDITED_DEST`; calls `dry_action` |
 | `recorded_dotfile_sum` | `matches_lightxdm_template`, `tests/cases/state-and-owner.sh` | Reads `TARGET_HOME`; scopes `state_dir`, `saved_state_home` local |
 | `resolve_uninstall_dotfile` | `recorded_dotfile_sum`, `matches_lightxdm_template`, `cleanup_shell_hooks`, `cleanup_home_dotfiles`, `cleanup_home_state_dir` | Writes caller variable named in `$3` (`printf -v`); overrides `TARGET_HOME=/` for absolute paths |
-| `past_lightxdm_template_status` | `matches_lightxdm_template`, `cleanup_home_dotfiles` | Uses `is_past_lightxdm_template` (`lib/common.sh`, reads `SCRIPT_DIR`) |
 | `matches_lightxdm_template` | `cleanup_home_dotfiles`, `tests/cases/install-options.sh`, `tests/cases/state-and-owner.sh` | Reads `TARGET_HOME`, `SCRIPT_DIR`; the recorded hash alone does not count for `~/.xinitrc` and `~/.wayland-session` |
 | `is_safe_rel_hook_path` | `cleanup_shell_hooks`, `cleanup_home_dotfiles` | None |
 | `resolve_home_subpath` | `resolve_uninstall_state_dir`, `cleanup_shell_hooks`, `cleanup_home_dotfiles`, `tests/cases/rollback-guards.sh` | None; rejects empty, relative, multiline (embedded newline before `IFS=/ read`), `..`, and out-of-home paths quietly without resolving symlinks |

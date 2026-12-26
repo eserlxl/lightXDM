@@ -1833,6 +1833,33 @@ else
   fail "profile metadata or symlink text changed across install, reinstall and uninstall under umask 077"
 fi
 
+# Case 20c: a failed backup rename leaves both versions in place
+restore_fail_home="$TMP_DIR/home_restore_fail"
+mkdir -p "$restore_fail_home"
+cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$restore_fail_home/.bash_profile"
+printf '# original profile\n' >"$restore_fail_home/.bash_profile.lightxdm.bak"
+restore_fail_rc=0
+# shellcheck disable=SC2016  # expand inside the child shell
+restore_fail_out="$(HOME="$restore_fail_home" TARGET_HOME="$restore_fail_home" bash -ec '
+  source "$1/uninstall.sh"
+  mv() {
+    if [[ "${!#}" == "$HOME/.bash_profile" ]]; then
+      echo "mv: simulated backup rename failure" >&2
+      return 1
+    fi
+    command mv "$@"
+  }
+  cleanup_home_dotfiles
+' _ "$REPO_ROOT" 2>&1)" || restore_fail_rc=$?
+if [[ $restore_fail_rc -eq 1 && "$restore_fail_out" == *"mv: simulated backup rename failure"* &&
+  -f "$restore_fail_home/.bash_profile.lightxdm.bak" &&
+  "$(<"$restore_fail_home/.bash_profile.lightxdm.bak")" == "# original profile" ]] &&
+  cmp -s -- "$REPO_ROOT/dotfiles/.bash_profile" "$restore_fail_home/.bash_profile"; then
+  pass "uninstall keeps the installed profile and its backup when the restore rename fails"
+else
+  fail "uninstall failed-rename preservation (status=$restore_fail_rc, files=$(ls -A "$restore_fail_home"), output=$restore_fail_out)"
+fi
+
 # Case 21: uninstall.sh removes lightXDM dotfiles when no prior backup existed
 if [[ $can_unshare -eq 0 ]]; then
   skip "uninstall.sh removes installed dotfiles when no backup exists (unshare -r unavailable)"
