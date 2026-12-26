@@ -2047,8 +2047,8 @@ whether TTY1 logs in without a password keeps answering no, and the PAM keyring 
   console, and when `gawk` fails or needs more than 3 seconds. The console
   does not know about these pixels, so a switch to another console and back shows the blocks until the next start.
 - **When the script is installed and removed:** TTY1 can start it at any time, so it is complete before the drop-in names it. Leaving the
-  mode and a rollback remove it only after systemd has reloaded.
-  A copy, because the drop-in must not depend on a checkout in a home directory: `--update` leaves
+  mode and a rollback remove it only after systemd has reloaded, and after the check of the loaded command where
+  there is one. A copy, because the drop-in must not depend on a checkout in a home directory: `--update` leaves
   it alone, and the next switch to this mode renews it.
 - **The user's own picture** is `tty1.issue`. While it exists, agetty shows it and the script draws nothing. v1.4.0 wrote
   its picture there; `remove_old_issue` knows it by its checksum and removes it. Leaving the mode removes both files.

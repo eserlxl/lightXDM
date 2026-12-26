@@ -420,10 +420,11 @@ disable_autologin() {
       echo "Error: Cannot verify TTY1 password login for getty@tty1.service because systemctl daemon-reload failed." >&2
       return 1
     fi
-    # Only now, because the command loaded before could still start the script. Nothing shows a file that stays behind.
+    verify_tty1_login || return 1
+    # Only after the reload and check, because the loaded command could still start the script.
+    # Nothing shows a file that stays behind.
     remove_tty1_picture || true
-    verify_tty1_login
-    return
+    return 0
   fi
   local drop_in LC_ALL=C
   for drop_in in "$OVERRIDE_DIR"/*.conf; do

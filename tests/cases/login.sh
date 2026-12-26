@@ -3431,10 +3431,14 @@ EOF
       { [[ $rc -eq 1 ]] && is_preset arch; } || broken "autologin with a failed check"
       FAIL_RELOAD=1 getty testuser
       { [[ $rc -eq 1 ]] && is_preset arch; } || broken "autologin with a failed reload"
+      printf 'mine\n' >"$picture"
       FAIL_RELOAD=1 getty --disable --require-password
-      [[ $rc -eq 1 && -x "$start" ]] || broken "switch off with a failed reload"
+      [[ $rc -eq 1 && -x "$start" && -f "$picture" ]] || broken "switch off with a failed reload"
+      LM_GETTY_EXEC="/usr/bin/agetty --login-program $start --noclear tty1 linux" getty --disable --require-password
+      [[ $rc -eq 1 && -x "$start" && -f "$picture" && "$out" == *"Cannot verify TTY1 password login"* ]] ||
+        broken "switch off with a failed check"
       getty --disable --require-password
-      [[ $rc -eq 0 && ! -e "$start" ]] || broken "switch off"
+      [[ $rc -eq 0 && ! -e "$start" && ! -e "$picture" ]] || broken "switch off"
       [[ ! -e "$state/order.log" ]] || broken "$(<"$state/order.log")"
       [[ -z "$(find "$state" -name 'tty1-login.*')" ]] || broken "staged script left behind"
       ;;
