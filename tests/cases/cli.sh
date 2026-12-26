@@ -2334,8 +2334,13 @@ EOF
   fi
 
   # 7. --status and --status --json report Crash window, Reproduce arg, recent_launch_attempts_30s, launch_attempt_window_seconds, and recent_launch_attempts.
-  printf -v now_ts '%(%s)T' -1
-  printf '%s\n%s\n%s\n' "$((now_ts - 45))" "$((now_ts - 40))" "$((now_ts - 15))" >"$state/lightxdm/startx-attempts"
+  # The launches are recorded anew before each pair of reports: a busy machine takes seconds for one, and the last launch
+  # must stay within the 30 seconds.
+  record_launches() {
+    printf -v now_ts '%(%s)T' -1
+    printf '%s\n' "$((now_ts - 32))" "$((now_ts - 31))" "$now_ts" >"$state/lightxdm/startx-attempts"
+  }
+  record_launches
   status_txt="$(run_cw --status 2>&1)" || { echo "status 60 text failed"; return 1; }
   status_js="$(run_cw --status --json 2>"$root/status.err")" || { echo "status 60 json failed"; return 1; }
   if [[ -s "$root/status.err" ||
@@ -2360,6 +2365,7 @@ PY
 
   # After --crash-window default: text row disappears, count reverts to 30s, Reproduce drops --crash-window.
   run_cw --crash-window default >/dev/null 2>&1 || { echo "default after status failed"; return 1; }
+  record_launches
   status_txt="$(run_cw --status 2>&1)" || { echo "status default text failed"; return 1; }
   status_js="$(run_cw --status --json 2>"$root/status.err")" || { echo "status default json failed"; return 1; }
   if [[ -s "$root/status.err" || "$status_txt" == *"Crash window:"* || "$status_txt" == *"--crash-window"* ||
@@ -2379,6 +2385,7 @@ PY
 
   # Invalid crash-window shows ignored row and falls back to 30s without adding --crash-window to Reproduce.
   printf '29\n' >"$window_file"
+  record_launches
   status_txt="$(run_cw --status 2>&1)" || { echo "status invalid text failed"; return 1; }
   status_js="$(run_cw --status --json 2>"$root/status.err")" || { echo "status invalid json failed"; return 1; }
   if [[ -s "$root/status.err" ||
