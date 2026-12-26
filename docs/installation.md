@@ -1,6 +1,6 @@
 # Installation
 
-What `install.sh` does, the two login modes, and uninstalling. [cli-reference.md](cli-reference.md) describes every option.
+What `install.sh` does, the three login modes, and uninstalling. [cli-reference.md](cli-reference.md) describes every option.
 
 ## Install from the AUR
 
