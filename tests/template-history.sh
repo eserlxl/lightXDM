@@ -6,7 +6,7 @@
 # working-tree files. After editing a template, regenerate the list the scripts read:
 #   bash tests/template-history.sh > dotfiles/template-history.sha256.tmp && mv dotfiles/template-history.sha256.tmp dotfiles/template-history.sha256
 set -euo pipefail
-cd "$(dirname -- "${BASH_SOURCE[0]}")/.."
+CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
 usage() {
   cat <<'EOF'

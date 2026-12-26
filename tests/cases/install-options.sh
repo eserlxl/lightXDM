@@ -876,6 +876,14 @@ else
   fi
 fi
 
+# A folder name printed by cd would become the first line of the template list.
+cdpath_list="$(cd "$TMP_DIR" && CDPATH=. bash relrepo/tests/template-history.sh --help 2>&1)" || true
+if [[ "$cdpath_list" == "Usage: "* ]]; then
+  pass "tests/template-history.sh prints no folder name with CDPATH=."
+else
+  fail "CDPATH=. with tests/template-history.sh (output=$cdpath_list)"
+fi
+
 # Case 47: main warns when login shell is not bash (zsh, fish) and leaves bash output unchanged
 fish_stub_dir="$TMP_DIR/getent_fish"
 mkdir -p "$fish_stub_dir"
