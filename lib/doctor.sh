@@ -1135,8 +1135,9 @@ doctor_check_dotfiles() {
   # shellcheck disable=SC2034  # scoped for inspect_gpg_setup_status in lib/status.sh
   local GPG_SETUP_STATUS_TEXT="" GPG_SETUP_STATUS_BACKEND="" GPG_SETUP_STATUS_PIN_OUTSIDE=0 GPG_SETUP_STATUS_PIN_OVERRIDDEN=0
   local GPG_SETUP_STATUS_PIN_BARE=0 GPG_SETUP_STATUS_PIN_OUTSIDE_OK=0 GPG_SETUP_STATUS_SSH_BAD=0
-  local gpg_lacks=""
+  local gpg_lacks="" gpg_ssh_opt=""
   inspect_gpg_setup_status
+  [[ "$GPG_SETUP_STATUS_SSH" != true ]] || gpg_ssh_opt=" --gpg-ssh"
   case "$GPG_SETUP_STATUS_STATE" in
     managed)
       if [[ "$GPG_SETUP_STATUS_SSH_BAD" == 1 ]]; then
@@ -1159,14 +1160,14 @@ doctor_check_dotfiles() {
         diag_record_check "$json_mode" "GPG agent setup" "fail" "$diag_msg"
         issues=$((issues + 1))
       else
-        local gpg_fix="rerun: $install_cmd --setup-gpg auto$home_wait"
+        local gpg_fix="rerun: $install_cmd --setup-gpg auto$gpg_ssh_opt$home_wait"
         # --setup-gpg leaves the file untouched while any pinentry-program line lies outside the block unless
         # --gpg-replace-pinentry is given. While the block's own line is the one gpg-agent runs, that outside
         # line applies only once the block is gone, which helps only when it names an executable file.
         if [[ "$GPG_SETUP_STATUS_PIN_OVERRIDDEN" == 0 && "$GPG_SETUP_STATUS_PIN_OUTSIDE_OK" == 1 ]]; then
           gpg_fix="drop lightXDM's block ($install_cmd --setup-gpg remove$home_wait) so the pinentry-program line outside it applies"
         elif [[ "$GPG_SETUP_STATUS_PIN_OUTSIDE" == 1 ]]; then
-          gpg_fix="rerun: $install_cmd --setup-gpg auto --gpg-replace-pinentry$home_wait (or fix or remove the pinentry-program line outside the lightXDM block)"
+          gpg_fix="rerun: $install_cmd --setup-gpg auto --gpg-replace-pinentry$gpg_ssh_opt$home_wait (or fix or remove the pinentry-program line outside the lightXDM block)"
         fi
         printf -v diag_msg '%s pinentry-program missing or not executable (%s) — install pinentry or %s' \
           "$GPG_SETUP_STATUS_PATH" "${GPG_SETUP_STATUS_PINENTRY:-unset}" "$gpg_fix"
@@ -1176,7 +1177,7 @@ doctor_check_dotfiles() {
       ;;
     malformed)
       printf -v diag_msg 'incomplete lightXDM GPG markers in %s — remove them before rerunning: %s --setup-gpg auto%s' \
-        "$GPG_SETUP_STATUS_PATH" "$install_cmd" "$home_wait"
+        "$GPG_SETUP_STATUS_PATH" "$install_cmd" "$gpg_ssh_opt$home_wait"
       diag_record_check "$json_mode" "GPG agent setup" "fail" "$diag_msg"
       issues=$((issues + 1))
       ;;

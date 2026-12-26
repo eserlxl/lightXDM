@@ -1029,7 +1029,9 @@ EOF
     echo "row 2a (unmanaged pinentry-program, gnome) failed (rc=$rc err=$err): $out"
     return 1
   fi
-  want_note="Step 4 skipped: ~/.gnupg/gpg-agent.conf already sets pinentry-program /usr/bin/pinentry-curses; to replace it, run: $CMD_INSTALL --setup-gpg kwallet --gpg-replace-pinentry"
+  printf '%s\n' "$GPG_CONF_BEGIN" 'pinentry-program /nonexistent/pinentry' 'enable-ssh-support' "$GPG_CONF_END" >>"$conf"
+  sha_before="$(sha256sum <"$conf")"
+  want_note="Step 4 skipped: ~/.gnupg/gpg-agent.conf already sets pinentry-program /usr/bin/pinentry-curses; to replace it, run: $CMD_INSTALL --setup-gpg kwallet --gpg-ssh --gpg-replace-pinentry"
   rc=0
   out="$(run_guided_gpg '1\n1\n' "$root/home_unm" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>"$root/unm.err")" || rc=$?
   err="$(cat "$root/unm.err" 2>/dev/null || true)"
@@ -5995,6 +5997,17 @@ then
   sg_report+=" [status-doc-managed rc=$sg_st_man_rc err=$(cat "$sg_case/st_man.err")]"
 fi
 
+sed -i 's|^pinentry-program .*|pinentry-program /nonexistent/pinentry|' "$sg_conf"
+sg_rerun="$(run_sg_cmd --doctor 2>&1 | grep '^GPG agent setup: FAIL ' || true)"
+sg_fix="${sg_rerun#*"rerun: $CMD_INSTALL "}"
+read -r -a sg_args <<<"${sg_fix%)}"
+if [[ "$sg_fix" == "--setup-gpg auto"* ]] && run_sg_cmd "${sg_args[@]}" >"$sg_case/repair.log" 2>&1 &&
+  grep -Fxq 'enable-ssh-support' "$sg_conf" && ! grep -Fq '/nonexistent/pinentry' "$sg_conf"; then
+  pass "the doctor pinentry repair keeps GPG SSH support"
+else
+  fail "the doctor pinentry repair keeps GPG SSH support (advice=$sg_rerun, config=$(cat "$sg_conf"))"
+fi
+
 printf '# >>> lightXDM GPG setup >>>\npinentry-program /nonexistent/pinentry\n# <<< lightXDM GPG setup <<<\n' >"$sg_conf"
 set +e
 sg_doc_badpin="$(run_sg_cmd --doctor --json 2>"$sg_case/doc_badpin.err")"
@@ -6093,7 +6106,7 @@ assert g["pinentry_program"] == "/nonexistent/pinentry-curses", g
 assert g["pinentry_executable"] is False, g
 d = {c["name"]: c for c in json.loads(os.environ["DOC"])["checks"]}["GPG agent setup"]
 assert d["status"] == "fail" and "(/nonexistent/pinentry-curses)" in d["detail"], d
-assert "install pinentry" in d["detail"] and "--setup-gpg auto --gpg-replace-pinentry" in d["detail"], d
+assert "install pinentry" in d["detail"] and "--setup-gpg auto --gpg-replace-pinentry --gpg-ssh" in d["detail"], d
 assert "fix or remove the pinentry-program line outside the lightXDM block" in d["detail"], d
 p = json.loads(os.environ["SP"])["gpg_setup"]
 assert p["state"] == "managed" and p["pinentry_program"] == "/nonexistent/pinentry", p

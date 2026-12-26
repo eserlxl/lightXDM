@@ -939,6 +939,7 @@ Options:
                     outside the block exists (--gpg-ssh then adds nothing) unless --gpg-replace-pinentry is given;
                     remove restores lines commented under '# lightXDM replaced: ' when no other pinentry-program line remains
   --gpg-ssh         with --setup-gpg <gnome|kwallet|auto>, also write enable-ssh-support in the managed block
+                    The pinentry repair commands from --doctor and --guided keep this setting.
   --gpg-replace-pinentry with --setup-gpg <gnome|kwallet|auto>, comment out existing unmanaged pinentry-program lines under
                     '# lightXDM replaced: ' and write the managed block (restored by --setup-gpg remove when safe)
   --autostart-delay <seconds|off> set (1-30) or remove (off) ~/.config/lightxdm/autostart-delay for the TTY1

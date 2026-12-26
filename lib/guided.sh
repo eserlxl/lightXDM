@@ -501,17 +501,20 @@ run_guided_wizard() {
       fi
     elif [[ "${gpg_gate[kind]}" == replace ]]; then
       local gpg_line="" gpg_in_block=0 gpg_unmanaged_pin=""
+      gpg_arg="$gpg_backend"
       while IFS= read -r gpg_line || [[ -n "$gpg_line" ]]; do
         if [[ "$gpg_line" == "$GPG_CONF_BEGIN" ]]; then
           gpg_in_block=1
         elif [[ "$gpg_line" == "$GPG_CONF_END" ]]; then
           gpg_in_block=0
+        elif [[ $gpg_in_block -eq 1 && "$gpg_line" =~ ^[[:space:]]*enable-ssh-support[[:space:]]*$ ]]; then
+          gpg_arg="$gpg_backend --gpg-ssh"
         elif [[ $gpg_in_block -eq 0 && "$gpg_line" =~ ^[[:space:]]*pinentry-program[[:space:]]+(.*[^[:space:]]) ]]; then
           gpg_unmanaged_pin="${BASH_REMATCH[1]}"
         fi
       done <"${gpg_gate[target]}"
       printf '\nStep 4 skipped: ~/%s already sets pinentry-program%s; to replace it, run: %s --setup-gpg %s --gpg-replace-pinentry\n' \
-        "${gpg_gate[rel]}" "${gpg_unmanaged_pin:+ $gpg_unmanaged_pin}" "$(script_cmd install.sh)" "$gpg_backend"
+        "${gpg_gate[rel]}" "${gpg_unmanaged_pin:+ $gpg_unmanaged_pin}" "$(script_cmd install.sh)" "$gpg_arg"
     fi
   fi
 

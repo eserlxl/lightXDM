@@ -633,7 +633,7 @@ contract below: `doctor_check_choices` sets `de`, `saved_keyring`, `choices_no_k
 | `doctor_check_session` | `Session template`, `Session launcher`, `Wayland launcher shadow`, `Wayland launcher`, `X11 starter`, `Session checks`, `Session syntax`, `Session command` |
 | `doctor_check_login_hooks` | `Shell syntax`, `Login shell auto-start` |
 | `doctor_check_autostart` | `Auto-start pause`, `Auto-start status` |
-| `doctor_check_dotfiles` | `Pending dotfile updates`, `Outdated dotfiles`, `GPG autostart directory`, `Helper dotfiles`, `Dotfile record`, `GPG agent setup` |
+| `doctor_check_dotfiles` | `Pending dotfile updates`, `Outdated dotfiles`, `GPG autostart directory`, `Helper dotfiles`, `Dotfile record`, `GPG agent setup` (adds `--gpg-ssh` to `--setup-gpg auto` commands when `GPG_SETUP_STATUS_SSH` is true) |
 | `run_doctor` machine login owner (right before the `doctor_check_pam` call) | `Machine login owner`; sets `DIAG_OWNER_SCOPE`, which `diag_record_check` appends to the shared-state rows of `doctor_check_pam` and `doctor_check_boot` for a secondary user and while no owner is recorded or the record cannot be used |
 | `doctor_check_pam` | `PAM keyring state`, `PAM .pacnew`, `PAM keyring`, `PAM foreign keyring`, `PAM keyring module`, `PAM password-less login`, `Default keyring`, `Keyring password`, `PAM GNOME session type`, `PAM backup`, `PAM login`, `PAM rollback copy`, `PAM earlier rollback copy` |
 | `doctor_check_boot` | `getty@tty1.service` (via `diag_tty1_getty`), `Display managers`, `systemd checks`, `Display manager moved aside`, `Autologin`, `Return to shell` |
