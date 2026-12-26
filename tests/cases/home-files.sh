@@ -827,6 +827,7 @@ for ss_locale in "${ss_locales[@]}"; do
   printf '# ş €\n%s\nexport AFTER=1' "$zsh_block" >"$setup_shell_home/.zprofile"
   cp "$setup_shell_home/.zprofile" "$setup_shell_dir/before"
   if (
+    # shellcheck disable=SC2162,SC2329  # called by the tested function, which passes its own options
     read() {
       [[ ${FUNCNAME[1]:-} != _write_managed_fenced_block ]] || return 1
       builtin read "$@"
