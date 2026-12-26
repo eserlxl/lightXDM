@@ -3513,13 +3513,18 @@ EOF
       sed "s|^exec /usr/bin/login |exec printf '<%s>' |" "$REPO_ROOT/lib/tty1-login.sh" >"$lm_case/tux"
       sed 's/^picture=tux$/picture=arch/' "$lm_case/tux" >"$lm_case/arch"
       chmod 755 -- "$lm_case/tux" "$lm_case/arch"
-      for item in "56|180|tux|36|82" "56|180|arch|36|82" "112|360|tux|72|172" "47|64|tux|36|24" "46|180|tux|18|82" "47|71|arch|18|27" "25|32|tux|18|8" \
-        "24|80|tux|0|32" "56|31|tux|0|7"; do
+      for item in "56|180|tux|36|77" "56|180|arch|36|77" "112|360|tux|72|167" "48|64|tux|36|19" "47|180|tux|18|77" "48|71|arch|18|23" "25|32|tux|18|3" \
+        "24|80|tux|0|27" "56|31|tux|0|3" "24|20|tux|0|1"; do
         IFS='|' read -r -a argv <<<"$item"
         rc=0
         out="$(script -qec "stty rows ${argv[0]} cols ${argv[1]}; exec '$lm_case/${argv[2]}' -- testuser" /dev/null </dev/null)" || rc=$?
         [[ $rc -eq 0 && "$out" == *$'\e'"[${argv[4]}G<--><testuser>" && "$(grep -c '[█▀▄]' <<<"$out")" -le "${argv[3]}" &&
           "$(grep -c '[█▀▄]' <<<"$out")" -ge $((argv[3] - argv[3] / 18)) && "$out" == *"testuser on "* && "$(wc -l <<<"$out")" -le "${argv[0]}" ]] || broken "$item"
+        # The name is in the middle, and the lines below it start where the prompt does.
+        [[ "$out" == *$'\e'"[$(((argv[1] - 8) / 2 + 1))G"$'\e[1mlightXDM'* &&
+          "$out" == *$'\e'"[${argv[4]}Gtestuser on "*$'\e'"[${argv[4]}Gother accounts"* ]] || broken "$item: text"
+        # Only the logo redefines colors of the console.
+        [[ "$(grep -o $'\e]P.......' <<<"$out" | tr -d '\033\n')" == "$([[ "${argv[2]}" == tux ]] || echo ']P6008bc7]Pe04e4f5')" ]] || broken "$item: colors"
       done
       # Without a terminal, or under the user's own picture, it only starts login.
       out="$("$lm_case/tux" -- testuser </dev/null 2>&1)" || rc=$?

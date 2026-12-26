@@ -9,7 +9,7 @@
 picture=tux
 
 # One letter is one pixel and two rows are one line of the console: b dark gray, g light gray, w white, y yellow,
-# o brown, c bright cyan, d cyan, a dot or nothing black. The console has no bright background
+# o brown, c bright cyan, d cyan, a dot or nothing black. draw makes the two cyans the blues of the logo. The console has no bright background
 # colors, so of two bright pixels in one character one is shown in its darker shade.
 tux() {
   cat <<'EOF'
@@ -165,11 +165,7 @@ arch() {
 EOF
 }
 
-center() {
-  printf '\e[%dG\e[%sm%s\e[0m\n' "$(((cols - ${#2}) / 2 + 1))" "$1" "$2"
-}
-
-# Print the picture as large as the screen allows and leave the cursor where the prompt is centered below it.
+# Print the picture as large as the screen allows and leave the cursor where the prompt belongs below it.
 draw() {
   local rows cols size width=64 art=() height=0 step=1 repeat=1 row col i top bottom key style last line glyph one pad=""
   local -A cell=() fg=([b]=90 [g]=37 [w]=97 [y]=93 [o]=33 [c]=96 [d]=36) bg=([g]=47 [o]=43 [d]=46) near=([w]=47 [y]=43 [c]=46)
@@ -177,15 +173,17 @@ draw() {
   [[ "$size" =~ ^([1-9][0-9]{0,3})\ ([1-9][0-9]{0,3})$ ]] || return 0
   rows="${BASH_REMATCH[1]}" cols="${BASH_REMATCH[2]}"
   [[ "$picture" != arch ]] || width=72
-  # 11 lines stay free for the text, the prompt and what login prints when another account logs in.
-  repeat=$(((rows - 11) / 36 < cols / width ? (rows - 11) / 36 : cols / width))
+  # 12 lines stay free for the text, the prompt and what login prints when another account logs in.
+  repeat=$(((rows - 12) / 36 < cols / width ? (rows - 12) / 36 : cols / width))
   if [[ $repeat -ge 1 ]]; then
     height=$((36 * repeat))
   elif [[ $rows -ge 25 && $cols -ge $((width / 2)) ]]; then
     height=18 step=2 repeat=1
   fi
+  # The console has 16 colors, but each can be redefined (console_codes(4)). They stay until TTY1 is reset.
+  [[ "$picture" != arch ]] || printf '\e]P6008bc7\e]Pe04e4f5'
   printf '\e[H\e[2J'
-  for ((i = (rows - height - 11) / 2; i > 0; i--)); do printf '\n'; done
+  for ((i = (rows - height - 12) / 2; i > 0; i--)); do printf '\n'; done
   if [[ $height -gt 0 ]]; then
     mapfile -t art < <("$picture")
     printf -v pad '\e[%dG' "$(((cols - width * repeat / step) / 2 + 1))"
@@ -226,10 +224,11 @@ draw() {
     printf '%s\e[0m\n' "$line"
   done
   [[ $height -eq 0 ]] || printf '\n'
-  center 1 lightXDM
-  center 0 "$1 on $HOSTNAME"
-  center 0 "other accounts: Ctrl+Alt+F2"
-  printf '\n\e[%dG' "$(((cols - 18) / 2 + 1))"
+  printf '\e[%dG\e[1mlightXDM\e[0m\n\n' "$(((cols - 8) / 2 + 1))"
+  # The lines below the name and the prompt start in one column, so that the widest of the fixed lines is centered.
+  printf -v pad '\e[%dG' "$((cols > 27 ? (cols - 27) / 2 + 1 : 1))"
+  printf '%s\n' "$pad$1 on $HOSTNAME" "${pad}other accounts: Ctrl+Alt+F2" ""
+  printf '%s' "$pad"
 }
 
 # agetty has already shown a tty1.issue, the user's own picture.
