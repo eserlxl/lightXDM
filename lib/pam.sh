@@ -897,6 +897,8 @@ check_active_autologin_dropin() {
     elif [[ "$auto_line" =~ ^Warning:\ (.*)\ still\ enables\ autologin\.$ ]]; then
       foreign_file="${BASH_REMATCH[1]}"
       notes+=("enabled by $foreign_file; autologin logs in without a password and cannot unlock the keyring — disable with: sudo rm $(printf '%q' "$foreign_file") && sudo systemctl daemon-reload")
+    elif [[ "$auto_line" =~ ^Warning:\ (.*)\ overrides\ autologin\ with\ a\ later\ ExecStart=\ setting\.$ ]]; then
+      [[ "${BASH_REMATCH[1]}" == "$foreign_file" ]] || notes=()
     fi
   done <<<"$autologin_out"
   [[ ${#notes[@]} -gt 0 ]] || return 1

@@ -3547,7 +3547,7 @@ for spec in "${de_pkg_specs[@]}"; do
   fi
 done
 
-for login_case in empty missing no-auth preview missing-preview password-preview fix fix-preview stock autologin; do
+for login_case in empty missing no-auth preview missing-preview password-preview fix fix-preview stock autologin override; do
   handover="$TMP_DIR/no-kr-$login_case"
   mkdir -p "$handover/home" "$handover/getty.d"
   : >"$STUB_LOG"
@@ -3567,8 +3567,9 @@ for login_case in empty missing no-auth preview missing-preview password-preview
       handover_args=(--fix --de i3)
       ;;
     stock) write_stock_login "$handover/login" ;;
+    override) printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty %%I\n' >"$handover/getty.d/zz-later.conf" ;;
   esac
-  if [[ $login_case == autologin || $login_case == password-preview ]]; then
+  if [[ $login_case == @(autologin|password-preview|override) ]]; then
     echo 'ExecStart=-/usr/bin/agetty --autologin testuser %I' >"$handover/getty.d/lightxdm-autologin.conf"
   fi
   [[ $login_case != *preview ]] || handover_args+=(--dry-run)

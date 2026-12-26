@@ -3092,6 +3092,23 @@ else
   fail "install.sh --preflight owner's autologin for a second account ($pf_auto_second_out)"
 fi
 
+pf_auto_later="$pf_auto_dropin_lxdm/zz-later.conf"
+for pf_auto_login in password autologin; do
+  printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty %%I\n' >"$pf_auto_later"
+  [[ $pf_auto_login != autologin ]] || cp "$pf_auto_dropin_foreign/autologin.conf" "$pf_auto_later"
+  pf_auto_rc=0
+  pf_auto_out="$(env -i HOME="$pf_auto_home_plain" USER=testuser PATH="$preflight_bin" \
+    PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+    "${preflight_env[@]}" MACHINE_OWNER_FILE="$FIXTURE_OWNER_FILE" AUTOLOGIN_DROPIN_DIR="$pf_auto_dropin_lxdm" \
+    "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)" || pf_auto_rc=$?
+  if [[ $pf_auto_rc -eq 0 && ( ( $pf_auto_login == password && "$pf_auto_out" != *"TTY1 autologin"* ) ||
+    ( $pf_auto_login == autologin && "$pf_auto_out" == *"TTY1 autologin: WARN ("*"enabled by $pf_auto_later"* ) ) ]]; then
+    pass "install.sh --preflight follows the later ExecStart ($pf_auto_login)"
+  else
+    fail "install.sh --preflight later ExecStart ($pf_auto_login) (rc=$pf_auto_rc out=$pf_auto_out)"
+  fi
+done
+
 # --preflight and --preflight --json report an enabled display manager's autologin only when it matches the current user,
 # reading only regular, non-symlink, readable files in the configured order without sudo.
 pf_dm_autologin_case() (
