@@ -898,10 +898,11 @@ Options:
                     only what lightXDM installed and you left as it was: edited dotfiles stay (the template
                     goes beside them as *.lightxdm-new), removed packages stay removed, display managers you
                     enabled stay enabled, PAM lines you removed stay removed (ones a .pacnew merge removed
-                    come back); autologin stays as it is. Asks on a terminal whether your account set
-                    lightXDM up when no machine login owner is recorded, and ends with the problems that
-                    --doctor finds (combinable with --dry-run, --non-interactive, and --dotfile-updates
-                    <diff|accept|dismiss|interactive>; interactive cannot combine with --non-interactive)
+                    come back); autologin stays as it is, and the TTY1 start script of a preset user is
+                    renewed. Asks on a terminal whether your account set lightXDM up when no machine login
+                    owner is recorded, and ends with the problems that --doctor finds (combinable with
+                    --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>;
+                    interactive cannot combine with --non-interactive)
   --pam-only        only add lightXDM's lines (for --de <id>, or the saved desktop) to /etc/pam.d/login
                     (keyring unlock, and GNOME's session-type block); no packages, dotfiles or display
                     managers change, and the saved choices only record the keyring it turns on when
