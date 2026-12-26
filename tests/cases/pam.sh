@@ -1339,6 +1339,29 @@ else
   fail "--pam-only --take-pacnew GNOME+kwallet strip (clean_ok=$pam_tp_f_clean_ok rc=$pam_tp_f_rc edit_rc=$pam_tp_f_edit_rc base=$pam_tp_f_base vs $pam_tp_f_v2_sum out=$pam_tp_f_out edit_out=$pam_tp_f_edit_out)"
 fi
 
+pam_tp_read_note_cmd() {
+  local note_out="" arg=""
+  pam_tp_note_rc=0
+  note_out="$(env LOGIN_FILE="$pam_tp_etc/pam.d/login" \
+    PAM_KEYRING_STATE="$pam_tp_etc/lightxdm/pam-keyring" \
+    GNOME_SESSION_TYPE_DEST="$pam_tp_etc/lightxdm/gnome-session-type.conf" \
+    sh "$REPO_ROOT/pam/login-pacnew-note.sh" 2>&1)" || pam_tp_note_rc=$?
+  pam_tp_note_cmd=""
+  if [[ "$note_out" == *"with: lightxdm-install "* ]]; then
+    pam_tp_note_cmd="${note_out##*with: }"
+  fi
+  pam_tp_note_preview_args=()
+  pam_tp_note_live_args=()
+  if [[ "$pam_tp_note_cmd" == "lightxdm-install "* ]]; then
+    read -r -a pam_tp_note_preview_args <<<"${pam_tp_note_cmd#lightxdm-install }" || true
+    for arg in "${pam_tp_note_preview_args[@]}"; do
+      if [[ "$arg" != --dry-run ]]; then
+        pam_tp_note_live_args+=("$arg")
+      fi
+    done
+  fi
+}
+
 # (f2) GNOME-only --no-keyring setup: the pacnew hook's preview command and its live equivalent retain
 # saved no_keyring=1, restore the 4-line GNOME block, and create no keyring record or keyring rules.
 reset_pam_tp_fixture
@@ -1378,31 +1401,13 @@ if [[ -z "$pam_tp_fnk_hint_report" ]]; then
 else
   fail "--take-pacnew preview named without keyring unlock:$pam_tp_fnk_hint_report"
 fi
-pam_tp_fnk_note_rc=0
-pam_tp_fnk_note_out="$(env LOGIN_FILE="$pam_tp_etc/pam.d/login" \
-  PAM_KEYRING_STATE="$pam_tp_etc/lightxdm/pam-keyring" \
-  GNOME_SESSION_TYPE_DEST="$pam_tp_etc/lightxdm/gnome-session-type.conf" \
-  sh "$REPO_ROOT/pam/login-pacnew-note.sh" 2>&1)" || pam_tp_fnk_note_rc=$?
-pam_tp_fnk_cmd=""
-if [[ "$pam_tp_fnk_note_out" == *"with: lightxdm-install "* ]]; then
-  pam_tp_fnk_cmd="${pam_tp_fnk_note_out##*with: }"
-fi
-pam_tp_fnk_preview_args=()
-pam_tp_fnk_live_args=()
-if [[ "$pam_tp_fnk_cmd" == "lightxdm-install "* ]]; then
-  read -r -a pam_tp_fnk_preview_args <<<"${pam_tp_fnk_cmd#lightxdm-install }" || true
-  for pam_tp_fnk_arg in "${pam_tp_fnk_preview_args[@]}"; do
-    if [[ "$pam_tp_fnk_arg" != --dry-run ]]; then
-      pam_tp_fnk_live_args+=("$pam_tp_fnk_arg")
-    fi
-  done
-fi
+pam_tp_read_note_cmd
 pam_tp_fnk_dry_rc=1
 pam_tp_fnk_dry_out=""
 pam_tp_fnk_dry_ok=0
-if [[ ${#pam_tp_fnk_preview_args[@]} -gt 0 ]]; then
+if [[ ${#pam_tp_note_preview_args[@]} -gt 0 ]]; then
   pam_tp_fnk_dry_rc=0
-  pam_tp_fnk_dry_out="$(run_pam_tp_install "${pam_tp_fnk_preview_args[@]}" 2>&1)" || pam_tp_fnk_dry_rc=$?
+  pam_tp_fnk_dry_out="$(run_pam_tp_install "${pam_tp_note_preview_args[@]}" 2>&1)" || pam_tp_fnk_dry_rc=$?
   if [[ $pam_tp_fnk_dry_rc -eq 0 && ! -s "$pam_tp_sudo_log" &&
     "$pam_tp_fnk_dry_out" == *"Desktop: gnome (--pam-only:"* &&
     "$pam_tp_fnk_dry_out" == *"Would replace $pam_tp_etc/pam.d/login with $pam_tp_etc/pam.d/login.pacnew"* &&
@@ -1424,9 +1429,9 @@ pam_tp_fnk_live_out=""
 pam_tp_fnk_base=""
 pam_tp_fnk_choices=""
 pam_tp_fnk_live_ok=0
-if [[ ${#pam_tp_fnk_live_args[@]} -gt 0 ]]; then
+if [[ ${#pam_tp_note_live_args[@]} -gt 0 ]]; then
   pam_tp_fnk_live_rc=0
-  pam_tp_fnk_live_out="$(run_pam_tp_install "${pam_tp_fnk_live_args[@]}" 2>&1)" || pam_tp_fnk_live_rc=$?
+  pam_tp_fnk_live_out="$(run_pam_tp_install "${pam_tp_note_live_args[@]}" 2>&1)" || pam_tp_fnk_live_rc=$?
   pam_tp_fnk_base="$(cat -- "$pam_tp_etc/lightxdm/pam-login-base" 2>/dev/null || true)"
   pam_tp_fnk_choices="$(cat -- "$pam_tp_state/lightxdm/install-choices" 2>/dev/null || true)"
   if [[ $pam_tp_fnk_live_rc -eq 0 && ! -e "$pam_tp_etc/pam.d/login.pacnew" &&
@@ -1444,12 +1449,12 @@ if [[ ${#pam_tp_fnk_live_args[@]} -gt 0 ]]; then
     pam_tp_fnk_live_ok=1
   fi
 fi
-if [[ $pam_tp_fnk_note_rc -eq 0 &&
-  "$pam_tp_fnk_cmd" == "lightxdm-install --pam-only --take-pacnew --dry-run" &&
+if [[ $pam_tp_note_rc -eq 0 &&
+  "$pam_tp_note_cmd" == "lightxdm-install --pam-only --take-pacnew --dry-run" &&
   $pam_tp_fnk_dry_ok -eq 1 && $pam_tp_fnk_live_ok -eq 1 ]]; then
   pass "--pam-only --take-pacnew (from GNOME-only hook reminder) preserves no_keyring=1, restores GNOME block, and creates no keyring state or rules"
 else
-  fail "--pam-only --take-pacnew without keyring unlock, GNOME-only (note_rc=$pam_tp_fnk_note_rc cmd=$pam_tp_fnk_cmd dry_ok=$pam_tp_fnk_dry_ok dry_rc=$pam_tp_fnk_dry_rc live_ok=$pam_tp_fnk_live_ok live_rc=$pam_tp_fnk_live_rc base=$pam_tp_fnk_base vs $pam_tp_fnk_v2_sum choices=$pam_tp_fnk_choices dry=$pam_tp_fnk_dry_out live=$pam_tp_fnk_live_out)"
+  fail "--pam-only --take-pacnew without keyring unlock, GNOME-only (note_rc=$pam_tp_note_rc cmd=$pam_tp_note_cmd dry_ok=$pam_tp_fnk_dry_ok dry_rc=$pam_tp_fnk_dry_rc live_ok=$pam_tp_fnk_live_ok live_rc=$pam_tp_fnk_live_rc base=$pam_tp_fnk_base vs $pam_tp_fnk_v2_sum choices=$pam_tp_fnk_choices dry=$pam_tp_fnk_dry_out live=$pam_tp_fnk_live_out)"
 fi
 
 # (f3) Stale pam-keyring record on a non-GNOME --no-keyring setup (e.g. after a --no-keyring --autologin reinstall):
@@ -1463,31 +1468,13 @@ printf 'de=xfce\nno_packages=1\nno_keyring=1\n' >"$pam_tp_state/lightxdm/install
 cp -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/f3_login_orig"
 cp -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/f3_v2"
 pam_tp_f3_v2_sum="$(sha256sum <"$pam_tp_dir/f3_v2" | awk '{print $1}')"
-pam_tp_f3_note_rc=0
-pam_tp_f3_note_out="$(env LOGIN_FILE="$pam_tp_etc/pam.d/login" \
-  PAM_KEYRING_STATE="$pam_tp_etc/lightxdm/pam-keyring" \
-  GNOME_SESSION_TYPE_DEST="$pam_tp_etc/lightxdm/gnome-session-type.conf" \
-  sh "$REPO_ROOT/pam/login-pacnew-note.sh" 2>&1)" || pam_tp_f3_note_rc=$?
-pam_tp_f3_cmd=""
-if [[ "$pam_tp_f3_note_out" == *"with: lightxdm-install "* ]]; then
-  pam_tp_f3_cmd="${pam_tp_f3_note_out##*with: }"
-fi
-pam_tp_f3_preview_args=()
-pam_tp_f3_live_args=()
-if [[ "$pam_tp_f3_cmd" == "lightxdm-install "* ]]; then
-  read -r -a pam_tp_f3_preview_args <<<"${pam_tp_f3_cmd#lightxdm-install }" || true
-  for pam_tp_f3_arg in "${pam_tp_f3_preview_args[@]}"; do
-    if [[ "$pam_tp_f3_arg" != --dry-run ]]; then
-      pam_tp_f3_live_args+=("$pam_tp_f3_arg")
-    fi
-  done
-fi
+pam_tp_read_note_cmd
 pam_tp_f3_dry_rc=1
 pam_tp_f3_dry_out=""
 pam_tp_f3_dry_ok=0
-if [[ ${#pam_tp_f3_preview_args[@]} -gt 0 ]]; then
+if [[ ${#pam_tp_note_preview_args[@]} -gt 0 ]]; then
   pam_tp_f3_dry_rc=0
-  pam_tp_f3_dry_out="$(run_pam_tp_install "${pam_tp_f3_preview_args[@]}" 2>&1)" || pam_tp_f3_dry_rc=$?
+  pam_tp_f3_dry_out="$(run_pam_tp_install "${pam_tp_note_preview_args[@]}" 2>&1)" || pam_tp_f3_dry_rc=$?
   if [[ $pam_tp_f3_dry_rc -eq 0 && ! -s "$pam_tp_sudo_log" &&
     "$pam_tp_f3_dry_out" == *"Desktop: xfce (--pam-only:"* &&
     "$pam_tp_f3_dry_out" == *"Would replace $pam_tp_etc/pam.d/login with $pam_tp_etc/pam.d/login.pacnew"* &&
@@ -1510,9 +1497,9 @@ pam_tp_f3_live_out=""
 pam_tp_f3_base=""
 pam_tp_f3_choices=""
 pam_tp_f3_live_ok=0
-if [[ ${#pam_tp_f3_live_args[@]} -gt 0 ]]; then
+if [[ ${#pam_tp_note_live_args[@]} -gt 0 ]]; then
   pam_tp_f3_live_rc=0
-  pam_tp_f3_live_out="$(run_pam_tp_install "${pam_tp_f3_live_args[@]}" 2>&1)" || pam_tp_f3_live_rc=$?
+  pam_tp_f3_live_out="$(run_pam_tp_install "${pam_tp_note_live_args[@]}" 2>&1)" || pam_tp_f3_live_rc=$?
   pam_tp_f3_base="$(cat -- "$pam_tp_etc/lightxdm/pam-login-base" 2>/dev/null || true)"
   pam_tp_f3_choices="$(cat -- "$pam_tp_state/lightxdm/install-choices" 2>/dev/null || true)"
   if [[ $pam_tp_f3_live_rc -eq 0 && ! -e "$pam_tp_etc/pam.d/login.pacnew" &&
@@ -1527,12 +1514,12 @@ if [[ ${#pam_tp_f3_live_args[@]} -gt 0 ]]; then
     pam_tp_f3_live_ok=1
   fi
 fi
-if [[ $pam_tp_f3_note_rc -eq 0 &&
-  "$pam_tp_f3_cmd" == "lightxdm-install --pam-only --take-pacnew --dry-run" &&
+if [[ $pam_tp_note_rc -eq 0 &&
+  "$pam_tp_note_cmd" == "lightxdm-install --pam-only --take-pacnew --dry-run" &&
   $pam_tp_f3_dry_ok -eq 1 && $pam_tp_f3_live_ok -eq 1 ]]; then
   pass "--pam-only --take-pacnew (from stale-record non-GNOME hook reminder) preserves no_keyring=1 and adds no keyring rules"
 else
-  fail "--pam-only --take-pacnew without keyring unlock, stale-record non-GNOME (note_rc=$pam_tp_f3_note_rc cmd=$pam_tp_f3_cmd dry_ok=$pam_tp_f3_dry_ok dry_rc=$pam_tp_f3_dry_rc live_ok=$pam_tp_f3_live_ok live_rc=$pam_tp_f3_live_rc base=$pam_tp_f3_base vs $pam_tp_f3_v2_sum choices=$pam_tp_f3_choices dry=$pam_tp_f3_dry_out live=$pam_tp_f3_live_out)"
+  fail "--pam-only --take-pacnew without keyring unlock, stale-record non-GNOME (note_rc=$pam_tp_note_rc cmd=$pam_tp_note_cmd dry_ok=$pam_tp_f3_dry_ok dry_rc=$pam_tp_f3_dry_rc live_ok=$pam_tp_f3_live_ok live_rc=$pam_tp_f3_live_rc base=$pam_tp_f3_base vs $pam_tp_f3_v2_sum choices=$pam_tp_f3_choices dry=$pam_tp_f3_dry_out live=$pam_tp_f3_live_out)"
 fi
 
 # (f4) Stale pam-keyring record on a GNOME --no-keyring setup (both pam-keyring and gnome-session-type.conf exist):
@@ -1562,31 +1549,13 @@ printf 'de=gnome\nno_packages=1\nno_keyring=1\n' >"$pam_tp_state/lightxdm/instal
 cp -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/f4_login_orig"
 cp -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/f4_v2"
 pam_tp_f4_v2_sum="$(sha256sum <"$pam_tp_dir/f4_v2" | awk '{print $1}')"
-pam_tp_f4_note_rc=0
-pam_tp_f4_note_out="$(env LOGIN_FILE="$pam_tp_etc/pam.d/login" \
-  PAM_KEYRING_STATE="$pam_tp_etc/lightxdm/pam-keyring" \
-  GNOME_SESSION_TYPE_DEST="$pam_tp_etc/lightxdm/gnome-session-type.conf" \
-  sh "$REPO_ROOT/pam/login-pacnew-note.sh" 2>&1)" || pam_tp_f4_note_rc=$?
-pam_tp_f4_cmd=""
-if [[ "$pam_tp_f4_note_out" == *"with: lightxdm-install "* ]]; then
-  pam_tp_f4_cmd="${pam_tp_f4_note_out##*with: }"
-fi
-pam_tp_f4_preview_args=()
-pam_tp_f4_live_args=()
-if [[ "$pam_tp_f4_cmd" == "lightxdm-install "* ]]; then
-  read -r -a pam_tp_f4_preview_args <<<"${pam_tp_f4_cmd#lightxdm-install }" || true
-  for pam_tp_f4_arg in "${pam_tp_f4_preview_args[@]}"; do
-    if [[ "$pam_tp_f4_arg" != --dry-run ]]; then
-      pam_tp_f4_live_args+=("$pam_tp_f4_arg")
-    fi
-  done
-fi
+pam_tp_read_note_cmd
 pam_tp_f4_dry_rc=1
 pam_tp_f4_dry_out=""
 pam_tp_f4_dry_ok=0
-if [[ ${#pam_tp_f4_preview_args[@]} -gt 0 ]]; then
+if [[ ${#pam_tp_note_preview_args[@]} -gt 0 ]]; then
   pam_tp_f4_dry_rc=0
-  pam_tp_f4_dry_out="$(run_pam_tp_install "${pam_tp_f4_preview_args[@]}" 2>&1)" || pam_tp_f4_dry_rc=$?
+  pam_tp_f4_dry_out="$(run_pam_tp_install "${pam_tp_note_preview_args[@]}" 2>&1)" || pam_tp_f4_dry_rc=$?
   if [[ $pam_tp_f4_dry_rc -eq 0 && ! -s "$pam_tp_sudo_log" &&
     "$pam_tp_f4_dry_out" == *"Desktop: gnome (--pam-only:"* &&
     "$pam_tp_f4_dry_out" == *"Would replace $pam_tp_etc/pam.d/login with $pam_tp_etc/pam.d/login.pacnew"* &&
@@ -1608,9 +1577,9 @@ pam_tp_f4_live_out=""
 pam_tp_f4_base=""
 pam_tp_f4_choices=""
 pam_tp_f4_live_ok=0
-if [[ ${#pam_tp_f4_live_args[@]} -gt 0 ]]; then
+if [[ ${#pam_tp_note_live_args[@]} -gt 0 ]]; then
   pam_tp_f4_live_rc=0
-  pam_tp_f4_live_out="$(run_pam_tp_install "${pam_tp_f4_live_args[@]}" 2>&1)" || pam_tp_f4_live_rc=$?
+  pam_tp_f4_live_out="$(run_pam_tp_install "${pam_tp_note_live_args[@]}" 2>&1)" || pam_tp_f4_live_rc=$?
   pam_tp_f4_base="$(cat -- "$pam_tp_etc/lightxdm/pam-login-base" 2>/dev/null || true)"
   pam_tp_f4_choices="$(cat -- "$pam_tp_state/lightxdm/install-choices" 2>/dev/null || true)"
   if [[ $pam_tp_f4_live_rc -eq 0 && ! -e "$pam_tp_etc/pam.d/login.pacnew" &&
@@ -1633,12 +1602,12 @@ printf '54321\n' >"$pam_tp_etc/lightxdm/owner-uid"
 rm -f -- "$pam_tp_state/lightxdm/install-choices"
 pam_tp_f4_doctor="$(run_pam_tp_install --doctor 2>&1 || true)"
 [[ "$pam_tp_f4_doctor" == *"Machine login owner: UID 54321."* && "$pam_tp_f4_doctor" != *"keyring lines missing"* ]] || pam_tp_f4_live_ok=0
-if [[ $pam_tp_f4_note_rc -eq 0 &&
-  "$pam_tp_f4_cmd" == "lightxdm-install --pam-only --take-pacnew --dry-run" &&
+if [[ $pam_tp_note_rc -eq 0 &&
+  "$pam_tp_note_cmd" == "lightxdm-install --pam-only --take-pacnew --dry-run" &&
   $pam_tp_f4_dry_ok -eq 1 && $pam_tp_f4_live_ok -eq 1 ]]; then
   pass "--pam-only --take-pacnew (from stale-record GNOME hook reminder) preserves no_keyring=1, restores GNOME block, and adds no keyring rules"
 else
-  fail "--pam-only --take-pacnew without keyring unlock, stale-record GNOME (note_rc=$pam_tp_f4_note_rc cmd=$pam_tp_f4_cmd dry_ok=$pam_tp_f4_dry_ok dry_rc=$pam_tp_f4_dry_rc live_ok=$pam_tp_f4_live_ok live_rc=$pam_tp_f4_live_rc base=$pam_tp_f4_base vs $pam_tp_f4_v2_sum choices=$pam_tp_f4_choices dry=$pam_tp_f4_dry_out live=$pam_tp_f4_live_out doctor=$pam_tp_f4_doctor)"
+  fail "--pam-only --take-pacnew without keyring unlock, stale-record GNOME (note_rc=$pam_tp_note_rc cmd=$pam_tp_note_cmd dry_ok=$pam_tp_f4_dry_ok dry_rc=$pam_tp_f4_dry_rc live_ok=$pam_tp_f4_live_ok live_rc=$pam_tp_f4_live_rc base=$pam_tp_f4_base vs $pam_tp_f4_v2_sum choices=$pam_tp_f4_choices dry=$pam_tp_f4_dry_out live=$pam_tp_f4_live_out doctor=$pam_tp_f4_doctor)"
 fi
 
 # (f5) Keyring-enabled owner retains the existing takeover route from the record-present hook reminder.

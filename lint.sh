@@ -188,7 +188,6 @@ if [[ ${#py_files[@]} -gt 0 ]]; then
   py_compile_dir="$(mktemp -d)"
   trap 'rm -rf -- "$py_compile_dir"' EXIT
   PYTHONDONTWRITEBYTECODE=1 python3 -B - "$py_compile_dir" "$SCRIPT_DIR" "${py_files[@]}" <<'PY'
-import ast
 import os
 import py_compile
 import sys
@@ -199,9 +198,6 @@ for idx, path in enumerate(sys.argv[3:]):
     rel_path = os.path.relpath(path, repo_root)
     print(f"Checking {rel_path}...")
     try:
-        with open(path, "rb") as handle:
-            source = handle.read()
-        ast.parse(source, filename=path)
         cfile = os.path.join(compile_dir, f"mod_{idx}.pyc")
         py_compile.compile(path, cfile=cfile, doraise=True)
     except (OSError, SyntaxError, ValueError, py_compile.PyCompileError) as exc:
@@ -210,7 +206,7 @@ for idx, path in enumerate(sys.argv[3:]):
 PY
   rm -rf -- "$py_compile_dir"
   trap - EXIT
-  echo "Python AST and bytecode checks completed for ${#py_files[@]} file(s)."
+  echo "Python bytecode check completed for ${#py_files[@]} file(s)."
 fi
 
 PYTHONDONTWRITEBYTECODE=1 python3 -B "$SCRIPT_DIR/tests/check_repo_integrity.py"

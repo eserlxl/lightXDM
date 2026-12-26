@@ -6462,6 +6462,33 @@ else
   fail "install.sh --setup-gpg auto saved keyring priority:$gpg_auto_report"
 fi
 
+run_gpg_auto_case() {
+  local fake_pkg="$1"
+  shift
+  : >"$out_f"
+  : >"$err_f"
+  rc=0
+  env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u GNUPGHOME \
+    PATH="$bin:$PATH" \
+    HOME="$home" \
+    USER="testuser" \
+    XDG_STATE_HOME="$state" \
+    FAKE_PACMAN_PKG="$fake_pkg" \
+    LOGIN_FILE="$login_file" \
+    PAM_KEYRING_STATE="$pam_state" \
+    PAM_LOGIN_BASE_STATE="$etc/lightxdm/pam-login-base" \
+    DM_STATE_FILE="$etc/lightxdm/disabled-display-managers" \
+    GNOME_SESSION_TYPE_DEST="$etc/lightxdm/gnome-session-type.conf" \
+    DISPLAY_MANAGER_LINK="$etc/systemd/system/display-manager.service" \
+    AUTOLOGIN_DROPIN_DIR="$etc/systemd/system/getty@tty1.service.d" \
+    SYSTEMD_RUN_DIR="$root/run/systemd" \
+    PINENTRY_GNOME_BIN="$bin/pinentry-gnome3" \
+    PINENTRY_QT_BIN="$bin/pinentry-qt" \
+    bash "$REPO_ROOT/install.sh" "$@" >"$out_f" 2>"$err_f" || rc=$?
+  out="$(<"$out_f")"
+  err="$(<"$err_f")"
+}
+
 # Built-in DE in install-choices overrides a conflicting keyring= entry (and conflicting PAM/pacman state),
 # while a custom DE still honors its saved keyring= entry.
 gpg_auto_builtin_conflict_case() (
@@ -6485,33 +6512,6 @@ exit 1
 EOF
   chmod +x "$bin/pinentry-gnome3" "$bin/pinentry-qt" "$bin/pacman" || return 1
 
-  run_gpg_conflict() {
-    local fake_pkg="$1"
-    shift
-    : >"$out_f"
-    : >"$err_f"
-    rc=0
-    env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u GNUPGHOME \
-      PATH="$bin:$PATH" \
-      HOME="$home" \
-      USER="testuser" \
-      XDG_STATE_HOME="$state" \
-      FAKE_PACMAN_PKG="$fake_pkg" \
-      LOGIN_FILE="$login_file" \
-      PAM_KEYRING_STATE="$pam_state" \
-      PAM_LOGIN_BASE_STATE="$etc/lightxdm/pam-login-base" \
-      DM_STATE_FILE="$etc/lightxdm/disabled-display-managers" \
-      GNOME_SESSION_TYPE_DEST="$etc/lightxdm/gnome-session-type.conf" \
-      DISPLAY_MANAGER_LINK="$etc/systemd/system/display-manager.service" \
-      AUTOLOGIN_DROPIN_DIR="$etc/systemd/system/getty@tty1.service.d" \
-      SYSTEMD_RUN_DIR="$root/run/systemd" \
-      PINENTRY_GNOME_BIN="$bin/pinentry-gnome3" \
-      PINENTRY_QT_BIN="$bin/pinentry-qt" \
-      bash "$REPO_ROOT/install.sh" "$@" >"$out_f" 2>"$err_f" || rc=$?
-    out="$(<"$out_f")"
-    err="$(<"$err_f")"
-  }
-
   # 1. Built-in plasma with conflicting keyring=gnome (in both key orders) resolves to kwallet
   # even when pam-keyring, PAM login lines, and pacman detection all point to gnome.
   printf 'gnome\n' >"$pam_state" || return 1
@@ -6521,7 +6521,7 @@ EOF
   for choices_text in $'de=plasma\nkeyring=gnome\n' $'keyring=gnome\nde=plasma\n'; do
     printf '%s' "$choices_text" >"$choices" || return 1
     choices_before="$(sha256sum -- "$choices")" || return 1
-    run_gpg_conflict xfce4-session --setup-gpg auto --dry-run
+    run_gpg_auto_case xfce4-session --setup-gpg auto --dry-run
     if [[ $rc -ne 0 || -n "$err" || "$out" != "$expected_out" || -e "$home/.gnupg" ]] ||
       [[ "$(sha256sum -- "$choices" 2>/dev/null)" != "$choices_before" ]]; then
       echo "plasma conflict ($choices_text): rc=$rc out=$out err=$err"
@@ -6538,7 +6538,7 @@ EOF
   for de in gnome xfce lxqt lxde mate cinnamon budgie i3; do
     printf 'de=%s\nkeyring=kwallet\n' "$de" >"$choices" || return 1
     choices_before="$(sha256sum -- "$choices")" || return 1
-    run_gpg_conflict plasma-desktop --setup-gpg auto --dry-run
+    run_gpg_auto_case plasma-desktop --setup-gpg auto --dry-run
     if [[ $rc -ne 0 || -n "$err" || "$out" != "$expected_out" || -e "$home/.gnupg" ]] ||
       [[ "$(sha256sum -- "$choices" 2>/dev/null)" != "$choices_before" ]]; then
       echo "$de conflict: rc=$rc out=$out err=$err"
@@ -6550,7 +6550,7 @@ EOF
   printf 'gnome\n' >"$pam_state" || return 1
   printf '#%%PAM-1.0\n' >"$login_file" || return 1
   printf 'de=sway\nkeyring=kwallet\n' >"$choices" || return 1
-  run_gpg_conflict "" --setup-gpg auto --dry-run
+  run_gpg_auto_case "" --setup-gpg auto --dry-run
   if [[ $rc -ne 0 || -n "$err" ||
     "$out" != "GPG configuration (kwallet): would create $home/.gnupg/gpg-agent.conf ($bin/pinentry-qt)" ||
     -e "$home/.gnupg" ]]; then
@@ -6560,7 +6560,7 @@ EOF
 
   printf 'kwallet\n' >"$pam_state" || return 1
   printf 'de=sway\nkeyring=gnome\n' >"$choices" || return 1
-  run_gpg_conflict "" --setup-gpg auto --dry-run
+  run_gpg_auto_case "" --setup-gpg auto --dry-run
   if [[ $rc -ne 0 || -n "$err" ||
     "$out" != "GPG configuration (gnome): would create $home/.gnupg/gpg-agent.conf ($bin/pinentry-gnome3)" ||
     -e "$home/.gnupg" ]]; then
@@ -6603,38 +6603,11 @@ EOF
   expected_kwallet="GPG configuration (kwallet): would create $home/.gnupg/gpg-agent.conf ($bin/pinentry-qt)"
   expected_gnome="GPG configuration (gnome): would create $home/.gnupg/gpg-agent.conf ($bin/pinentry-gnome3)"
 
-  run_gpg_sym() {
-    local fake_pkg="$1"
-    shift
-    : >"$out_f"
-    : >"$err_f"
-    rc=0
-    env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u GNUPGHOME \
-      PATH="$bin:$PATH" \
-      HOME="$home" \
-      USER="testuser" \
-      XDG_STATE_HOME="$state" \
-      FAKE_PACMAN_PKG="$fake_pkg" \
-      LOGIN_FILE="$login_file" \
-      PAM_KEYRING_STATE="$pam_state" \
-      PAM_LOGIN_BASE_STATE="$etc/lightxdm/pam-login-base" \
-      DM_STATE_FILE="$etc/lightxdm/disabled-display-managers" \
-      GNOME_SESSION_TYPE_DEST="$etc/lightxdm/gnome-session-type.conf" \
-      DISPLAY_MANAGER_LINK="$etc/systemd/system/display-manager.service" \
-      AUTOLOGIN_DROPIN_DIR="$etc/systemd/system/getty@tty1.service.d" \
-      SYSTEMD_RUN_DIR="$root/run/systemd" \
-      PINENTRY_GNOME_BIN="$bin/pinentry-gnome3" \
-      PINENTRY_QT_BIN="$bin/pinentry-qt" \
-      bash "$REPO_ROOT/install.sh" "$@" >"$out_f" 2>"$err_f" || rc=$?
-    out="$(<"$out_f")"
-    err="$(<"$err_f")"
-  }
-
   # 1. Symlinked regular LOGIN_FILE holding pam_kwallet5.so resolves to kwallet with no saved choices or pam-keyring state.
   rm -f -- "$choices" "$pam_state" "$login_file" || return 1
   printf '#%%PAM-1.0\nauth       [default=ignore]   pam_kwallet5.so\n' >"$login_target" || return 1
   ln -s "$login_target" "$login_file" || return 1
-  run_gpg_sym "" --setup-gpg auto --dry-run
+  run_gpg_auto_case "" --setup-gpg auto --dry-run
   if [[ $rc -ne 0 || -n "$err" || "$out" != "$expected_kwallet" || -e "$home/.gnupg" ]]; then
     echo "symlinked kwallet LOGIN_FILE: rc=$rc out=$out err=$err"
     return 1
@@ -6644,7 +6617,7 @@ EOF
   rm -f -- "$login_file" || return 1
   printf '#%%PAM-1.0\nauth       [default=ignore]   pam_gnome_keyring.so\n' >"$login_target" || return 1
   ln -s login.real "$login_file" || return 1
-  run_gpg_sym plasma-desktop --setup-gpg auto --dry-run
+  run_gpg_auto_case plasma-desktop --setup-gpg auto --dry-run
   if [[ $rc -ne 0 || -n "$err" || "$out" != "$expected_gnome" || -e "$home/.gnupg" ]]; then
     echo "symlinked gnome LOGIN_FILE: rc=$rc out=$out err=$err"
     return 1
@@ -6653,12 +6626,12 @@ EOF
   # 3. Dangling LOGIN_FILE symlink is ignored and falls through (default gnome, or pacman Plasma detection).
   rm -f -- "$login_file" || return 1
   ln -s "$etc/pam.d/missing-login-target" "$login_file" || return 1
-  run_gpg_sym "" --setup-gpg auto --dry-run
+  run_gpg_auto_case "" --setup-gpg auto --dry-run
   if [[ $rc -ne 0 || -n "$err" || "$out" != "$expected_gnome" || -e "$home/.gnupg" ]]; then
     echo "dangling LOGIN_FILE default: rc=$rc out=$out err=$err"
     return 1
   fi
-  run_gpg_sym plasma-desktop --setup-gpg auto --dry-run
+  run_gpg_auto_case plasma-desktop --setup-gpg auto --dry-run
   if [[ $rc -ne 0 || -n "$err" || "$out" != "$expected_kwallet" || -e "$home/.gnupg" ]]; then
     echo "dangling LOGIN_FILE pacman fallback: rc=$rc out=$out err=$err"
     return 1
@@ -6667,12 +6640,12 @@ EOF
   # 4. Symlink to a non-regular target (directory) is ignored and falls through.
   rm -f -- "$login_file" || return 1
   ln -s "$login_dir" "$login_file" || return 1
-  run_gpg_sym "" --setup-gpg auto --dry-run
+  run_gpg_auto_case "" --setup-gpg auto --dry-run
   if [[ $rc -ne 0 || -n "$err" || "$out" != "$expected_gnome" || -e "$home/.gnupg" ]]; then
     echo "non-regular LOGIN_FILE default: rc=$rc out=$out err=$err"
     return 1
   fi
-  run_gpg_sym plasma-desktop --setup-gpg auto --dry-run
+  run_gpg_auto_case plasma-desktop --setup-gpg auto --dry-run
   if [[ $rc -ne 0 || -n "$err" || "$out" != "$expected_kwallet" || -e "$home/.gnupg" ]]; then
     echo "non-regular LOGIN_FILE pacman fallback: rc=$rc out=$out err=$err"
     return 1
@@ -6684,7 +6657,7 @@ EOF
   ln -s "$login_target" "$login_file" || return 1
 
   printf 'gnome\n' >"$pam_state" || return 1
-  run_gpg_sym "" --setup-gpg auto --dry-run
+  run_gpg_auto_case "" --setup-gpg auto --dry-run
   if [[ $rc -ne 0 || -n "$err" || "$out" != "$expected_gnome" || -e "$home/.gnupg" ]]; then
     echo "pam-keyring precedence over symlinked LOGIN_FILE: rc=$rc out=$out err=$err"
     return 1
@@ -6692,7 +6665,7 @@ EOF
 
   rm -f -- "$pam_state" || return 1
   printf 'keyring=gnome\n' >"$choices" || return 1
-  run_gpg_sym "" --setup-gpg auto --dry-run
+  run_gpg_auto_case "" --setup-gpg auto --dry-run
   if [[ $rc -ne 0 || -n "$err" || "$out" != "$expected_gnome" || -e "$home/.gnupg" ]]; then
     echo "saved choice precedence over symlinked LOGIN_FILE: rc=$rc out=$out err=$err"
     return 1
