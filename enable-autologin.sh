@@ -31,7 +31,7 @@ Turn passwordless TTY1 autologin, or a TTY1 login that asks only for the passwor
 Run changes from the machine login owner's account. Both can target that account.
   <username>  log <username> in on TTY1 without a password
   --preset-user <username>  show a picture on TTY1 and ask only for the password of <username>
-  --picture <tux|arch>  with --preset-user, show Tux (default) or the Arch Linux logo
+  --picture <tux|arch>  with --preset-user, show the Arch Linux logo (default) or Tux
   --disable   remove lightXDM's drop-in, so that TTY1 asks for the user name and the password
   --require-password  with --disable, verify the loaded TTY1 login command after reloading systemd
   --status    show whether autologin or a preset user is enabled; read-only, no sudo needed
@@ -376,7 +376,7 @@ remove_tty1_picture() {
 # Install the start script with picture $1 by rename: a loaded TTY1 command can start it at any time.
 publish_tty1_login() {
   staged_login="$(mktemp "$TTY1_LOGIN.XXXXXX")" || return 1
-  sed "s/^picture=tux$/picture=$1/" "$SCRIPT_DIR/lib/tty1-login.sh" >"$staged_login" || return 1
+  sed "s/^picture=arch$/picture=$1/" "$SCRIPT_DIR/lib/tty1-login.sh" >"$staged_login" || return 1
   chmod 755 -- "$staged_login" || return 1
   mv -Tf -- "$staged_login" "$TTY1_LOGIN"
 }
@@ -526,7 +526,7 @@ finish_autologin_switch() {
 # Turn on autologin for $1, or, with --preset-user as $2, a login with picture $3 that asks only for the password of $1.
 # --remove-keyring, for a switch to autologin, also removes the keyring lines from PAM.
 publish_autologin() (
-  local user="$1" mode="${2:-}" picture="${3:-tux}" staged_override="" staged_login="" reloaded=0 file dir saved pam_backup="" pam_target="$LOGIN_FILE"
+  local user="$1" mode="${2:-}" picture="${3:-arch}" staged_override="" staged_login="" reloaded=0 file dir saved pam_backup="" pam_target="$LOGIN_FILE"
   local remove_legacy=0 restore_count=0 created_dir=0 unproven_lines="" verify_args=("$1")
   local paths=("$TTY1_LOGIN" "$OVERRIDE_FILE" "$ISSUE_FILE") snapshots=()
   umask 022

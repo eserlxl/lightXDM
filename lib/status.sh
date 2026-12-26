@@ -1109,7 +1109,7 @@ status_print_prose() {
       local preset_args=""
       # Without it the switch would turn the keyring unlock on.
       [[ "$reproduce_text " != *" --no-keyring "* ]] || preset_args=" --no-keyring"
-      ! grep -qx 'picture=arch' "${MACHINE_OWNER_FILE%/*}/tty1-login" 2>/dev/null || preset_args+=" --picture arch"
+      preset_args+="$(sed -n 's/^picture=\(arch\|tux\)$/ --picture \1/p' "${MACHINE_OWNER_FILE%/*}/tty1-login" 2>/dev/null)" || true
       printf '  and then: bash install.sh --login-mode preset-user%s\n' "$preset_args"
     fi
   fi

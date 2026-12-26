@@ -3,9 +3,9 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Platform: Arch Linux](https://img.shields.io/badge/platform-Arch%20Linux-1793d1.svg)](https://archlinux.org)
 
-<img src="docs/images/tty1-tux.png" width="380" alt="TTY1 with a picture of Tux, the account and host name, and a password prompt in the middle of the screen"> <img src="docs/images/tty1-arch.png" width="380" alt="The same screen with the Arch Linux logo">
+<img src="docs/images/tty1-arch.png" width="560" alt="TTY1 with the Arch Linux logo, the account and host name, and a password prompt in the middle of the screen">
 
-*Optional: TTY1 shows one of these pictures, sized for your screen, and asks only for your password (`bash install.sh --login-mode preset-user --picture tux` or `--picture arch`). If the text is too small, [choose a larger console font](docs/startx-autologin.md#larger-text-on-the-console).*
+*Optional: TTY1 shows this picture, sized for your screen, and asks only for your password (`bash install.sh --login-mode preset-user`; add `--picture tux` for Tux instead). If the text is too small, [choose a larger console font](docs/startx-autologin.md#larger-text-on-the-console).*
 
 Display-manager-free TTY1 login: your desktop starts and its keyring unlocks. lightXDM is for minimalists, Arch Linux users, and those who prefer a TTY1 login over SDDM/LightDM: X11 desktops start with `startx`; KDE Plasma, GNOME, and Budgie start on Wayland. The installer sets up keyring unlock through PAM and turns off display managers. `uninstall.sh` reverts these configuration changes; the packages it installed stay.
 

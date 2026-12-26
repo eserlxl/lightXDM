@@ -364,7 +364,7 @@ if [[ $guided_live_rc -ne 0 || "$guided_live_out" != *"Running:"*"--de xfce --pa
   guided_report+=" [live confirm rc=$guided_live_rc steps=$guided_live_steps out=$guided_live_out]"
 fi
 if [[ $guided_picture_rc -ne 0 || "$guided_picture_out" != *"TTY1 requires a password, but not your user name"* ]] ||
-  ! grep -Fxq 'login:--preset-user testuser --picture arch' "$guided_live_log.picture"; then
+  ! grep -Fxq 'login:--preset-user testuser --picture tux' "$guided_live_log.picture"; then
   guided_ok=0
   guided_report+=" [live picture rc=$guided_picture_rc steps=$(<"$guided_live_log.picture") out=$guided_picture_out]"
 fi
@@ -567,7 +567,7 @@ guided_dm_autologin_case() (
 
   # The options after autologin choose a picture for TTY1.
   local pick=""
-  for pick in "4\n4\n|empty_sess|--de xfce|tux" "4\n5\n|empty_sess|--de xfce|arch" "1\n5\n|sess|hyprland.desktop --wayland|tux" "1\n6\n|sess|hyprland.desktop --wayland|arch"; do
+  for pick in "4\n4\n|empty_sess|--de xfce|arch" "4\n5\n|empty_sess|--de xfce|tux" "1\n5\n|sess|hyprland.desktop --wayland|arch" "1\n6\n|sess|hyprland.desktop --wayland|tux"; do
     IFS='|' read -r -a pick <<<"$pick"
     rc=0
     out="$(run_guided_dm "${pick[0]}" "${pick[1]}")" || rc=$?
@@ -3223,7 +3223,7 @@ preset_user_case() (
   is_preset() {
     # shellcheck disable=SC2016  # systemd expands $TERM.
     local expected=$'[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --skip-login --login-program '"$start"$' -o \'-- testuser\' --noclear --issue-file '"$picture"' %I $TERM'
-    [[ "$(<"$dropin")" == "$expected" && "$(stat -c %a -- "$start")" == 755 && "$(grep -c "^picture=${1:-tux}\$" "$start")" -eq 1 ]] &&
+    [[ "$(<"$dropin")" == "$expected" && "$(stat -c %a -- "$start")" == 755 && "$(grep -c "^picture=${1:-arch}\$" "$start")" -eq 1 ]] &&
       diff <(grep -v '^picture=' "$REPO_ROOT/lib/tty1-login.sh") <(grep -v '^picture=' "$start")
   }
   # The picture that v1.4.0 wrote for testuser.
@@ -3273,7 +3273,7 @@ EOF
       { [[ $rc -eq 0 && ! -e "$picture" ]] && is_preset arch; } || broken "switch on over the picture of v1.4.0"
       printf 'mine\n' >"$picture"
       getty --preset-user testuser --picture tux
-      { [[ "$out" == *"TTY1 keeps showing your own picture $picture. "* && "$(<"$picture")" == mine ]] && is_preset; } || broken "switch on again"
+      { [[ "$out" == *"TTY1 keeps showing your own picture $picture. "* && "$(<"$picture")" == mine ]] && is_preset tux; } || broken "switch on again"
       getty testuser
       [[ $rc -eq 0 && "$out" == *"Autologin enabled for user testuser on tty1."* && "$out" == *"Removing the TTY1 picture $picture..."* && ! -e "$picture" && ! -e "$start" &&
         "$(<"$dropin")" == *"--autologin testuser "* ]] || broken "switch to autologin"
@@ -3444,7 +3444,7 @@ EOF
       printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty tty1\n' >"$dropins/zz-later.conf"
       installer --login-mode preset-user --dry-run
       [[ $rc -eq 0 && ! -s "$lm_sudo_log" && "$out" == *"Login mode: preset-user (de=xfce, keyring=gnome; dry run"* &&
-        "$out" == *"TTY1 login: ask only for the password of testuser, picture tux ($dropin)"* && "$out" == *"PAM keyring: $login"* &&
+        "$out" == *"TTY1 login: ask only for the password of testuser, picture arch ($dropin)"* && "$out" == *"PAM keyring: $login"* &&
         "$out" == *"Would remove legacy autologin override: $dropins/override.conf"* &&
         "$out" == *"Warning: $dropins/zz-later.conf overrides the preset user with a later ExecStart= setting."* &&
         "$out" != *"TTY1 picture"* && ! -e "$dropin" && ! -e "$start" ]] || broken "preview"
@@ -3454,7 +3454,7 @@ EOF
         "$(<"$login")" == *"$PAM_GNOME_KEYRING_AUTH"* && "$(<"$choices")" == *no_keyring=0* ]] || broken "live switch"
       is_preset || broken "files of the live switch"
       installer --status
-      [[ $rc -eq 0 && "$out" == *$'\n'"  and then: bash install.sh --login-mode preset-user"$'\n'* &&
+      [[ $rc -eq 0 && "$out" == *$'\n'"  and then: bash install.sh --login-mode preset-user --picture arch"$'\n'* &&
         "$out" == *"TTY1 autologin: disabled"$'\n'"  preset user testuser ($dropin)" ]] || broken "--status"
       installer --status --json
       grep -Fxq '    "preset_user": "testuser",' <<<"$out" || broken "--status --json"
@@ -3486,16 +3486,16 @@ EOF
       done
       [[ "$(tr -d ' \n' <<<"$out")" == *'"remove_files":["'"$dropin"'","'"$start"'","'"$picture"'"]'* ]] || broken "removed files in the JSON preview"
       rm -- "$dropins/zz-later.conf" "$picture"
-      installer --login-mode preset-user --no-keyring --picture arch --non-interactive
+      installer --login-mode preset-user --no-keyring --picture tux --non-interactive
       [[ $rc -eq 0 && "$out" == *"with the preset user testuser without PAM keyring unlock"* &&
         "$(<"$login")" != *pam_gnome_keyring* && "$(<"$choices")" == *no_keyring=1* ]] || broken "live switch without a keyring"
-      is_preset arch || broken "files of the live switch without a keyring"
+      is_preset tux || broken "files of the live switch without a keyring"
       installer --status
-      [[ "$out" == *$'\n'"  and then: bash install.sh --login-mode preset-user --no-keyring --picture arch"$'\n'* ]] || broken "--status without a keyring"
+      [[ "$out" == *$'\n'"  and then: bash install.sh --login-mode preset-user --no-keyring --picture tux"$'\n'* ]] || broken "--status without a keyring"
       installer --login-mode password --non-interactive
       [[ $rc -eq 0 && "$out" == *"Login mode switched to password login with gnome keyring unlock for xfce "* && ! -e "$dropin" && ! -e "$start" ]] ||
         broken "live switch back"
-      for item in "1|0|tux" "|0|tux" "x\n2|0|arch" "q|1|"; do
+      for item in "1|0|arch" "|0|arch" "x\n2|0|tux" "q|1|"; do
         IFS='|' read -r args cmd want <<<"$item"
         rc=0
         # shellcheck disable=SC2016  # Expanded in the child shell.
@@ -3512,9 +3512,9 @@ EOF
       # "<rows>|<columns>|<picture>|<lines of the picture>|<column of the prompt>"
       # The framebuffer and its description are files of the test, and at first there are none.
       sed "s|^exec /usr/bin/login |exec printf '<%s>' |; s|sys=/sys/class fb=/dev/fb0 |sys='$lm_case/sys' fb='$lm_case/fb0' |; s/ timeout 3 / timeout 1 /" \
-        "$REPO_ROOT/lib/tty1-login.sh" >"$lm_case/tux"
-      [[ "$(grep -cF -e "$lm_case/sys" -e 'timeout 1 ' "$lm_case/tux")" -eq 2 ]] || broken "stand-ins"
-      sed 's/^picture=tux$/picture=arch/' "$lm_case/tux" >"$lm_case/arch"
+        "$REPO_ROOT/lib/tty1-login.sh" >"$lm_case/arch"
+      [[ "$(grep -cF -e "$lm_case/sys" -e 'timeout 1 ' "$lm_case/arch")" -eq 2 ]] || broken "stand-ins"
+      sed 's/^picture=arch$/picture=tux/' "$lm_case/arch" >"$lm_case/tux"
       chmod 755 -- "$lm_case/tux" "$lm_case/arch"
       for item in "56|180|tux|36|77" "56|180|arch|36|77" "112|360|tux|72|167" "48|64|tux|36|19" "47|180|tux|18|77" "48|71|arch|18|23" "25|32|tux|18|3" \
         "24|80|tux|0|27" "56|31|tux|0|3" "24|20|tux|0|1"; do

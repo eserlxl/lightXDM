@@ -23,12 +23,12 @@ GNOME also needs the installer's [session-type PAM block](installation.md#gnome-
 This optional mode shows a picture on TTY1, Tux or the Arch Linux logo, and asks only for your password, not for your user name. The rest is a normal password login: the keyring unlocks, and the password goes to the system's own `login` program. On an existing setup, switch it on and off with:
 
 ```sh
-bash install.sh --login-mode preset-user --picture tux    # add --dry-run to see the changes first
-bash install.sh --login-mode preset-user --picture arch   # or the Arch Linux logo
+bash install.sh --login-mode preset-user --picture arch   # add --dry-run to see the changes first
+bash install.sh --login-mode preset-user --picture tux    # or Tux
 bash install.sh --login-mode password                     # back to user name and password
 ```
 
-Without `--picture`, the command asks which one you want. For a new install, choose it in `bash install.sh --guided`, or add `--password-login --picture tux` (or `arch`) to the options.
+Without `--picture`, the command asks which one you want; the default is the Arch Linux logo. For a new install, choose it in `bash install.sh --guided`, or add `--password-login --picture arch` (or `tux`) to the options.
 
 - **Your account:** it works for the machine login owner. `sudo bash enable-autologin.sh --preset-user YOURUSER` changes only the TTY1 login and leaves the keyring lines in `/etc/pam.d/login` as they are.
 - **After a wrong password** `login` asks for the user name too, as on every console. Type your user name and your password. Enter alone counts as a wrong password. On a standard Arch Linux system three wrong passwords lock the account for ten minutes (`man faillock`).

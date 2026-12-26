@@ -6,7 +6,7 @@
 # enable-autologin.sh --preset-user installs a copy as /etc/lightxdm/tty1-login, with the chosen picture, and agetty
 # starts it as root with login's arguments. Nothing here may keep login from starting: there is no set -e, and an
 # unexpected screen size only costs the picture. login alone reads the password.
-picture=tux
+picture=arch
 
 # One letter is one pixel and two rows are one line of the console: b dark gray, g light gray, w white, y yellow,
 # o brown, c bright cyan, d cyan, a dot or nothing black. draw makes the two cyans the blues of the logo. The console has no bright background

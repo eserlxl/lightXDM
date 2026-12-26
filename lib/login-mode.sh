@@ -388,7 +388,7 @@ run_login_mode() {
       "$target_mode" "$target_de" "${resolved_keyring:-none (--no-keyring)}"
   fi
   if [[ "$target_mode" == preset-user && -z "$picture" ]]; then
-    picture=tux
+    picture=arch
     [[ $preview -eq 1 || $non_interactive -eq 1 || ! -t 0 ]] || ask_tty1_picture || return 1
   fi
   configure_password_login "$target_de" "$real_user" "$resolved_keyring" "$no_keyring" "$preview" "$picture" || return 1
@@ -529,14 +529,14 @@ preview_password_getty() {
 ask_tty1_picture() {
   local reply=""
   while true; do
-    printf 'Picture on TTY1:\n  1) Tux (default)\n  2) Arch Linux logo\nChoice [1-2, default 1, q to quit]: '
+    printf 'Picture on TTY1:\n  1) Arch Linux logo (default)\n  2) Tux\nChoice [1-2, default 1, q to quit]: '
     if ! IFS= read -r reply || [[ "$reply" =~ ^[qQ] ]]; then
       log "Cancelled by user; no changes were made."
       return 1
     fi
     case "$reply" in
-      "" | 1) picture=tux; return 0 ;;
-      2) picture=arch; return 0 ;;
+      "" | 1) picture=arch; return 0 ;;
+      2) picture=tux; return 0 ;;
       *) printf 'Invalid choice (%s); enter 1-2 or q.\n' "$reply" ;;
     esac
   done
