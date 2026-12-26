@@ -3547,7 +3547,7 @@ for spec in "${de_pkg_specs[@]}"; do
   fi
 done
 
-for login_case in empty missing no-auth preview missing-preview fix fix-preview stock autologin; do
+for login_case in empty missing no-auth preview missing-preview password-preview fix fix-preview stock autologin; do
   handover="$TMP_DIR/no-kr-$login_case"
   mkdir -p "$handover/home" "$handover/getty.d"
   : >"$STUB_LOG"
@@ -3556,9 +3556,10 @@ for login_case in empty missing no-auth preview missing-preview fix fix-preview 
   [[ $login_case == missing* ]] || : >"$handover/login"
   case "$login_case" in
     missing*) problem=missing ;;
-    no-auth)
+    no-auth | password-preview)
       echo 'session include system-local-login' >"$handover/login"
       problem="missing an active authentication rule"
+      [[ $login_case != password-preview ]] || handover_args+=(--password-login)
       ;;
     fix*)
       mkdir -p "$handover/home/.local/state/lightxdm"
@@ -3566,8 +3567,10 @@ for login_case in empty missing no-auth preview missing-preview fix fix-preview 
       handover_args=(--fix --de i3)
       ;;
     stock) write_stock_login "$handover/login" ;;
-    autologin) echo 'ExecStart=-/usr/bin/agetty --autologin testuser %I' >"$handover/getty.d/lightxdm-autologin.conf" ;;
   esac
+  if [[ $login_case == autologin || $login_case == password-preview ]]; then
+    echo 'ExecStart=-/usr/bin/agetty --autologin testuser %I' >"$handover/getty.d/lightxdm-autologin.conf"
+  fi
   [[ $login_case != *preview ]] || handover_args+=(--dry-run)
   status=0
   output="$(env HOME="$handover/home" USER=testuser PATH="$sudo_pw_dir:$dr_bin:$PATH" LOGIN_FILE="$handover/login" \

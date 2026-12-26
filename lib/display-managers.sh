@@ -198,7 +198,8 @@ record_and_disable_unit() {
     log "Refusing to disable $unit because systemctl link cannot restore $unit_link -> $unit_linked."
     return 1
   fi
-  if [[ "${install_login:-}" != --autologin ]] && ! check_active_autologin_dropin >/dev/null; then
+  if [[ "${install_login:-}" == --password-login ]] ||
+    { [[ "${install_login:-}" != --autologin ]] && ! check_active_autologin_dropin >/dev/null; }; then
     local LOGIN_PATH_STATE=live LOGIN_PATH_REASON="" auth_preview
     [[ "${2:-0}" != 1 ]] || inspect_login_pam_path 1
     case "$LOGIN_PATH_STATE" in
