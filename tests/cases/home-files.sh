@@ -819,6 +819,30 @@ if [[ $ss_rm_rc -ne 0 || -s "$setup_shell_sudo_log" || -e "$setup_shell_home/.zp
   ss_rm_report+=" noop-live rc=$ss_rm_rc out=[$ss_rm_out];"
 fi
 
+# An interrupted read must not turn the user's profile into an empty file.
+ss_locales=(C)
+! tr_locale_available || ss_locales+=(tr_TR.UTF-8)
+for ss_locale in "${ss_locales[@]}"; do
+  reset_setup_shell_fixture
+  printf '# ş €\n%s\nexport AFTER=1' "$zsh_block" >"$setup_shell_home/.zprofile"
+  cp "$setup_shell_home/.zprofile" "$setup_shell_dir/before"
+  if (
+    read() {
+      [[ ${FUNCNAME[1]:-} != _write_managed_fenced_block ]] || return 1
+      builtin read "$@"
+    }
+    export -f read
+    LC_ALL="$ss_locale" run_setup_shell_cmd --setup-shell remove
+  ) >/dev/null 2>&1 || ! cmp -s "$setup_shell_dir/before" "$setup_shell_home/.zprofile"; then
+    fail "--setup-shell remove preserves the profile after a short read ($ss_locale)"
+  elif LC_ALL="$ss_locale" run_setup_shell_cmd --setup-shell remove >/dev/null 2>&1 &&
+    cmp -s <(printf '# ş €\nexport AFTER=1') "$setup_shell_home/.zprofile"; then
+    pass "--setup-shell remove checks every byte of the profile ($ss_locale)"
+  else
+    fail "--setup-shell remove changed the surrounding text ($ss_locale)"
+  fi
+done
+
 # 2. Remove managed zsh, fish, and recorded custom ZDOTDIR/XDG_CONFIG_HOME blocks; --dry-run makes no changes; rest of file stays byte-identical
 reset_setup_shell_fixture
 printf '# keep before  \n\nexport SPECIAL=%s\n' "'a\\nb%s'" >"$setup_shell_home/.zprofile"

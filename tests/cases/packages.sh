@@ -1516,19 +1516,34 @@ else
 fi
 
 # Preserve whitespace and a missing final newline, including with a -session entry.
-printf '#%%PAM-1.0\n\tauth include system-local-login\n  -session include system-local-login\npassword include system-local-login' >"$LOGIN_FILE"
-cp "$LOGIN_FILE" "$TMP_DIR/gnome-no-newline"
-configure_gnome_session_type gnome "$gnome_user" 2>/dev/null || fail "configure_gnome_session_type gnome \"$gnome_user\" returned $?"
-if grep -Fxq -- "$gnome_marker" "$LOGIN_FILE" && [[ -n "$(tail -c 1 "$LOGIN_FILE")" ]]; then
-  configure_gnome_session_type xfce "$gnome_user" 2>/dev/null || fail "configure_gnome_session_type xfce \"$gnome_user\" returned $?"
-  if cmp -s "$LOGIN_FILE" "$TMP_DIR/gnome-no-newline"; then
-    pass "GNOME handles an indented -session line and preserves every original byte without a final newline"
+gnome_locales=(C)
+! tr_locale_available || gnome_locales+=(tr_TR.UTF-8)
+for gnome_locale in "${gnome_locales[@]}"; do
+  printf '#%%PAM-1.0\n# ş €\n\tauth include system-local-login\n  -session include system-local-login\n%s' \
+    'password include system-local-login' >"$LOGIN_FILE"
+  cp "$LOGIN_FILE" "$TMP_DIR/gnome-no-newline"
+  LC_ALL="$gnome_locale" configure_gnome_session_type gnome "$gnome_user" 2>/dev/null || fail "GNOME setup ($gnome_locale)"
+  cp "$LOGIN_FILE" "$TMP_DIR/gnome-before-remove"
+  if (
+    # shellcheck disable=SC2162,SC2329  # called by the tested function, which passes its own options
+    read() {
+      if [[ ${FUNCNAME[1]} == configure_gnome_session_type && ${!#} == line ]]; then
+        builtin read "$@" </dev/null
+      else
+        builtin read "$@"
+      fi
+    }
+    LC_ALL="$gnome_locale" configure_gnome_session_type xfce "$gnome_user"
+  ) >/dev/null 2>&1 || ! cmp -s "$LOGIN_FILE" "$TMP_DIR/gnome-before-remove" || [[ ! -f "$GNOME_SESSION_TYPE_DEST" ]]; then
+    fail "GNOME block removal preserves login after a short read ($gnome_locale)"
+  elif grep -Fxq -- "$gnome_marker" "$LOGIN_FILE" && [[ -n "$(tail -c 1 "$LOGIN_FILE")" ]] &&
+    LC_ALL="$gnome_locale" configure_gnome_session_type xfce "$gnome_user" 2>/dev/null &&
+    cmp -s "$LOGIN_FILE" "$TMP_DIR/gnome-no-newline"; then
+    pass "GNOME handles an indented -session line and preserves every original byte without a final newline ($gnome_locale)"
   else
-    fail "GNOME changed original bytes when removing its block"
+    fail "GNOME failed to handle -session or preserve a missing final newline ($gnome_locale)"
   fi
-else
-  fail "GNOME failed to handle -session or preserve a missing final newline"
-fi
+done
 
 # Similar standalone module lines outside the marked block must survive a desktop switch.
 rm -f "${LOGIN_FILE}.lightxdm.bak"

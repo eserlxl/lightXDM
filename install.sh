@@ -467,6 +467,7 @@ _check_fenced_block_markers() {
 # Replace (or remove when block file is empty) a fenced block inside $1, writing result to $5.
 _write_managed_fenced_block() {
   local target="$1" begin_marker="$2" end_marker="$3" block_file="$4" out_file="$5" line="" b_line="" skip=0 read_rc=0
+  local LC_ALL=C bytes=0
   : >"$out_file" || return 1
   while :; do
     read_rc=0
@@ -474,6 +475,7 @@ _write_managed_fenced_block() {
     if [[ $read_rc -ne 0 && -z "$line" ]]; then
       break
     fi
+    bytes=$((bytes + ${#line} + (read_rc == 0)))
     if [[ "$line" == "$begin_marker" ]]; then
       if [[ -n "$block_file" && -s "$block_file" ]]; then
         while IFS= read -r b_line || [[ -n "$b_line" ]]; do
@@ -494,6 +496,8 @@ _write_managed_fenced_block() {
       fi
     fi
   done <"$target" >"$out_file" || return 1
+  # A failed read looks like EOF even when some of the user's lines are still missing.
+  [[ $bytes == "$(wc -c <"$target")" ]]
 }
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib/shell-hooks.sh"

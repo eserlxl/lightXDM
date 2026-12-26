@@ -1134,7 +1134,7 @@ configure_gnome_session_type() (
     return 0
   fi
 
-  local line newline inserted=0 block_line=0
+  local line newline inserted=0 block_line=0 bytes=0
   tmp="$(mktemp)" || return 1
   # Preserve each original line, including whether the last line has a newline.
   while :; do
@@ -1145,6 +1145,7 @@ configure_gnome_session_type() (
     else
       break
     fi
+    bytes=$((bytes + ${#line} + ${#newline}))
     if [[ $has_block -eq 1 ]]; then
       if [[ "$line" == "$marker" ]]; then
         block_line=1
@@ -1167,6 +1168,7 @@ configure_gnome_session_type() (
     fi
     printf '%s%s' "$line" "$newline" || return 1
   done < "$login_src" > "$tmp" || return 1
+  [[ $bytes == "$(stat -Lc %s -- "$login_src")" ]] || return 1
 
   # A keyring install can supply the first session rule before GNOME is configured.
   if [[ $needs_gnome -eq 1 && $inserted -eq 0 && ( "$action" != --check || $no_keyring -eq 1 ) ]]; then

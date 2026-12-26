@@ -139,6 +139,7 @@ _reload_gpg_agent() {
 
 _gpg_comment_out_pinentry() {
   local src="$1" out="$2" line="" inside=0 read_rc=0 replaced=0
+  local prefix="# lightXDM replaced: "
   : >"$out" || return 1
   while :; do
     read_rc=0
@@ -151,7 +152,7 @@ _gpg_comment_out_pinentry() {
     elif [[ "$line" == "$GPG_CONF_END" ]]; then
       inside=0
     elif [[ $inside -eq 0 && "$line" =~ ^[[:space:]]*pinentry-program[[:space:]] ]]; then
-      line="# lightXDM replaced: ${line}"
+      line="${prefix}${line}"
       replaced=$((replaced + 1))
     fi
     if [[ $read_rc -eq 0 ]]; then
@@ -160,6 +161,8 @@ _gpg_comment_out_pinentry() {
       printf '%s' "$line" || return 1
     fi
   done <"$src" >"$out" || return 1
+  # A failed read looks like EOF even when some of the user's lines are still missing.
+  [[ $(wc -c <"$out") -eq $(($(wc -c <"$src") + replaced * ${#prefix})) ]] || return 1
   printf '%d\n' "$replaced"
 }
 
@@ -203,6 +206,7 @@ _gpg_restore_replaced_pinentry() {
       printf '%s' "$line" || return 1
     fi
   done <"$src" >"$out" || return 1
+  [[ $(wc -c <"$out") -eq $(($(wc -c <"$src") - replaced * ${#prefix})) ]] || return 1
   printf 'restored %d\n' "$replaced"
 }
 
