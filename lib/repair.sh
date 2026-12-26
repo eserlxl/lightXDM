@@ -275,8 +275,7 @@ run_resume_autostart() {
   if [[ -d "$HOME/.config" && ! -L "$HOME/.config" && -x "$HOME/.config" &&
     -d "$HOME/.config/lightxdm" && ! -L "$HOME/.config/lightxdm" && -x "$HOME/.config/lightxdm" &&
     "$(session_wrapper_state)" == usable ]]; then
-    # shellcheck disable=SC2088 # literal home-relative display path for user instructions
-    log 'Note: suspect the session wrapper (disable it: mv ~/.config/lightxdm/session-wrapper{,.off})'
+    log "Note: suspect the session wrapper (disable it: $(move_aside_cmd "$HOME/.config/lightxdm/session-wrapper" .off))"
   fi
   if kernel_autostart_skipped; then
     log "Note: lightxdm.autostart=0 is on this boot's kernel command line, so TTY1 starts no desktop — boot without it (remove it from the boot loader entry if it is saved there)"

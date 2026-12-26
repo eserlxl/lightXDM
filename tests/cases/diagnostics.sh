@@ -621,7 +621,7 @@ fi
 
 # A usable session wrapper is named as a suspect in the pause advice; one the login hooks ignore is not.
 doc_wrapper="$doctor_home/.config/lightxdm/session-wrapper"
-doc_wrapper_hint='suspect the session wrapper (disable it: mv ~/.config/lightxdm/session-wrapper{,.off}); '
+doc_wrapper_hint="suspect the session wrapper (disable it: $(move_aside_cmd "$doc_wrapper" .off)); "
 printf '#!/bin/sh\nexec "$@"\n' >"$doc_wrapper"
 chmod 755 "$doc_wrapper"
 doc_rc=0

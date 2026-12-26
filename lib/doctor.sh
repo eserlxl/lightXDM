@@ -476,7 +476,7 @@ doctor_check_autostart() {
     fi
     # A wrapper the login hooks run in front of the launcher can be what crashed, so the advice names it too.
     if [[ "$(session_wrapper_state)" == usable ]]; then
-      pause_first+='suspect the session wrapper (disable it: mv ~/.config/lightxdm/session-wrapper{,.off}); '
+      pause_first+="suspect the session wrapper (disable it: $(move_aside_cmd "$HOME/.config/lightxdm/session-wrapper" .off)); "
     fi
     # The advice keeps its own order (journal capture, then X11's Xorg log); --session-log prefers the user journal.
     # --resume-autostart checks the launcher of the saved desktop, so it stops when none is saved.

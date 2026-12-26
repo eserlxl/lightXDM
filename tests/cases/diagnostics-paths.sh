@@ -106,13 +106,18 @@ EOF
 
     # Usable session-wrapper and kernel lightxdm.autostart=0 notes are printed on resume.
     reset_ra_xfce
-    printf '#!/bin/sh\nexec "$@"\n' >"$doctor_home/.config/lightxdm/session-wrapper"
-    chmod 755 "$doctor_home/.config/lightxdm/session-wrapper"
+    local ra_wrapper="$doctor_home/.config/lightxdm/session-wrapper" ra_move
+    printf '#!/bin/sh\nexec "$@"\n' >"$ra_wrapper"
+    chmod 755 "$ra_wrapper"
+    echo 'older wrapper' >"$ra_wrapper.off"
+    ra_move="$(move_aside_cmd "$ra_wrapper" .off)"
     rc=0
     out="$(DOCTOR_RUNTIME_DIR="$ra_runtime" KERNEL_CMDLINE_FILE="$ra_skip_cmdline" run_doctor_cmd --resume-autostart 2>&1)" || rc=$?
     if [[ $rc -ne 0 || -e "$ra_marker" ||
-      "$out" != *'suspect the session wrapper (disable it: mv ~/.config/lightxdm/session-wrapper{,.off})'* ||
-      "$out" != *"lightxdm.autostart=0 is on this boot's kernel command line"* ]]; then
+      "$out" != *"suspect the session wrapper (disable it: $ra_move)"* ||
+      "$out" != *"lightxdm.autostart=0 is on this boot's kernel command line"* ]] ||
+      ! bash -c "$ra_move" || [[ -e "$ra_wrapper" || ! -x "$ra_wrapper.off" ||
+        "$(<"$ra_wrapper.off.~1~")" != 'older wrapper' ]]; then
       echo "wrapper/kernel notes failed: rc=$rc out=[$out]"
       return 1
     fi
