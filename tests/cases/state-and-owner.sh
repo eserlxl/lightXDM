@@ -805,9 +805,11 @@ EOF
   # switch_off <unit> <expected line of the record>...
   switch_off() {
     # shellcheck disable=SC2016 # inner shell expands variables
-    out="$(env "${dm_env[@]}" bash -c 'source "$1/install.sh" && record_and_disable_unit "$2" 0' _ "$REPO_ROOT" "$1" 2>&1)" &&
-      cmp -s -- "$dir/dm-state" <(printf '%s\n' "${@:2}") ||
-      { echo "$1: record [$(cat -- "$dir/dm-state")] output [$out]"; return 1; }
+    if ! out="$(env "${dm_env[@]}" bash -c 'source "$1/install.sh" && record_and_disable_unit "$2" 0' _ "$REPO_ROOT" "$1" 2>&1)" ||
+      ! cmp -s -- "$dir/dm-state" <(printf '%s\n' "${@:2}"); then
+      echo "$1: record [$(cat -- "$dir/dm-state")] output [$out]"
+      return 1
+    fi
   }
   switch_off sddm.service "$sddm" || return 1
   switch_off gdm.service "$sddm" gdm.service || return 1
