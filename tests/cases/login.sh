@@ -3318,8 +3318,8 @@ EOF
       { [[ $rc -eq 0 ]] && is_preset; } || broken "switch on"
       printf 'mine\n' >"$picture"
       local custom="$dropins/override.conf"
-      # The command goes on in the next line, as systemd allows.
-      sed "s/-- testuser/-- otheruser/; s/ --login-program/ \\\\\n  --login-program/" "$dropin" >"$custom"
+      # The command goes on in the next line, as systemd allows, before the path and right after it.
+      sed "s/-- testuser/-- otheruser/; s| --login-program $start | \\\\\n  --login-program $start\\\\\n  |" "$dropin" >"$custom"
       want="because $custom still uses $start"
       case "$part" in
         keep-disable) getty --disable ;;

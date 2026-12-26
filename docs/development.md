@@ -234,7 +234,8 @@ The rules the privilege audit checked, each with what pins it:
 
 - **Shell scripts under sudo:** `machine_login_is_fresh` and `claim_install_owner` (`lib/owner.sh`)
   and `legacy_pam_backup_candidate` (`lib/pam.sh`) pass a single-quoted script to `sudo sh -c` and
-  hand every value in as a positional argument; there is no other `sudo sh -c`, `sudo bash -c` or
+  hand every value in as a positional argument, and so do the callers of `_login_mode_sudo_script`
+  (`lib/login-mode.sh`) that give it a `-c`; there is no other `sudo sh -c`, `sudo bash -c` or
   `eval` as root.
 - **`authenticate_sudo` (`install.sh`):** it uses `sudo -n` under `--non-interactive` and runs no
   `sudo -v` after a failed stderr write, which covers `run_fix` (`lib/repair.sh`),

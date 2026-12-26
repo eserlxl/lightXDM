@@ -394,7 +394,7 @@ refresh_tty1_login() (
   [[ -f "$TTY1_LOGIN" && ! -L "$TTY1_LOGIN" && -r "$TTY1_LOGIN" ]] || return 0
   picture="$(sed -n 's/^picture=//p' "$TTY1_LOGIN")"
   [[ "$picture" == arch || "$picture" == tux ]] || return 0
-  ! sed "s/^picture=arch$/picture=$picture/" "$SCRIPT_DIR/lib/tty1-login.sh" | cmp -s -- - "$TTY1_LOGIN" || return 0
+  [[ "$(sed "s/^picture=arch$/picture=$picture/" "$SCRIPT_DIR/lib/tty1-login.sh")" != "$(<"$TTY1_LOGIN")" ]] || return 0
   if [[ "${1:-}" == --preview ]]; then
     echo "TTY1 start script: renew $TTY1_LOGIN (picture $picture)"
     return 0

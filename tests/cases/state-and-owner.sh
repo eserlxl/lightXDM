@@ -4103,7 +4103,6 @@ EOF
   # 13. The owner's update renews the start script of a preset user by rename and keeps its picture.
   local ps="$root/preset" start="$etc/lightxdm/tty1-login" dropin="$getty_dir/lightxdm-autologin.conf" kept="" ps_item ps_dropin
   local ps_fail="$root/fail_bin" ps_old="$root/tty1-login.old" ps_new="$root/tty1-login.new"
-  ln -sf -- "$(command -v cmp)" "$base_bin/cmp"
   mkdir -p "$ps/.config" "$ps/.local/state" "$ps_fail"
   run_uls "$ps" "$ps/.config" "$ps/.local/state" "$with_startx" "$owner_file" /bin/bash \
     --de i3 --no-packages --no-keyring

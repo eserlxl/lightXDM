@@ -318,7 +318,7 @@ tty1_login_dropin() {
   for file in "$1"/*.conf; do
     # Any line that is no comment: systemd continues a command on the next line after a backslash.
     if [[ "${file##*/}" != lightxdm-autologin.conf && -f "$file" ]] &&
-      LC_ALL=C grep -Eq "^[[:space:]]*([^#;[:space:]].*)?${MACHINE_OWNER_FILE%/*}/tty1-login([[:space:]\"']|\$)" "$file" 2>/dev/null; then
+      LC_ALL=C grep -Eq "^[[:space:]]*([^#;[:space:]].*)?${MACHINE_OWNER_FILE%/*}/tty1-login([[:space:]\\\\\"']|\$)" "$file" 2>/dev/null; then
       printf '%s\n' "$file"
       return 0
     fi
