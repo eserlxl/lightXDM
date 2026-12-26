@@ -201,6 +201,7 @@ preview_install() {
     check_dm_record_handover || return 1
   fi
   check_template_not_self "$de" "$template" || return 1
+  [[ ! -r "$template" ]] || check_session_command_present "$template" || return 1
   if [[ $shared_login -eq 1 && $no_packages -eq 0 ]]; then
     if [[ "${UPDATE_RUN:-0}" == 1 ]]; then
       local pkg_list
@@ -2846,6 +2847,7 @@ install_main() {
     exit 1
   fi
   check_template_not_self "$de" "$template" || exit 1
+  [[ ! -r "$template" ]] || check_session_command_present "$template" || exit 1
 
   apply_install
   print_install_summary

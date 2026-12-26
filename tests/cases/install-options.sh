@@ -191,11 +191,37 @@ for startup_template_case in last-exec missing-session no-exec comment-only expr
   log_content="$(cat "$STUB_LOG")"
   if [[ -z "$startup_refusal" && $status -eq 0 && "$log_content" == $'sudo -v\ncopy_dotfiles xfce\nconfigure_pam xfce\ndisable_display_managers' &&
       "$output" == *"lightXDM install complete!"* ]] ||
+    [[ "$startup_template_case" == comment-only && $status -eq 1 && "$log_content" == "sudo -v" &&
+      "$output" == *"$startup_refusal"* && "$output" != *"Install stopped during"* ]] ||
     [[ -n "$startup_refusal" && $status -eq 1 && "$log_content" == "sudo -v" && "$output" == *"$startup_refusal"* &&
+      "$startup_template_case" != comment-only &&
       "$output" == *"Install stopped during check_session_commands; already done: none"* ]]; then
     pass "main checks the selected template's session command ($startup_template_case)"
   else
     fail "main selected template ($startup_template_case, status=$status, log=$log_content, output=$output)"
+  fi
+done
+
+startup_packages_home="$TMP_DIR/startup_packages_home"
+startup_packages_template="$startup_packages_home/.config/lightxdm/.xinitrc-xfce"
+mkdir -p "${startup_packages_template%/*}"
+printf '#!/bin/bash\n\n  # No session command\n' >"$startup_packages_template"
+for startup_mode in dry-run live; do
+  startup_args=(--de xfce)
+  expected_startup_log="sudo -v"
+  if [[ "$startup_mode" == dry-run ]]; then
+    startup_args+=(--dry-run)
+    expected_startup_log=""
+  fi
+  : >"$STUB_LOG"
+  status=0
+  output="$(HOME="$startup_packages_home" run_main_with_stubs "$sudo_pw_dir" "${startup_args[@]}" 2>&1)" || status=$?
+  log_content="$(cat "$STUB_LOG")"
+  if [[ $status -eq 1 && "$output" == *"No session command in $startup_packages_template."* &&
+    "$log_content" == "$expected_startup_log" && ! -e "$startup_packages_home/.local/state/lightxdm/install-pending" ]]; then
+    pass "main refuses a comment-only template before packages or pending state ($startup_mode)"
+  else
+    fail "main comment-only template with packages enabled ($startup_mode, status=$status, log=$log_content, output=$output)"
   fi
 done
 
@@ -212,7 +238,7 @@ for syntax_session_type in x11 wayland; do
   # shellcheck disable=SC2016  # expand inside the child shell
   syntax_template_body=$'printf executed > "$HOME/template-executed"\nif true; then\nexec dwm'
   for syntax_shebang in '#!/bin/bash' '#!/usr/bin/bash' '#!/usr/bin/env bash' '#!/bin/bash   ' \
-    '#!/bin/bash -l' '#!/usr/bin/env -S bash -e'; do
+    '#!/bin/bash -l' '#!/usr/bin/env -S bash -e' $'#!\t/usr/bin/env -S bash -e' '#! /bin/bash'; do
     printf '%s\n' "$syntax_shebang" "$syntax_template_body" >"$syntax_template"
     set +e
     # shellcheck disable=SC2016  # expand inside the child shell

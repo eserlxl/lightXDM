@@ -4028,6 +4028,32 @@ if [[ $du_empty_rc -ne 0 || "$du_empty_out" != *"No pending *.lightxdm-new dotfi
   du_report+=" [empty rc=$du_empty_rc out=$du_empty_out]"
 fi
 
+for du_launcher in .xinitrc .wayland-session; do
+  du_launcher_case="$du_case/comment-only-$du_launcher"
+  du_target="$du_launcher_case/home/$du_launcher"
+  du_waiting="$du_target.lightxdm-new"
+  du_program=i3
+  [[ "$du_launcher" != .wayland-session ]] || du_program=sway
+  mkdir -p "${du_target%/*}"
+  printf '#!/bin/bash\nexec %s\n' "$du_program" >"$du_target"
+  chmod 755 "$du_target"
+  printf '#!/bin/bash\n\n  # No session command\n' >"$du_waiting"
+  for du_mode in dry-run live; do
+    du_args=(--dotfile-updates accept)
+    [[ "$du_mode" != dry-run ]] || du_args+=(--dry-run)
+    du_rc=0
+    du_out="$(du_case="$du_launcher_case" run_du_cmd "${du_args[@]}" 2>&1)" || du_rc=$?
+    if [[ $du_rc -eq 1 && "$du_out" == *"No session command in $du_waiting."* &&
+      "$du_out" != *"Would adopt"* && ! -e "$du_target.lightxdm-edited" ]] &&
+      cmp -s "$du_target" <(printf '#!/bin/bash\nexec %s\n' "$du_program") &&
+      cmp -s "$du_waiting" <(printf '#!/bin/bash\n\n  # No session command\n'); then
+      pass "dotfile adoption refuses a comment-only $du_launcher update ($du_mode)"
+    else
+      fail "dotfile adoption of comment-only $du_launcher ($du_mode, rc=$du_rc, output=$du_out)"
+    fi
+  done
+done
+
 # Setup edited dotfiles + pending .lightxdm-new files
 printf '#!/bin/bash\n# user edited xinitrc\nexec i3\n' >"$du_case/home/.xinitrc"
 printf '# original xinitrc\n' >"$du_case/home/.xinitrc.lightxdm.bak"

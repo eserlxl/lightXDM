@@ -732,7 +732,11 @@ run_dotfile_updates() {
       return 1
     fi
     case "$target" in
-      "$home/.xinitrc" | "$home/.wayland-session" | "$home/.gpg-agent-gnome" | "$home/.gpg-agent-kwallet")
+      "$home/.xinitrc" | "$home/.wayland-session")
+        check_template_syntax "$new_file" || return 1
+        check_session_command_present "$new_file" || return 1
+        ;;
+      "$home/.gpg-agent-gnome" | "$home/.gpg-agent-kwallet")
         check_template_syntax "$new_file" || return 1
         ;;
       "$home/.bash_profile")
