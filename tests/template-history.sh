@@ -47,6 +47,7 @@ pathspecs=(
   'dotfiles/.gpg-agent-*'
   'dotfiles/lightxdm-gpg-agent-tty.desktop'
   'lib/tty1-login.sh'
+  'pam/gnome-session-type.conf'
 )
 
 generate_history() {

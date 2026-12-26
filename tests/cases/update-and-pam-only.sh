@@ -1885,8 +1885,33 @@ status=$?
 set -e
 [[ $status -eq 1 && ! -s "$po_dir/stub.log" && "$po_out" == *"No saved install choices"* ]] ||
   po_report+=" [without --de and no saved choices: status=$status, log=$(cat "$po_dir/stub.log"), output=$po_out]"
+
+po_conf="$po_dir/gnome-session-type.conf"
+po_src="$REPO_ROOT/pam/gnome-session-type.conf"
+mkdir -p "$po_home/.local/state/lightxdm"
+printf 'de=gnome\nno_packages=1\n' >"$po_home/.local/state/lightxdm/install-choices"
+printf 'MY_SETTING DEFAULT=local\n' >>"$po_conf"
+cp -- "$po_conf" "$po_dir/edited"
+for po_flag in --dry-run ""; do
+  po_out="$(po_run --update ${po_flag:+"$po_flag"})" || po_report+=" [--update $po_flag failed: $po_out]"
+  cmp -s -- "$po_conf" "$po_dir/edited" || po_report+=" [edited GNOME settings changed ${po_flag:-live}]"
+  [[ "$(grep -Fc -- "$po_conf has your own edits, so --update leaves it alone" <<<"$po_out")" -eq 1 &&
+    "$po_out" != *"Session-type file: $po_conf (from "* ]] || po_report+=" [edited GNOME settings message ${po_flag:-live}]"
+done
+po_out="$(po_run --pam-only --de gnome --no-keyring)" && cmp -s -- "$po_src" "$po_conf" ||
+  po_report+=" [--pam-only did not restore GNOME settings: $po_out]"
+for po_case in missing mode unreadable link; do
+  case "$po_case" in
+    missing) rm -- "$po_conf" ;;
+    mode) chmod 600 "$po_conf" ;;
+    unreadable) chmod 000 "$po_conf" ;;
+    link) ln -sf -- "$po_dir/edited" "$po_conf" ;;
+  esac
+  po_out="$(po_run --update)" && cmp -s -- "$po_src" "$po_conf" &&
+    [[ ! -L "$po_conf" && "$(stat -c %a -- "$po_conf")" == 644 ]] || po_report+=" [GNOME settings $po_case: $po_out]"
+done
 if [[ -z "$po_report" ]]; then
-  pass "install.sh --pam-only adds only lightXDM's PAM lines and GNOME block, and previews only that"
+  pass "install.sh --pam-only sets up only PAM and GNOME session settings, and --update keeps edited settings"
 else
   fail "install.sh --pam-only:$po_report"
 fi

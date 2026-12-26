@@ -190,6 +190,8 @@ session    optional   pam_env.so readenv=0 user_readenv=0 conffile=/etc/lightxdm
 
 The first two lines after the comment skip the environment setting for other TTYs or users. `/etc/lightxdm/gnome-session-type.conf` sets `XDG_SESSION_TYPE DEFAULT=wayland` for the owner's TTY1 login, including with `--no-keyring`. Other accounts can install their own launchers. Only the machine login owner can configure this PAM block.
 
+The owner's `--update` leaves your edits to `/etc/lightxdm/gnome-session-type.conf` alone if the file is regular and readable. It replaces a symlink or a file only root can read and puts back a missing file. To replace your edits with the shipped settings, run `bash install.sh --pam-only --de gnome --no-keyring`.
+
 When the owner switches to a desktop that does not need this registration, lightXDM removes the block and `/etc/lightxdm/gnome-session-type.conf`. A full uninstall by the owner also removes both. `uninstall.sh --keyring-only` keeps both so GNOME can still start.
 
 ### Login Modes

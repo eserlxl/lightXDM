@@ -1043,6 +1043,12 @@ configure_gnome_session_type() (
       done < "$login_src"
     fi
   }
+  local src="$SCRIPT_DIR/pam/gnome-session-type.conf" keep_conf=""
+  if [[ "${UPDATE_RUN:-0}" == 1 && $needs_gnome -eq 1 && "$action" != --check &&
+    -f "$GNOME_SESSION_TYPE_DEST" && ! -L "$GNOME_SESSION_TYPE_DEST" && -r "$GNOME_SESSION_TYPE_DEST" ]] &&
+    ! is_past_lightxdm_template "$GNOME_SESSION_TYPE_DEST" gnome-session-type.conf; then
+    keep_conf="$GNOME_SESSION_TYPE_DEST has your own edits, so --update leaves it alone."
+  fi
   if [[ $preview -eq 1 ]]; then
     if block_edited_on_update; then
       printf 'GNOME session type: %s\n  left alone: lightXDM'"'"'s block has your own edits (--update)\n' "$LOGIN_FILE"
@@ -1085,7 +1091,7 @@ configure_gnome_session_type() (
     elif [[ $needs_gnome -eq 1 && $login_readable -eq 1 ]]; then
       check_login_pam_auth 1 "$login_src" || return 0
       printf '%s\n' "${block[@]}"
-      printf 'Session-type file: %s (from %s)\n' "$GNOME_SESSION_TYPE_DEST" "$SCRIPT_DIR/pam/gnome-session-type.conf"
+      printf '%s\n' "${keep_conf:-Session-type file: $GNOME_SESSION_TYPE_DEST (from $src)}"
       if [[ $has_block -eq 0 ]]; then
         prepare_login_base_record 1 || return 1
         if [[ -n "${UPDATE_LOGIN_SUM:-}" ]]; then
@@ -1200,8 +1206,9 @@ configure_gnome_session_type() (
     backup_login_pam_file || return 1
   fi
   if [[ $needs_gnome -eq 1 ]]; then
-    local src="$SCRIPT_DIR/pam/gnome-session-type.conf"
-    if [[ ! -f "$GNOME_SESSION_TYPE_DEST" || -L "$GNOME_SESSION_TYPE_DEST" || ! -r "$GNOME_SESSION_TYPE_DEST" ]] ||
+    if [[ -n "$keep_conf" ]]; then
+      log "$keep_conf"
+    elif [[ ! -f "$GNOME_SESSION_TYPE_DEST" || -L "$GNOME_SESSION_TYPE_DEST" || ! -r "$GNOME_SESSION_TYPE_DEST" ]] ||
       [[ "$(sha256sum < "$src")" != "$(sha256sum < "$GNOME_SESSION_TYPE_DEST")" || "$(stat -c %a "$GNOME_SESSION_TYPE_DEST")" != 644 ]]; then
       publish_pam_state_file "$GNOME_SESSION_TYPE_DEST" <"$src" || return 1
     fi

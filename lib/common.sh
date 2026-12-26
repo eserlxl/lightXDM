@@ -99,7 +99,7 @@ home_link_is_trusted() {
   fi
 }
 
-# Return 0 if $1 matches a bundled template for home dotfile $2 in template-history.sha256,
+# Return 0 if $1 matches a bundled template for $2 in template-history.sha256,
 # 1 if it does not, or 2 if it cannot be compared.
 is_past_lightxdm_template() {
   local file="$1" pathspec hash
@@ -109,6 +109,7 @@ is_past_lightxdm_template() {
     .wayland-session) pathspec='dotfiles/.wayland-session-*' ;;
     autostart/lightxdm-gpg-agent-tty.desktop | */autostart/lightxdm-gpg-agent-tty.desktop) pathspec='dotfiles/lightxdm-gpg-agent-tty.desktop' ;;
     .gpg-agent-*) pathspec='dotfiles/.gpg-agent-*' ;;
+    gnome-session-type.conf) pathspec='pam/gnome-session-type.conf' ;;
     *) return 1 ;;
   esac
   [[ -f "$file" && ! -L "$file" ]] || return 1
