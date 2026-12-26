@@ -3529,42 +3529,50 @@ EOF
         # Only the logo redefines colors of the console.
         [[ "$(grep -o $'\e]P.......' <<<"$out" | tr -d '\033\n')" == "$([[ "${argv[2]}" == tux ]] || echo ']P6008bc7]Pe04e4f5')" ]] || broken "$item: colors"
       done
-      # On a framebuffer of 720x448 with lines of 768 pixels, the smooth picture covers the 36 lines of blocks and nothing else.
+      # On a framebuffer with 448 lines of 768 pixels, the smooth picture covers the lines of the blocks and nothing else.
       mkdir -p -- "$lm_case/sys/graphics/fb0" "$lm_case/sys/graphics/fbcon" "$lm_case/sys/tty/tty0" "$lm_case/bin"
-      printf 'U:720x448p-0\n' >"$lm_case/sys/graphics/fb0/modes"
       printf '3072\n' >"$lm_case/sys/graphics/fb0/stride"
       head -c $((3072 * 448)) /dev/zero | tr '\0' '\252' >"$lm_case/blank"
-      # "<name>|<picture>|<bits per pixel>|<rotation>|<console on the screen>|<middle pixel afterwards>"
+      # "<name>|<picture>|<bits per pixel>|<rotation>|<console on the screen>|<rows>|<columns>|<width in pixels>|<color in the middle, - for no picture>"
       # The job in the background inherits the lock, so taking it here waits for its end.
-      for item in "logo|arch|32|0||c78b00ff" "Tux|tux|32|0||f6f6f6ff" "16 bits|tux|16|0||aaaaaaaa" "turned|tux|32|1||aaaaaaaa" \
-        "other console|tux|32|0|tty2|aaaaaaaa" "gawk fails|tux|32|0||aaaaaaaa" "gawk hangs|tux|32|0||aaaaaaaa"; do
+      for item in "logo|arch|32|0||56|180|720|c78b00ff" "Tux|tux|32|0||56|180|720|f6f6f6ff" "few rows|tux|32|0||28|90|720|f6f6f6ff" \
+        "narrow|arch|32|0||56|72|288|c78b00ff" "16 bits|tux|16|0||56|180|720|-" "turned|tux|32|1||56|180|720|-" \
+        "other rows|tux|32|0||50|180|720|-" "other columns|tux|32|0||56|170|720|-" "other console|tux|32|0|tty2|56|180|720|-" \
+        "switched|tux|32|0||56|180|720|-" "gawk fails|tux|32|0||56|180|720|-" "gawk hangs|tux|32|0||56|180|720|-"; do
         IFS='|' read -r -a argv <<<"$item"
         rc=0
         cp -- "$lm_case/blank" "$lm_case/fb0"
+        printf 'U:%sx448p-0\n' "${argv[7]}" >"$lm_case/sys/graphics/fb0/modes"
         printf '%s\n' "${argv[2]}" >"$lm_case/sys/graphics/fb0/bits_per_pixel"
         printf '%s\n' "${argv[3]}" >"$lm_case/sys/graphics/fbcon/rotate"
         rm -f -- "$lm_case/bin/gawk"
         case "${argv[0]}" in
+          switched) printf '#!/bin/sh\necho tty2 >"%s"\nexec /usr/bin/gawk "$@"\n' "$lm_case/sys/tty/tty0/active" >"$lm_case/bin/gawk" ;;
           "gawk fails") printf '#!/bin/sh\nexit 1\n' >"$lm_case/bin/gawk" ;;
           "gawk hangs") printf '#!/bin/sh\nexec sleep 30\n' >"$lm_case/bin/gawk" ;;
         esac
         [[ ! -e "$lm_case/bin/gawk" ]] || chmod 755 -- "$lm_case/bin/gawk"
-        out="$(PATH="$lm_case/bin:$PATH" script -qec "stty rows 56 cols 180; t=\$(tty); echo '${argv[4]}' | sed \"s|^\$|\${t#/dev/}|\" >'$lm_case/sys/tty/tty0/active'
+        out="$(PATH="$lm_case/bin:$PATH" script -qec "stty rows ${argv[5]} cols ${argv[6]}; t=\$(tty); echo '${argv[4]}' | sed \"s|^\$|\${t#/dev/}|\" >'$lm_case/sys/tty/tty0/active'
           exec 9>'$lm_case/lock'; flock 9
           exec '$lm_case/${argv[1]}' -- testuser" /dev/null </dev/null)" || rc=$?
         [[ "${argv[0]}" != "gawk hangs" ]] || ! flock -n "$lm_case/lock" true || broken "login waits for the picture"
         flock -w 10 "$lm_case/lock" true || broken "${argv[0]}: the job does not end"
-        [[ $rc -eq 0 && "$out" == *$'\e'"[77G<--><testuser>" && "$(grep -c '[█▀▄]' <<<"$out")" -ge 34 ]] || broken "${argv[0]}: login"
+        [[ $rc -eq 0 && "$out" == *$'\e'"[$(((argv[6] - 27) / 2 + 1))G<--><testuser>" && "$(grep -c '[█▀▄]' <<<"$out")" -ge 17 ]] || broken "${argv[0]}: login"
+        if [[ "${argv[8]}" == - ]]; then
+          cmp -s "$lm_case/blank" "$lm_case/fb0" || broken "${argv[0]}: drawn"
+          continue
+        fi
         # The middle of the picture, its first left corner and the end of its last line; then the lines above and below.
-        pixels=""
-        for i in $((3072 * 232 + 4 * 360)) $((3072 * 32)) $((3072 * 320 - 4)); do pixels+="$(od -An -tx1 -j "$i" -N 4 "$lm_case/fb0" | tr -d ' ')"; done
-        [[ "${argv[1]}" != arch ]] || pixels="$(od -An -tx1 -j $((3072 * 152 + 4 * 360)) -N 4 "$lm_case/fb0" | tr -d ' ')${pixels:8}"
-        edges=000000ff000000ff
-        [[ "${argv[5]}" != aaaaaaaa ]] || edges=aaaaaaaaaaaaaaaa
-        [[ "$pixels" == "${argv[5]}$edges" ]] || broken "${argv[0]}: pixels $pixels"
-        if ! cmp -s -n $((3072 * 32)) "$lm_case/blank" "$lm_case/fb0" || ! cmp -s -i $((3072 * 320)) "$lm_case/blank" "$lm_case/fb0"; then
+        top=$((argv[5] == 28 ? 0 : 32)) pixels=""
+        for i in $((3072 * (top + 120) + 2 * argv[7])) $((3072 * top)) $((3072 * (top + 288) - 4)); do
+          pixels+="$(od -An -tx1 -j "$i" -N 4 "$lm_case/fb0" | tr -d ' ')"
+        done
+        [[ "$pixels" == "${argv[8]}000000ff000000ff" ]] || broken "${argv[0]}: pixels $pixels"
+        if ! cmp -s -n $((3072 * top)) "$lm_case/blank" "$lm_case/fb0" || ! cmp -s -i $((3072 * (top + 288))) "$lm_case/blank" "$lm_case/fb0"; then
           broken "${argv[0]}: outside"
         fi
+        # The tip of the logo reaches the last pixel of a line.
+        [[ "${argv[0]}" != narrow || "$(od -An -tx1 -j $((3072 * (top + 283) + 4 * 287)) -N 4 "$lm_case/fb0")" != *"00 00 00 ff" ]] || broken "narrow: cut off"
       done
       # Without a terminal, or under the user's own picture, it only starts login.
       out="$("$lm_case/tux" -- testuser </dev/null 2>&1)" || rc=$?

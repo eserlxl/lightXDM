@@ -2044,7 +2044,8 @@ whether TTY1 logs in without a password keeps answering no, and the PAM keyring 
   `dd` writes it to `/dev/fb0` over the lines of the blocks. This runs in the background: `login` starts at once and
   turns the echo off. It draws only while TTY1 is the console on the screen (`/sys/class/tty/tty0/active`), because the
   framebuffer is shared by all text consoles and an idle TTY1 starts over every minute. The blocks stay without a
-  framebuffer of 32 bits a pixel, on a rotated console, and when `gawk` fails or needs more than 3 seconds. The console
+  framebuffer of 32 bits a pixel, on a rotated console, when its size does not match the rows and columns of the
+  console, and when `gawk` fails or needs more than 3 seconds. The console
   does not know about these pixels, so a switch to another console and back shows the blocks until the next start.
 - **When the script is installed and removed:** TTY1 can start it at any time, so it is complete before the drop-in names it. Leaving the
   mode and a rollback remove it only after systemd has reloaded.

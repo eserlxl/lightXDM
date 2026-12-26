@@ -271,7 +271,8 @@ function pixels(c, n,   s) {
   filled[c] = s
   return substr(s, 1, 4 * n)
 }
-BEGIN { PI = atan2(0, -1); scale = height / 72; left = (xres - width * scale) / 2 }
+# CONVFMT keeps two ends apart that are almost the same.
+BEGIN { CONVFMT = "%.17g"; PI = atan2(0, -1); scale = height / 72; left = (xres - width * scale) / 2 }
 { shape(0); if ($4) shape(1) }
 END {
   for (part = 1; part <= parts; part++)
@@ -292,7 +293,7 @@ END {
     }
     x = r = g = b = 0; line = ""
     m = asorti(red, sorted, "@ind_num_asc")
-    for (i = 1; i <= m && (at = sorted[i] + 0) < xres; i++) {
+    for (i = 1; i <= m && (at = sorted[i] + 0) <= xres; i++) {
       line = line pixels(65536 * int(r / 4 + .5) + 256 * int(g / 4 + .5) + int(b / 4 + .5), at - x)
       x = at; r += red[x]; g += green[x]; b += blue[x]
     }
@@ -310,18 +311,22 @@ EOF
 # This runs in the background, because until login starts the terminal shows what is typed. login hangs the terminal up
 # (SIGHUP) and waits for any child it has, so the caller has to be a subshell, which leaves the job to systemd.
 smooth() {
-  local above="$1" lines="$2" rows="$3" width="$4" sys=/sys/class fb=/dev/fb0 mode bits rotate stride cell console
+  local above="$1" lines="$2" rows="$3" cols="$4" width="$5" sys=/sys/class fb=/dev/fb0 mode bits rotate stride xres yres cell console
   { read -r mode <"$sys/graphics/fb0/modes" && read -r bits <"$sys/graphics/fb0/bits_per_pixel" &&
     read -r stride <"$sys/graphics/fb0/stride" && read -r rotate <"$sys/graphics/fbcon/rotate"; } 2>/dev/null || return 0
   [[ "$bits $rotate" == "32 0" && "$stride" =~ ^[1-9][0-9]{2,5}$ && -w "$fb" ]] || return 0
   [[ "$mode" =~ ^[A-Z]:([1-9][0-9]{2,4})x([1-9][0-9]{2,4})[a-z] ]] || return 0
-  cell=$((BASH_REMATCH[2] / rows)) console="$(tty)" || return 0
-  {
-    trap '' HUP
-    "${picture}_outline" | LC_ALL=C timeout 3 gawk -b -v xres="${BASH_REMATCH[1]}" -v stride="$((stride / 4))" -v width="$width" \
-      -v height="$((lines * cell))" -v active="$sys/tty/tty0/active" -v console="${console#/dev/}" "$(render)" |
-      dd of="$fb" bs="$stride" seek="$((above * cell))" iflag=fullblock conv=notrunc
-  } </dev/null >/dev/null 2>&1 &
+  xres="${BASH_REMATCH[1]}" yres="${BASH_REMATCH[2]}"
+  [[ $xres -ge $cols && $yres -ge $rows && $((stride % 4)) -eq 0 && $stride -ge $((4 * xres)) ]] || return 0
+  # The kernel can report the size of a monitor that is gone. It must give the rows and columns of the console, or the
+  # picture would cover the prompt.
+  cell=$((yres / rows))
+  [[ $((yres / cell)) -eq $rows && $((xres / (xres / cols))) -eq $cols ]] || return 0
+  console="$(tty)" && console="${console#/dev/}" && [[ "$(<"$sys/tty/tty0/active")" == "$console" ]] || return 0
+  trap '' HUP TSTP
+  "${picture}_outline" | LC_ALL=C timeout 3 gawk -b -v xres="$xres" -v stride="$((stride / 4))" -v width="$width" \
+    -v height="$((lines * cell))" -v active="$sys/tty/tty0/active" -v console="$console" "$(render)" 2>/dev/null |
+    dd of="$fb" bs="$stride" seek="$((above * cell))" iflag=fullblock conv=notrunc >/dev/null 2>&1 &
 }
 draw() {
   local rows cols size width=64 art=() height=0 step=1 repeat=1 row col i top bottom key style last line glyph one pad=""
@@ -386,7 +391,7 @@ draw() {
   printf -v pad '\e[%dG' "$((cols > 27 ? (cols - 27) / 2 + 1 : 1))"
   printf '%s\n' "$pad$1 on $HOSTNAME" "${pad}other accounts: Ctrl+Alt+F2" ""
   printf '%s' "$pad"
-  [[ $height -eq 0 ]] || smooth "$(((rows - height - 12) / 2))" "$height" "$rows" "$width"
+  [[ $height -eq 0 ]] || smooth "$((rows > height + 12 ? (rows - height - 12) / 2 : 0))" "$height" "$rows" "$cols" "$width"
 }
 
 # agetty has already shown a tty1.issue, the user's own picture.
