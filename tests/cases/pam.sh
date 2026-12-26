@@ -2240,6 +2240,89 @@ else
   fail "--pam-only --take-pacnew gnome --no-keyring no session line (rc=$pam_tp_n_rc tmp=$(ls -A -- "$pam_tp_n_tmp") out=$pam_tp_n_out)"
 fi
 
+# (n2) Turkish LANG (with LC_ALL and LC_CTYPE unset) accepts uppercase SESSION in GNOME dry run and live takeover
+if tr_locale_available; then
+  reset_pam_tp_fixture
+  cat >"$pam_tp_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+# login stack with uppercase session token
+
+auth       requisite    pam_nologin.so
+auth       include      system-local-login
+account    include      system-local-login
+SESSION    include      system-local-login
+password   include      system-local-login
+EOF
+  cp -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/n2_login_orig"
+  pam_tp_n2_dry_rc=0
+  pam_tp_n2_dry_out="$(
+    run_pam_tp_env env -u LC_ALL -u LC_CTYPE LANG=tr_TR.UTF-8 \
+      bash "$REPO_ROOT/install.sh" --pam-only --dry-run --de gnome --no-keyring 2>&1
+  )" || pam_tp_n2_dry_rc=$?
+  pam_tp_n2_dry_unchanged=0
+  cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/n2_login_orig" && pam_tp_n2_dry_unchanged=1
+  cat >"$pam_tp_etc/pam.d/login" <<'EOF'
+#%PAM-1.0
+
+auth       requisite    pam_nologin.so
+auth       include      system-local-login
+account    include      system-local-login
+password   include      system-local-login
+EOF
+  pam_tp_n2_ctrl_rc=0
+  pam_tp_n2_ctrl_out="$(
+    run_pam_tp_env env -u LC_ALL -u LC_CTYPE LANG=tr_TR.UTF-8 \
+      bash "$REPO_ROOT/install.sh" --pam-only --dry-run --de gnome --no-keyring 2>&1
+  )" || pam_tp_n2_ctrl_rc=$?
+  if [[ $pam_tp_n2_dry_rc -eq 0 && $pam_tp_n2_dry_unchanged -eq 1 && ! -s "$pam_tp_sudo_log" &&
+    ! -e "$pam_tp_etc/lightxdm/gnome-session-type.conf" &&
+    "$pam_tp_n2_dry_out" == *"$GNOME_PAM_MARKER"* &&
+    "$pam_tp_n2_dry_out" != *"No session line"* &&
+    $pam_tp_n2_ctrl_rc -eq 1 &&
+    "$pam_tp_n2_ctrl_out" == *"ERROR: No session line in $pam_tp_etc/pam.d/login; lightXDM will not change it."* ]]; then
+    pass "--pam-only --dry-run --de gnome --no-keyring accepts uppercase SESSION under Turkish LANG"
+  else
+    fail "--pam-only --dry-run --de gnome --no-keyring Turkish LANG (rc=$pam_tp_n2_dry_rc unchanged=$pam_tp_n2_dry_unchanged ctrl_rc=$pam_tp_n2_ctrl_rc out=$pam_tp_n2_dry_out ctrl=$pam_tp_n2_ctrl_out)"
+  fi
+
+  reset_pam_tp_fixture
+  cat >"$pam_tp_etc/pam.d/login.pacnew" <<'EOF'
+#%PAM-1.0
+# updated util-linux with uppercase session token
+
+auth       requisite    pam_nologin.so
+auth       include      system-local-login
+account    include      system-local-login
+SESSION    include      system-local-login
+password   include      system-local-login
+EOF
+  write_tp_mtree "$pam_tp_etc/pam.d/login.pacnew" "util-linux" "2.41.3-1"
+  cp -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/n2_pre_login"
+  pam_tp_n2_sum="$(sha256sum <"$pam_tp_etc/pam.d/login.pacnew" | awk '{print $1}')"
+  pam_tp_n2_live_rc=0
+  pam_tp_n2_live_out="$(
+    run_pam_tp_env env -u LC_ALL -u LC_CTYPE LANG=tr_TR.UTF-8 \
+      bash "$REPO_ROOT/install.sh" --pam-only --take-pacnew --de gnome --no-keyring 2>&1
+  )" || pam_tp_n2_live_rc=$?
+  pam_tp_n2_base="$(cat -- "$pam_tp_etc/lightxdm/pam-login-base" 2>/dev/null || true)"
+  if [[ $pam_tp_n2_live_rc -eq 0 && ! -e "$pam_tp_etc/pam.d/login.pacnew" &&
+    "$pam_tp_n2_base" == "$pam_tp_n2_sum" &&
+    -f "$pam_tp_etc/lightxdm/gnome-session-type.conf" ]] &&
+    cmp -s -- "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew" "$pam_tp_dir/n2_pre_login" &&
+    grep -Fxq -- "$GNOME_PAM_MARKER" "$pam_tp_etc/pam.d/login" &&
+    grep -Fxq -- "$GNOME_PAM_TTY_GATE" "$pam_tp_etc/pam.d/login" &&
+    grep -Fxq -- "session    optional   pam_env.so readenv=0 user_readenv=0 conffile=$pam_tp_etc/lightxdm/gnome-session-type.conf" "$pam_tp_etc/pam.d/login" &&
+    grep -Fxq -- "SESSION    include      system-local-login" "$pam_tp_etc/pam.d/login" &&
+    ! grep -Eq 'pam_(gnome_keyring|kwallet5)\.so' "$pam_tp_etc/pam.d/login"; then
+    pass "--pam-only --take-pacnew --de gnome --no-keyring accepts mtree-matching .pacnew with uppercase SESSION under Turkish LANG"
+  else
+    fail "--pam-only --take-pacnew --de gnome --no-keyring Turkish LANG (rc=$pam_tp_n2_live_rc base=$pam_tp_n2_base vs $pam_tp_n2_sum out=$pam_tp_n2_live_out)"
+  fi
+else
+  skip "--pam-only --dry-run --de gnome --no-keyring accepts uppercase SESSION under Turkish LANG (tr_TR.UTF-8 locale not installed)"
+  skip "--pam-only --take-pacnew --de gnome --no-keyring accepts mtree-matching .pacnew with uppercase SESSION under Turkish LANG (tr_TR.UTF-8 locale not installed)"
+fi
+
 # (o) A failed publish, a later failing step or TERM (also during the replacement, during the rollback and during the
 # rollback after a failed check) puts the login file, .pacnew, rollback copies and PAM records back while the owner lock
 # is held and leaves no temp file; the same command then completes.

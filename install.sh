@@ -2722,7 +2722,7 @@ install_main() {
       fi
       pacnew_sum="$(sha256sum <"$pacnew_tmp")" || return 1
       if [[ $no_keyring -eq 1 ]] && needs_gnome_session_type "$de" &&
-        ! grep -Eiq '^[[:space:]]*(-?session|@include)[[:space:]]' "$pacnew_tmp"; then
+        ! LC_ALL=C grep -Eiq '^[[:space:]]*(-?session|@include)[[:space:]]' "$pacnew_tmp"; then
         log "ERROR: No session line in ${LOGIN_FILE}.pacnew; lightXDM will not change $LOGIN_FILE."
         return 1
       fi

@@ -1050,7 +1050,7 @@ configure_gnome_session_type() (
     fi
     validate_gnome_block || return 1
     if [[ $needs_gnome -eq 1 && $no_keyring -eq 1 && $login_readable -eq 1 ]] &&
-      ! grep -Eiq "$session_rule_re" "$login_src"; then
+      ! LC_ALL=C grep -Eiq "$session_rule_re" "$login_src"; then
       log "ERROR: No session line in $LOGIN_FILE; lightXDM will not change it."
       return 1
     fi

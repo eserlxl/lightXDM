@@ -3624,17 +3624,22 @@ EOF
       mkdir -p -- "$lm_case/sys/graphics/fb0" "$lm_case/sys/graphics/fbcon" "$lm_case/sys/tty/tty0" "$lm_case/bin"
       printf '3072\n' >"$lm_case/sys/graphics/fb0/stride"
       head -c $((3072 * 448)) /dev/zero | tr '\0' '\252' >"$lm_case/blank"
-      # "<name>|<picture>|<bits per pixel>|<rotation>|<console on the screen>|<rows>|<columns>|<width in pixels>|<color in the middle, - for no picture>"
+      # "<name>|<picture>|<bits per pixel>|<rotation>|<console on the screen>|<rows>|<columns>|<width in pixels>|<color in the middle, - for no picture>[|<mode flag>|<LANG>]"
       # The job in the background inherits the lock, so taking it here waits for its end.
-      for item in "logo|arch|32|0||56|180|720|c78b00ff" "Tux|tux|32|0||56|180|720|f6f6f6ff" "few rows|tux|32|0||28|90|720|f6f6f6ff" \
-        "narrow|arch|32|0||56|72|288|c78b00ff" "16 bits|tux|16|0||56|180|720|-" "turned|tux|32|1||56|180|720|-" \
-        "short stride|tux|32|0||56|180|900|-" \
-        "other rows|tux|32|0||50|180|720|-" "other columns|tux|32|0||56|170|720|-" "other console|tux|32|0|tty2|56|180|720|-" \
-        "switched|tux|32|0||56|180|720|-" "gawk fails|tux|32|0||56|180|720|-" "gawk hangs|tux|32|0||56|180|720|-"; do
+      local -a fb_rows=(
+        "logo|arch|32|0||56|180|720|c78b00ff" "Tux|tux|32|0||56|180|720|f6f6f6ff" "few rows|tux|32|0||28|90|720|f6f6f6ff"
+        "narrow|arch|32|0||56|72|288|c78b00ff" "16 bits|tux|16|0||56|180|720|-" "turned|tux|32|1||56|180|720|-"
+        "short stride|tux|32|0||56|180|900|-"
+        "other rows|tux|32|0||50|180|720|-" "other columns|tux|32|0||56|170|720|-" "other console|tux|32|0|tty2|56|180|720|-"
+        "switched|tux|32|0||56|180|720|-" "gawk fails|tux|32|0||56|180|720|-" "gawk hangs|tux|32|0||56|180|720|-"
+      )
+      ! tr_locale_available || fb_rows+=("interlaced Turkish|tux|32|0||56|180|720|f6f6f6ff|i|tr_TR.UTF-8")
+      local -a run_env=()
+      for item in "${fb_rows[@]}"; do
         IFS='|' read -r -a argv <<<"$item"
         rc=0
         cp -- "$lm_case/blank" "$lm_case/fb0"
-        printf 'U:%sx448p-0\n' "${argv[7]}" >"$lm_case/sys/graphics/fb0/modes"
+        printf 'U:%sx448%s-0\n' "${argv[7]}" "${argv[9]:-p}" >"$lm_case/sys/graphics/fb0/modes"
         printf '%s\n' "${argv[2]}" >"$lm_case/sys/graphics/fb0/bits_per_pixel"
         printf '%s\n' "${argv[3]}" >"$lm_case/sys/graphics/fbcon/rotate"
         rm -f -- "$lm_case/bin/gawk"
@@ -3644,7 +3649,9 @@ EOF
           "gawk hangs") printf '#!/bin/sh\nexec sleep 30\n' >"$lm_case/bin/gawk" ;;
         esac
         [[ ! -e "$lm_case/bin/gawk" ]] || chmod 755 -- "$lm_case/bin/gawk"
-        out="$(PATH="$lm_case/bin:$PATH" script -qec "stty rows ${argv[5]} cols ${argv[6]}; t=\$(tty); echo '${argv[4]}' | sed \"s|^\$|\${t#/dev/}|\" >'$lm_case/sys/tty/tty0/active'
+        run_env=(env PATH="$lm_case/bin:$PATH")
+        [[ -z "${argv[10]:-}" ]] || run_env=(env -u LC_ALL -u LC_CTYPE "LANG=${argv[10]}" PATH="$lm_case/bin:$PATH")
+        out="$("${run_env[@]}" script -qec "stty rows ${argv[5]} cols ${argv[6]}; t=\$(tty); echo '${argv[4]}' | sed \"s|^\$|\${t#/dev/}|\" >'$lm_case/sys/tty/tty0/active'
           exec 9>'$lm_case/lock'; flock 9
           exec '$lm_case/${argv[1]}' -- testuser" /dev/null </dev/null)" || rc=$?
         [[ "${argv[0]}" != "gawk hangs" ]] || ! flock -n "$lm_case/lock" true || broken "login waits for the picture"
@@ -3695,6 +3702,7 @@ for lm_preset_spec in \
     fail "${lm_preset_spec#*|}: $output"
   fi
 done
+tr_locale_available || skip "smooth framebuffer picture for an interlaced mode under Turkish LANG (tr_TR.UTF-8 locale not installed)"
 
 # Password-less PAM auth rules before the appended keyring line note on --login-mode password --dry-run
 # and log WARNING on live --login-mode password while still appending keyring lines; optional rules print nothing.

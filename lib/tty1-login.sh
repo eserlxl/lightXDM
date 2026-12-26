@@ -311,6 +311,7 @@ EOF
 # This runs in the background, because until login starts the terminal shows what is typed. login hangs the terminal up
 # (SIGHUP) and waits for any child it has, so the caller has to be a subshell, which leaves the job to systemd.
 smooth() {
+  local LC_ALL=C
   local above="$1" lines="$2" rows="$3" cols="$4" width="$5" sys=/sys/class fb=/dev/fb0 mode bits rotate stride xres yres cell console
   { read -r mode <"$sys/graphics/fb0/modes" && read -r bits <"$sys/graphics/fb0/bits_per_pixel" &&
     read -r stride <"$sys/graphics/fb0/stride" && read -r rotate <"$sys/graphics/fbcon/rotate"; } 2>/dev/null || return 0
