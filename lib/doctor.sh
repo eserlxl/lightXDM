@@ -1617,7 +1617,7 @@ doctor_check_pam() {
     local login_problem="" pam_backup="${LOGIN_FILE}.lightxdm.bak"
     if login_problem="$(printf '%s' "$login_content" | pam_auth_stack_problem)" && [[ -n "$login_problem" ]]; then
       printf -v diag_msg '%s is %s' "$LOGIN_FILE" "$login_problem"
-      if [[ -e "$pam_backup" ]]; then
+      if [[ -f "$pam_backup" && ! -L "$pam_backup" ]]; then
         printf -v diag_msg '%s — restore it from the backup with: sudo cp -- %q %q' "$diag_msg" "$pam_backup" "$LOGIN_FILE"
       fi
       diag_record_check "$json_mode" "PAM login" "fail" "$diag_msg"

@@ -5845,6 +5845,54 @@ for stack_case in comments keyring-only session-only private-empty include modul
   fi
 done
 
+# A missing login file recommends copying the backup only when it is a regular non-symlink file, including in a private PAM dir.
+miss_bak_ok=1
+miss_bak_report=""
+for miss_scope in public private; do
+  [[ "$miss_scope" != private || $EUID -ne 0 ]] || continue
+  for miss_bak_kind in regular dir symlink; do
+    miss_dir="$pam_parity_case/missing-$miss_scope-$miss_bak_kind"
+    rm -rf -- "$miss_dir"
+    mkdir -p -- "$miss_dir/pam.d"
+    miss_login="$miss_dir/pam.d/login"
+    miss_bak="${miss_login}.lightxdm.bak"
+    printf '%s\n' '#%PAM-1.0' 'auth include system-local-login' >"$miss_dir/bak_target"
+    case "$miss_bak_kind" in
+      regular) cp -- "$miss_dir/bak_target" "$miss_bak" ;;
+      dir) mkdir -p -- "$miss_bak" ;;
+      symlink) ln -s -- "$miss_dir/bak_target" "$miss_bak" ;;
+    esac
+    miss_priv=""
+    if [[ "$miss_scope" == private ]]; then
+      miss_priv="$miss_dir/pam.d"
+      chmod 000 -- "$miss_priv"
+    fi
+    miss_rc=0
+    # shellcheck disable=SC2016
+    miss_out="$(env PAM_PARITY_PRIV="$miss_priv" PATH="$pam_parity_case/bin:$PATH" LOGIN_FILE="$miss_login" \
+      PAM_KEYRING_STATE="$miss_dir/pam-keyring" PAM_LOGIN_BASE_STATE="$miss_dir/pam-base" \
+      bash -c 'source "$1/install.sh" && configure_pam xfce' _ "$REPO_ROOT" 2>&1)" || miss_rc=$?
+    [[ -z "$miss_priv" ]] || chmod 755 -- "$miss_priv"
+    miss_want_hint="Restore it from the backup first: sudo cp $miss_bak $miss_login"
+    if [[ $miss_rc -eq 0 || -e "$miss_login" ||
+      "$miss_out" != *"ERROR: $miss_login is missing; lightXDM will not create it."* ]]; then
+      miss_bak_ok=0
+      miss_bak_report+=" [$miss_scope/$miss_bak_kind rc=$miss_rc out=$miss_out]"
+    elif [[ "$miss_bak_kind" == regular && "$miss_out" != *"$miss_want_hint"* ]]; then
+      miss_bak_ok=0
+      miss_bak_report+=" [$miss_scope/regular missing restore hint: $miss_out]"
+    elif [[ "$miss_bak_kind" != regular && "$miss_out" == *"sudo cp"* ]]; then
+      miss_bak_ok=0
+      miss_bak_report+=" [$miss_scope/$miss_bak_kind named bad backup: $miss_out]"
+    fi
+  done
+done
+if [[ $miss_bak_ok -eq 1 ]]; then
+  pass "require_login_pam_file names a missing-login backup only for a regular non-symlink file"
+else
+  fail "require_login_pam_file backup hint:$miss_bak_report"
+fi
+
 # 1) Symlinked PAM dir supports login_file_replaced_by_package (.pacnew detection) and backup-based removals.
 printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' >"$pam_parity_case/stock_login"
 printf '%s\n' '#%PAM-1.0' '# modified backup' 'auth       include      system-local-login' 'session    include      system-local-login' >"$pam_parity_case/real_pamd/login.lightxdm.bak"

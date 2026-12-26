@@ -1527,8 +1527,9 @@ else
 fi
 
 # Case 16b: configure_pam refuses an empty LOGIN_FILE (a failed rewrite leaves one), since the optional
-# keyring lines alone deny every TTY login, and points at the backup
+# keyring lines alone deny every TTY login, and points at the backup only when it is a regular non-symlink file
 cp -p "$LOGIN_FILE" "$TMP_DIR/case16b_login"
+cp -p "${LOGIN_FILE}.lightxdm.bak" "$TMP_DIR/case16b_bak"
 : >"$LOGIN_FILE"
 set +e
 output="$(configure_pam "xfce" 2>&1)"
@@ -1543,6 +1544,29 @@ if [[ $status -eq 1 && ! -s "$LOGIN_FILE" && "$output" == *"ERROR: $LOGIN_FILE i
 else
   fail "configure_pam empty login file (status=$status, output=$output, preview=$preview_status:$preview_output, login=$(cat "$LOGIN_FILE"))"
 fi
+for case16b_bak in dir symlink; do
+  rm -rf -- "${LOGIN_FILE}.lightxdm.bak"
+  if [[ "$case16b_bak" == dir ]]; then
+    mkdir -p -- "${LOGIN_FILE}.lightxdm.bak"
+  else
+    ln -s -- "$TMP_DIR/case16b_bak" "${LOGIN_FILE}.lightxdm.bak"
+  fi
+  set +e
+  output="$(configure_pam "xfce" 2>&1)"
+  status=$?
+  preview_output="$(configure_pam "xfce" 1 2>&1)"
+  preview_status=$?
+  set -e
+  if [[ $status -eq 1 && ! -s "$LOGIN_FILE" && "$output" == *"ERROR: $LOGIN_FILE is empty; lightXDM will not add lines to it."* &&
+    "$output" != *"sudo cp"* &&
+    $preview_status -eq 0 && "$preview_output" == *"  empty (installation would stop)"* ]]; then
+    pass "configure_pam refuses an empty login file without naming a $case16b_bak backup"
+  else
+    fail "configure_pam empty login file ($case16b_bak backup, status=$status, output=$output, preview=$preview_status:$preview_output)"
+  fi
+done
+rm -rf -- "${LOGIN_FILE}.lightxdm.bak"
+cp -p "$TMP_DIR/case16b_bak" "${LOGIN_FILE}.lightxdm.bak"
 cp -p "$TMP_DIR/case16b_login" "$LOGIN_FILE"
 
 # Case 17: uninstall.sh exits 1 with a message when run without root

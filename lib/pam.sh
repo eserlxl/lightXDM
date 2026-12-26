@@ -107,10 +107,12 @@ require_login_pam_file() {
     ok) return 0 ;;
     invalid) log "ERROR: $LOGIN_PATH_REASON; lightXDM will not create it." ;;
     *)
+      local backup="${LOGIN_FILE}.lightxdm.bak"
       log "ERROR: $LOGIN_FILE is missing; lightXDM will not create it."
-      if [[ -e "${LOGIN_FILE}.lightxdm.bak" ]] ||
-        { pam_path_needs_sudo "${LOGIN_FILE}.lightxdm.bak" 2 && sudo test -e "${LOGIN_FILE}.lightxdm.bak"; }; then
-        log "Restore it from the backup first: sudo cp ${LOGIN_FILE}.lightxdm.bak $LOGIN_FILE"
+      if [[ -f "$backup" && ! -L "$backup" ]] ||
+        { [[ ! -e "$backup" && ! -L "$backup" ]] && pam_path_needs_sudo "$backup" 2 &&
+          sudo test -f "$backup" && sudo test ! -L "$backup"; }; then
+        log "Restore it from the backup first: sudo cp $backup $LOGIN_FILE"
       fi
       ;;
   esac
@@ -171,7 +173,9 @@ check_login_pam_auth() (
     printf '  %s (installation would stop)\n' "$problem"
   else
     log "ERROR: $LOGIN_FILE is $problem; lightXDM will not add lines to it."
-    [[ ! -e "${LOGIN_FILE}.lightxdm.bak" ]] || log "Restore it from the backup first: sudo cp ${LOGIN_FILE}.lightxdm.bak $LOGIN_FILE"
+    if [[ -f "${LOGIN_FILE}.lightxdm.bak" && ! -L "${LOGIN_FILE}.lightxdm.bak" ]]; then
+      log "Restore it from the backup first: sudo cp ${LOGIN_FILE}.lightxdm.bak $LOGIN_FILE"
+    fi
   fi
   return 1
 )

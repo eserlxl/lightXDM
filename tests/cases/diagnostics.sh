@@ -3053,13 +3053,55 @@ for doc_keyring in on off; do
   : >"$doc_login"
   doc_rc=0
   doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  doc_js_rc=0
+  doc_js_out="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_login_empty.err")" || doc_js_rc=$?
   printf -v doc_restore 'sudo cp -- %q %q' "$doc_login.lightxdm.bak" "$doc_login"
-  if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM login: FAIL ($doc_login is empty"*"$doc_restore"* ]]; then
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM login: FAIL ($doc_login is empty"*"$doc_restore"* ||
+    $doc_js_rc -ne 1 || -s "$doctor_dir/doc_login_empty.err" ]] ||
+    ! JSON_OUT="$doc_js_out" DOC_LOGIN="$doc_login" DOC_RESTORE="$doc_restore" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["PAM login"]["status"] == "fail", checks
+assert os.environ["DOC_LOGIN"] + " is empty" in checks["PAM login"]["detail"], checks
+assert os.environ["DOC_RESTORE"] in checks["PAM login"]["detail"], checks
+PY
+  then
     doctor_ok=0
-    doctor_report+=" login-empty(keyring=$doc_keyring) rc=$doc_rc out=[$doc_out];"
+    doctor_report+=" login-empty(keyring=$doc_keyring) rc=$doc_rc/$doc_js_rc err=$(cat "$doctor_dir/doc_login_empty.err") out=[$doc_out] js=[$doc_js_out];"
   fi
 
-  rm -f -- "$doc_login.lightxdm.bak"
+  write_stock_login "$doctor_dir/bak_target"
+  for doc_bad_bak in dir symlink; do
+    rm -rf -- "$doc_login.lightxdm.bak"
+    if [[ "$doc_bad_bak" == dir ]]; then
+      mkdir -p -- "$doc_login.lightxdm.bak"
+    else
+      ln -s -- "$doctor_dir/bak_target" "$doc_login.lightxdm.bak"
+    fi
+    doc_rc=0
+    doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+    doc_login_row="$(grep '^PAM login:' <<<"$doc_out" || true)"
+    doc_js_rc=0
+    doc_js_out="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_login_badbak.err")" || doc_js_rc=$?
+    if [[ $doc_rc -ne 1 || "$doc_login_row" != "PAM login: FAIL ($doc_login is empty)" ||
+      "$doc_login_row" == *"sudo cp"* ||
+      $doc_js_rc -ne 1 || -s "$doctor_dir/doc_login_badbak.err" ]] ||
+      ! JSON_OUT="$doc_js_out" DOC_LOGIN="$doc_login" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["PAM login"]["status"] == "fail", checks
+assert checks["PAM login"]["detail"] == os.environ["DOC_LOGIN"] + " is empty", checks
+assert "sudo cp" not in checks["PAM login"]["detail"], checks
+PY
+    then
+      doctor_ok=0
+      doctor_report+=" login-empty-badbak($doc_bad_bak,keyring=$doc_keyring) rc=$doc_rc/$doc_js_rc err=$(cat "$doctor_dir/doc_login_badbak.err") row=[$doc_login_row] js=[$doc_js_out];"
+    fi
+  done
+
+  rm -rf -- "$doc_login.lightxdm.bak" "$doctor_dir/bak_target"
   printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" >"$doc_login"
   doc_rc=0
   doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
