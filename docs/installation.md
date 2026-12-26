@@ -219,6 +219,8 @@ In `/etc/lightxdm/disabled-display-managers`, each linked unit has one line cont
 
 ### What uninstall keeps
 
+Uninstall keeps `/etc/lightxdm/tty1-login` and `/etc/lightxdm/tty1.issue` when a remaining TTY1 drop-in names the start script in `ExecStart=`. The dry run names the drop-in that uses it.
+
 `uninstall.sh` leaves `~/.config/lightxdm` and every file inside it untouched (lightXDM always uses `$HOME/.config/lightxdm`, regardless of `XDG_CONFIG_HOME`; by contrast, `${XDG_CONFIG_HOME:-~/.config}/autostart/lightxdm-gpg-agent-tty.desktop` and lightXDM's managed block in `${XDG_CONFIG_HOME:-~/.config}/fish/config.fish` inside `$HOME` are removed). Uninstall only reads user session templates (`~/.config/lightxdm/.xinitrc-<id>` and `~/.config/lightxdm/.wayland-session-<id>`) to tell whether your installed launcher is unmodified. Because the directory holds user-authored settings and templates rather than generated state, it is kept across uninstalls—so any setting left there survives an uninstall and takes effect again if you reinstall lightXDM:
 
 - `~/.config/lightxdm/autostart-delay` — TTY1 key-press escape delay (written by `install.sh --autostart-delay <1-30>` or created manually; cleared with `--autostart-delay off`).

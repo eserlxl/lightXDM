@@ -3231,6 +3231,13 @@ preset_user_case() (
     out="$(env -u SUDO_USER SUDO_UID="$lm_owner_uid" PATH="$lm_case/bin:$PATH" OVERRIDE_DIR="$dropins" LOGIN_FILE="$login" \
       SYSTEMD_RUN_DIR="${LM_RUN_DIR:-$lm_case/systemd_run}" bash "$lm_case/sim/enable-autologin.sh" "$@" 2>&1)" || rc=$?
   }
+  uninstall_preview() {
+    rc=0
+    out="$(env -u SUDO_USER HOME="$lm_case/home" USER=testuser PATH="$lm_case/bin:$PATH" OVERRIDE_DIR="$dropins" LOGIN_FILE="$login" \
+      PAM_KEYRING_STATE="$state/pam-keyring" PAM_LOGIN_BASE_STATE="$state/pam-login-base" \
+      GNOME_SESSION_TYPE_DEST="$state/gnome-session-type.conf" DM_STATE_FILE="$state/disabled-display-managers" \
+      POLKIT_RULE="$lm_case/etc/polkit-1/rules.d/49-nopasswd.rules" bash "$REPO_ROOT/uninstall.sh" --dry-run "$@" 2>&1)" || rc=$?
+  }
   broken() {
     printf '%s: rc=%s out=%s sudo=%s\n' "$1" "$rc" "$out" "$(<"$lm_sudo_log")"
     tail -n +1 -- "$dropins"/*.conf 2>&1 || true
@@ -3298,12 +3305,73 @@ EOF
       getty --preset-user testuser
       is_preset || broken "switch from autologin"
       printf 'mine\n' >"$picture"
+      printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --login-program %s.old tty1\n' "$start" >"$dropins/10-other.conf"
       getty --disable
       [[ $rc -eq 0 && "$out" == "Removing the preset user testuser from the TTY1 login..."$'\n'"Removing the TTY1 picture $picture..."$'\n'"TTY1 asks for the user name again."* &&
         ! -e "$dropin" && ! -e "$picture" && ! -e "$start" ]] || broken "switch off"
       printf 'mine\n' >"$picture"
       getty --disable
       [[ $rc -eq 0 && "$out" == *"Removing the TTY1 picture $picture..."* && ! -e "$picture" ]] || broken "switch off with nothing but a picture"
+      ;;
+    keep-disable|keep-password|keep-autologin|keep-preview|keep-uninstall|missing-uninstall)
+      getty --preset-user testuser
+      { [[ $rc -eq 0 ]] && is_preset; } || broken "switch on"
+      printf 'mine\n' >"$picture"
+      local custom="$dropins/override.conf"
+      # The command goes on in the next line, as systemd allows.
+      sed "s/-- testuser/-- otheruser/; s/ --login-program/ \\\\\n  --login-program/" "$dropin" >"$custom"
+      want="because $custom still uses $start"
+      case "$part" in
+        keep-disable) getty --disable ;;
+        keep-password)
+          LM_GETTY_EXEC="/usr/bin/agetty --skip-login --login-program $start -o -- otheruser --noclear tty1 linux" \
+            LM_GETTY_DROPINS="$custom" getty --disable --require-password
+          [[ "$out" == *"asks only for the password of otheruser."* ]] || broken "loaded preset user"
+          ;;
+        keep-autologin) LM_RUN_DIR="$lm_case/none" getty testuser ;;
+        keep-preview)
+          for args in "--login-mode password" "--login-mode autologin" "--de xfce --no-packages --no-keyring --autologin"; do
+            read -r -a argv <<<"$args"
+            rc=0
+            out="$(run_lm_cmd "${argv[@]}" --dry-run 2>&1)" || rc=$?
+            [[ $rc -eq 0 && "$out" == *"keep $start $want"* && "$out" == *"keep $picture $want"* &&
+              "$out" != *"ask for the user name again"* &&
+              "$out" != *"TTY1 picture: remove"* ]] || broken "$args"
+          done
+          ;;
+        keep-uninstall)
+          for item in "" --json; do
+            uninstall_preview ${item:+"$item"}
+            [[ $rc -eq 0 && "$out" == *"Would remove the TTY1 preset-user drop-in $dropin."* &&
+              "$out" == *"Would keep the TTY1 picture $start $want"* &&
+              "$out" == *"Would keep the TTY1 picture $picture $want"* &&
+              "$out" != *"ask for the user name again"* && "$out" != *"Would remove the TTY1 picture"* ]] ||
+              broken "uninstall preview $item"
+          done
+          json="$(tr -d ' \n' <<<"$out")"
+          [[ "$json" == *'"remove_files":["'"$dropin"'"]'* &&
+            "$json" == *'"keep_files":["'"$start"'","'"$picture"'","'"$custom"'"]'* ]] || broken "kept files in the JSON preview"
+          ;;
+        missing-uninstall)
+          rm -- "$start"
+          for item in "" --json; do
+            uninstall_preview ${item:+"$item"}
+            [[ $rc -eq 0 && "$out" == *"$dropin"* && "$out" != *"switch the preset user on again"* ]] ||
+              broken "uninstall preview without the start script $item"
+          done
+          ;;
+      esac
+      case "$part" in
+        keep-disable|keep-password|keep-autologin)
+          [[ $rc -eq 0 && "$out" == *"$want"* && "$out" != *"asks for the user name again"* &&
+            -x "$start" && -f "$picture" && -f "$custom" ]] || broken "retained TTY1 files"
+          if [[ "$part" == keep-autologin ]]; then
+            [[ "$(<"$dropin")" == *"--autologin testuser "* ]] || broken "managed autologin"
+          else
+            [[ ! -e "$dropin" ]] || broken "managed drop-in still present"
+          fi
+          ;;
+      esac
       ;;
     failure)
       for item in none edited; do
@@ -3501,10 +3569,7 @@ EOF
       [[ $rc -eq 0 && "$out" == *"TTY1 login: ask for the user name again, not only for the password of testuser (remove $dropin)"* &&
         "$out" != *"TTY1 autologin"* && "$out" != *"later ExecStart="* ]] || broken "preview of the way back"
       for item in "" --json; do
-        rc=0
-        out="$(env -u SUDO_USER HOME="$lm_case/home" USER=testuser PATH="$lm_case/bin:$PATH" OVERRIDE_DIR="$dropins" LOGIN_FILE="$login" PAM_KEYRING_STATE="$state/pam-keyring" \
-          PAM_LOGIN_BASE_STATE="$state/pam-login-base" GNOME_SESSION_TYPE_DEST="$state/gnome-session-type.conf" DM_STATE_FILE="$state/disabled-display-managers" \
-          POLKIT_RULE="$lm_case/etc/polkit-1/rules.d/49-nopasswd.rules" bash "$REPO_ROOT/uninstall.sh" --dry-run ${item:+"$item"} 2>&1)" || rc=$?
+        uninstall_preview ${item:+"$item"}
         [[ $rc -eq 0 && "$out" == *"Would make TTY1 ask for the user name again (remove $dropin)."* &&
           "$out" == *"Would remove the TTY1 picture $picture."* && "$out" != *"later ExecStart="* ]] ||
           broken "uninstall preview $item"
@@ -3612,6 +3677,12 @@ EOF
 )
 for lm_preset_spec in \
   "script|enable-autologin.sh --preset-user writes the login command and the picture, and --status, autologin and --disable know them" \
+  "keep-disable|--disable keeps the TTY1 start script and picture used by an administrator's drop-in" \
+  "keep-password|--disable --require-password keeps the TTY1 start script and picture used by an administrator's drop-in" \
+  "keep-autologin|a switch to autologin keeps the TTY1 start script and picture used by an administrator's drop-in" \
+  "keep-preview|install and login-mode previews explain why the TTY1 start script and picture stay" \
+  "keep-uninstall|uninstall text and JSON previews keep the TTY1 start script and picture used by an administrator's drop-in" \
+  "missing-uninstall|uninstall previews omit the warning to switch the outgoing preset user on again" \
   "failure|a failed switch to a preset user leaves the login command and the picture as they were" \
   "command|the check of the loaded TTY1 command tells a preset user from a login without a password" \
   "order|TTY1 never names a start script that is missing or incomplete" \

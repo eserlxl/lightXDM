@@ -316,7 +316,7 @@ run_login_mode() {
       printf 'Note: dotfiles, packages, shell hooks, GNOME session-type config, and display managers stay unchanged.\n'
       printf 'TTY1 autologin: enable for %s (%s/lightxdm-autologin.conf)\n' "$real_user" "$AUTOLOGIN_DROPIN_DIR"
       preview_autologin_dropins
-      preview_tty1_picture
+      preview_tty1_picture "$AUTOLOGIN_DROPIN_DIR"
       return 0
     fi
 
@@ -500,7 +500,11 @@ preview_password_getty() {
     local removed_list=""
     printf -v removed_list '%s, ' "${auto_remove_files[@]}"
     if auto_line="$(dropin_preset_user "$override_file")"; then
-      printf 'TTY1 login: ask for the user name again, not only for the password of %s (remove %s)\n' "$auto_line" "${removed_list%, }"
+      if tty1_login_dropin "$AUTOLOGIN_DROPIN_DIR" >/dev/null; then
+        printf 'TTY1 login: remove the lightXDM preset-user drop-in (%s)\n' "${removed_list%, }"
+      else
+        printf 'TTY1 login: ask for the user name again, not only for the password of %s (remove %s)\n' "$auto_line" "${removed_list%, }"
+      fi
     else
       printf 'TTY1 autologin: disable (%s)\n' "${removed_list%, }"
     fi
@@ -556,7 +560,7 @@ configure_password_login() {
       [[ ! -e "${MACHINE_OWNER_FILE%/*}/tty1.issue" ]] || printf 'TTY1 picture: keep %s if you edited it\n' "${MACHINE_OWNER_FILE%/*}/tty1.issue"
     else
       preview_password_getty
-      preview_tty1_picture
+      preview_tty1_picture "$AUTOLOGIN_DROPIN_DIR"
     fi
     if [[ $no_keyring -eq 1 ]]; then
       printf 'PAM keyring: skipped (--no-keyring)\n'

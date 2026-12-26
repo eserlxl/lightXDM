@@ -367,6 +367,11 @@ validate_override_paths() {
 
 # Say it for tty1.issue, because that can be the user's own picture.
 remove_tty1_picture() {
+  local login_dropin="$1"
+  if [[ -n "$login_dropin" ]]; then
+    echo "Keeping the TTY1 picture because $login_dropin still uses $TTY1_LOGIN."
+    return 0
+  fi
   rm -f -- "$TTY1_LOGIN" || return 1
   [[ -e "$ISSUE_FILE" || -L "$ISSUE_FILE" ]] || return 0
   echo "Removing the TTY1 picture $ISSUE_FILE..."
@@ -421,29 +426,34 @@ disable_autologin() {
       return 1
     fi
     verify_tty1_login || return 1
-    # Only after the reload and check, because the loaded command could still start the script.
-    # Nothing shows a file that stays behind.
-    remove_tty1_picture || true
-    return 0
-  fi
-  local drop_in LC_ALL=C
-  for drop_in in "$OVERRIDE_DIR"/*.conf; do
-    if dropin_enables_autologin "$drop_in"; then
-      echo "Warning: $drop_in still enables autologin."
+  else
+    local drop_in LC_ALL=C
+    for drop_in in "$OVERRIDE_DIR"/*.conf; do
+      if dropin_enables_autologin "$drop_in"; then
+        echo "Warning: $drop_in still enables autologin."
+      fi
+    done
+    # A failed reload can leave systemd using a drop-in removed by an earlier run.
+    local systemd_run_dir="${SYSTEMD_RUN_DIR:-/run/systemd/system}"
+    if [[ $removed -eq 1 || -d "$systemd_run_dir" ]]; then
+      systemctl daemon-reload || [[ ! -d "$systemd_run_dir" ]]
     fi
-  done
-  # A failed reload can leave systemd using a drop-in removed by an earlier run.
-  local systemd_run_dir="${SYSTEMD_RUN_DIR:-/run/systemd/system}"
-  if [[ $removed -eq 1 || -d "$systemd_run_dir" ]]; then
-    systemctl daemon-reload || [[ ! -d "$systemd_run_dir" ]]
   fi
-  remove_tty1_picture || true
+  # Only after the reload and check, because the loaded command could still start the script.
+  local login_dropin
+  login_dropin="$(tty1_login_dropin "$OVERRIDE_DIR")" || true
+  remove_tty1_picture "$login_dropin" || true
+  [[ $require_password -ne 1 ]] || return 0
   if [[ $removed -eq 0 ]]; then
     echo "No lightXDM autologin drop-in found; nothing to remove."
     return 0
   fi
   if [[ -n "$preset_user" ]]; then
-    echo "TTY1 asks for the user name again. Change will take effect at the next login or reboot."
+    if [[ -z "$login_dropin" ]]; then
+      echo "TTY1 asks for the user name again. Change will take effect at the next login or reboot."
+    else
+      echo "Change will take effect at the next login or reboot."
+    fi
   else
     echo "Autologin disabled. Change will take effect at the next login or reboot."
   fi
@@ -609,8 +619,7 @@ publish_autologin() (
   if ! autologin_is_offline "$mode"; then
     verify_tty1_login "${verify_args[@]}" || return 1
   fi
-  # Nothing starts or shows these files any more, so one that stays behind does no harm.
-  [[ "$mode" == --preset-user ]] || remove_tty1_picture || true
+  [[ "$mode" == --preset-user ]] || remove_tty1_picture "$(tty1_login_dropin "$OVERRIDE_DIR")" || true
   if [[ -n "$unproven_lines" ]]; then
     echo "$unproven_lines" >&2
   elif [[ "$mode" == --remove-keyring ]]; then

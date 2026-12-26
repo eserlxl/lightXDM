@@ -316,8 +316,14 @@ preview_shared_uninstall() {
       dry_action "TTY1 autologin ($override_dir): unknown (needs root)."
     else
       autologin_status="absent"
+      local login_dropin tty1_login="${MACHINE_OWNER_FILE%/*}/tty1-login"
+      login_dropin="$(tty1_login_dropin "$override_dir")" || true
       if dropin_preset_user "$override_file" >/dev/null; then
-        dry_action "Would make TTY1 ask for the user name again (remove $override_file)."
+        if [[ -n "$login_dropin" ]]; then
+          dry_action "Would remove the TTY1 preset-user drop-in $override_file."
+        else
+          dry_action "Would make TTY1 ask for the user name again (remove $override_file)."
+        fi
         autologin_remove_files+=("$override_file")
         autologin_seen=1
       elif [[ -f "$override_file" || -L "$override_file" ]]; then
@@ -326,10 +332,15 @@ preview_shared_uninstall() {
         autologin_seen=1
       fi
       local tty1_picture
-      for tty1_picture in "${MACHINE_OWNER_FILE%/*}"/tty1-login "${MACHINE_OWNER_FILE%/*}"/tty1.issue; do
+      for tty1_picture in "$tty1_login" "${MACHINE_OWNER_FILE%/*}"/tty1.issue; do
         [[ -e "$tty1_picture" || -L "$tty1_picture" ]] || continue
-        dry_action "Would remove the TTY1 picture $tty1_picture."
-        autologin_remove_files+=("$tty1_picture")
+        if [[ -n "$login_dropin" ]]; then
+          dry_action "Would keep the TTY1 picture $tty1_picture because $login_dropin still uses $tty1_login."
+          autologin_keep_files+=("$tty1_picture")
+        else
+          dry_action "Would remove the TTY1 picture $tty1_picture."
+          autologin_remove_files+=("$tty1_picture")
+        fi
       done
       if [[ -f "$legacy_override" || -L "$legacy_override" ]]; then
         if is_legacy_autologin_override "$legacy_override"; then
@@ -344,9 +355,10 @@ preview_shared_uninstall() {
       local autologin_probe status_line remove_file skip_warn
       autologin_probe="$(OVERRIDE_DIR="$override_dir" LOGIN_FILE=/dev/null bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>&1 || true)"
       while IFS= read -r status_line || [[ -n "$status_line" ]]; do
-        # Uninstall removes the autologin drop-ins, so a later ExecStart= or an unusable or unverifiable account no longer matters.
+        # Warnings about the outgoing drop-ins no longer apply.
         if [[ "$status_line" == Warning:* ]]; then
           if [[ "$status_line" == *" with a later ExecStart="* ||
+            "$status_line" == *"switch the preset user on again." ||
             "$status_line" == "Warning: autologin account "* ]]; then
             continue
           fi

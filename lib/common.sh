@@ -312,13 +312,33 @@ is_legacy_autologin_override() {
   [[ ${#lines[@]} -eq 3 && "${lines[0]}" == "[Service]" && "${lines[1]}" == "ExecStart=" && "${lines[2]}" =~ $exec_re ]]
 }
 
+# Print a drop-in of folder $1 that names the TTY1 start script and stays when lightXDM removes its own.
+tty1_login_dropin() {
+  local file
+  for file in "$1"/*.conf; do
+    # Any line that is no comment: systemd continues a command on the next line after a backslash.
+    if [[ "${file##*/}" != lightxdm-autologin.conf && -f "$file" ]] &&
+      LC_ALL=C grep -Eq "^[[:space:]]*([^#;[:space:]].*)?${MACHINE_OWNER_FILE%/*}/tty1-login([[:space:]\"']|\$)" "$file" 2>/dev/null; then
+      printf '%s\n' "$file"
+      return 0
+    fi
+  done
+  return 1
+}
+
 AUTOLOGIN_EXEC_RE='^[[:space:]]*ExecStart[[:space:]]*=.*([[:space:]]--autologin([[:space:]]+|=)|[[:space:]]-a[[:space:]]+)([^-[:space:]][^[:space:]]*)'
 
-# Say in a preview that a switch of the TTY1 login removes the start script and the user's own picture of a preset user.
+# Show what a switch of the TTY1 login does with the start script and the user's own picture.
 preview_tty1_picture() {
-  local file
-  for file in "${MACHINE_OWNER_FILE%/*}"/tty1-login "${MACHINE_OWNER_FILE%/*}"/tty1.issue; do
-    [[ ! -e "$file" && ! -L "$file" ]] || printf 'TTY1 picture: remove %s\n' "$file"
+  local file login_dropin tty1_login="${MACHINE_OWNER_FILE%/*}/tty1-login"
+  login_dropin="$(tty1_login_dropin "$1")" || true
+  for file in "$tty1_login" "${MACHINE_OWNER_FILE%/*}"/tty1.issue; do
+    [[ -e "$file" || -L "$file" ]] || continue
+    if [[ -n "$login_dropin" ]]; then
+      printf 'TTY1 picture: keep %s because %s still uses %s\n' "$file" "$login_dropin" "$tty1_login"
+    else
+      printf 'TTY1 picture: remove %s\n' "$file"
+    fi
   done
 }
 
