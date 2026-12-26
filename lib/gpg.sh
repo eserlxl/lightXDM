@@ -167,23 +167,16 @@ _gpg_comment_out_pinentry() {
 }
 
 _gpg_restore_replaced_pinentry() {
-  local src="$1" out="$2" line="" rest="" read_rc=0 replaced=0 has_other=0
+  local src="$1" out="$2" line="" rest="" read_rc=0 replaced=0 others=0
   local prefix="# lightXDM replaced: "
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    if [[ "$line" == "${prefix}"* ]]; then
-      rest="${line#"$prefix"}"
-      if [[ "$rest" =~ ^[[:space:]]*pinentry-program[[:space:]] ]]; then
-        replaced=$((replaced + 1))
-      fi
-    elif [[ "$line" =~ ^[[:space:]]*pinentry-program([[:space:]]|$) ]]; then
-      has_other=1
-    fi
-  done <"$src" || return 1
+  # grep tells a failed read (2) from a file without such a line (1).
+  replaced="$(grep -cE "^${prefix}[[:space:]]*pinentry-program[[:space:]]" -- "$src")" || [[ $? -eq 1 ]] || return 1
+  others="$(grep -cE '^[[:space:]]*pinentry-program([[:space:]]|$)' -- "$src")" || [[ $? -eq 1 ]] || return 1
   if [[ $replaced -eq 0 ]]; then
     printf 'none 0\n'
     return 0
   fi
-  if [[ $has_other -eq 1 ]]; then
+  if [[ $others -gt 0 ]]; then
     printf 'skipped %d\n' "$replaced"
     return 0
   fi

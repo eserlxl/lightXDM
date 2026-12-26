@@ -6474,17 +6474,24 @@ done
 # The steps that comment the user's own pinentry line out and in again read the file with loops of their own.
 printf '# ş €\npinentry-program /usr/bin/pinentry-own\nmax-cache-ttl 7200' >"$sg_case/own"
 printf '# ş €\n# lightXDM replaced: pinentry-program /usr/bin/pinentry-own\nmax-cache-ttl 7200' >"$sg_case/replaced"
-for sg_spec in "_gpg_comment_out_pinentry 3 own replaced" "_gpg_restore_replaced_pinentry 6 replaced own"; do
-  read -r sg_step sg_reads sg_from sg_to <<<"$sg_spec"
-  if (
-    short_reads=0
-    # shellcheck disable=SC2162,SC2329  # called by the tested function, which passes its own options
-    read() {
-      if ((++short_reads < sg_reads)); then builtin read "$@"; else builtin read "$@" </dev/null; fi
-    }
-    "$sg_step" "$sg_case/$sg_from" "$sg_case/out"
-  ) >/dev/null 2>&1; then
-    fail "$sg_step takes a short read for the end of the file"
+for sg_spec in "_gpg_comment_out_pinentry own replaced" "_gpg_restore_replaced_pinentry replaced own"; do
+  read -r sg_step sg_from sg_to <<<"$sg_spec"
+  sg_short=""
+  for sg_reads in {1..7}; do
+    if (
+      short_reads=0
+      # shellcheck disable=SC2162,SC2329  # called by the tested function, which passes its own options
+      read() {
+        if ((++short_reads == sg_reads)); then builtin read "$@" </dev/null; else builtin read "$@"; fi
+      }
+      : >"$sg_case/out"
+      "$sg_step" "$sg_case/$sg_from" "$sg_case/out"
+    ) >/dev/null 2>&1 && ! cmp -s "$sg_case/$sg_to" "$sg_case/out"; then
+      sg_short+=" $sg_reads"
+    fi
+  done
+  if [[ -n "$sg_short" ]]; then
+    fail "$sg_step takes a short read for the end of the file (read$sg_short)"
   elif "$sg_step" "$sg_case/$sg_from" "$sg_case/out" >/dev/null && cmp -s "$sg_case/$sg_to" "$sg_case/out"; then
     pass "$sg_step rewrites the whole file or fails"
   else
