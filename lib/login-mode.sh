@@ -17,7 +17,20 @@ _login_mode_has_custom_env() {
 # Show uninstall.sh --keyring-only --dry-run output inside a --login-mode preview: drop its own dry-run
 # headers and autologin hint, and point its needs-root note at a command that inspects as root.
 _login_mode_print_keyring_only_preview() {
-  local ko_line=""
+  local ko_preview_out="" ko_line=""
+  if ! ko_preview_out="$(env \
+    MACHINE_OWNER_FILE="$MACHINE_OWNER_FILE" \
+    LOGIN_FILE="$LOGIN_FILE" \
+    PAM_KEYRING_STATE="$PAM_KEYRING_STATE" \
+    PAM_LOGIN_BASE_STATE="$PAM_LOGIN_BASE_STATE" \
+    GNOME_SESSION_TYPE_DEST="$GNOME_SESSION_TYPE_DEST" \
+    OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" \
+    DM_STATE_FILE="$DM_STATE_FILE" \
+    POLKIT_RULE="${POLKIT_RULE:-/etc/polkit-1/rules.d/49-nopasswd.rules}" \
+    bash "$SCRIPT_DIR/uninstall.sh" --keyring-only --dry-run 2>&1)"; then
+    printf '%s\n' "$ko_preview_out" >&2
+    return 1
+  fi
   while IFS= read -r ko_line || [[ -n "$ko_line" ]]; do
     case "$ko_line" in
       "" | "Machine login owner:"* | "Dry run: no files or systemd units will be modified." | \
@@ -29,7 +42,7 @@ _login_mode_print_keyring_only_preview() {
         ;;
       *) printf '%s\n' "$ko_line" ;;
     esac
-  done <<<"$1"
+  done <<<"$ko_preview_out"
 }
 
 # Run uninstall.sh --keyring-only for a --login-mode switch. Its "autologin unchanged" summary and
@@ -299,18 +312,7 @@ run_login_mode() {
     fi
     if [[ $preview -eq 1 ]]; then
       printf 'Login mode: autologin (dry run; no files or systemd units changed)\n'
-      local ko_preview_out=""
-      ko_preview_out="$(env \
-        MACHINE_OWNER_FILE="$MACHINE_OWNER_FILE" \
-        LOGIN_FILE="$LOGIN_FILE" \
-        PAM_KEYRING_STATE="$PAM_KEYRING_STATE" \
-        PAM_LOGIN_BASE_STATE="$PAM_LOGIN_BASE_STATE" \
-        GNOME_SESSION_TYPE_DEST="$GNOME_SESSION_TYPE_DEST" \
-        OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" \
-        DM_STATE_FILE="$DM_STATE_FILE" \
-        POLKIT_RULE="${POLKIT_RULE:-/etc/polkit-1/rules.d/49-nopasswd.rules}" \
-        bash "$SCRIPT_DIR/uninstall.sh" --keyring-only --dry-run 2>&1)" || return 1
-      _login_mode_print_keyring_only_preview "$ko_preview_out"
+      _login_mode_print_keyring_only_preview || return 1
       printf 'Note: dotfiles, packages, shell hooks, GNOME session-type config, and display managers stay unchanged.\n'
       printf 'TTY1 autologin: enable for %s (%s/lightxdm-autologin.conf)\n' "$real_user" "$AUTOLOGIN_DROPIN_DIR"
       preview_autologin_dropins
@@ -477,10 +479,11 @@ preview_password_getty() {
   while IFS= read -r auto_line || [[ -n "$auto_line" ]]; do
     [[ -n "$auto_line" ]] || continue
     if [[ "$auto_line" == Warning:\ * ]]; then
-      # --disable removes these drop-ins, so an unusable autologin account or a later ExecStart= only matters while autologin stays on.
+      # These warnings apply only while the drop-ins that --disable removes are in use.
       [[ "$auto_line" == *"PAM keyring unlock is configured"* ||
         "$auto_line" == "Warning: autologin account "* ||
         "$auto_line" == *" with a later ExecStart="* ||
+        "$auto_line" == *"switch the preset user on again." ||
         "$auto_line" == "Warning: $override_file still enables autologin." ]] && continue
       if [[ $remove_legacy -eq 1 && "$auto_line" == "Warning: $legacy_override still enables autologin." ]]; then
         continue
@@ -572,18 +575,7 @@ configure_password_login() {
           return 0
         fi
       fi
-      local ko_preview_out=""
-      ko_preview_out="$(env \
-        MACHINE_OWNER_FILE="$MACHINE_OWNER_FILE" \
-        LOGIN_FILE="$LOGIN_FILE" \
-        PAM_KEYRING_STATE="$PAM_KEYRING_STATE" \
-        PAM_LOGIN_BASE_STATE="$PAM_LOGIN_BASE_STATE" \
-        GNOME_SESSION_TYPE_DEST="$GNOME_SESSION_TYPE_DEST" \
-        OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" \
-        DM_STATE_FILE="$DM_STATE_FILE" \
-        POLKIT_RULE="${POLKIT_RULE:-/etc/polkit-1/rules.d/49-nopasswd.rules}" \
-        bash "$SCRIPT_DIR/uninstall.sh" --keyring-only --dry-run 2>&1)" || return 1
-      _login_mode_print_keyring_only_preview "$ko_preview_out"
+      _login_mode_print_keyring_only_preview || return 1
     else
       configure_pam "$target_de" 1 "$keyring" 0 || return 1
     fi

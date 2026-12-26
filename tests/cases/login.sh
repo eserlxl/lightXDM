@@ -1540,6 +1540,24 @@ if [[ $lm_dry_pw_nk_rc -ne 0 || -s "$lm_sudo_log" ||
   lm_ok=0
   lm_report+=" [dry-password-no-keyring rc=$lm_dry_pw_nk_rc out=$lm_dry_pw_nk_out]"
 fi
+
+# The keyring preview checks state directory ancestors even when the login-mode path checks pass.
+mv -- "$lm_case/etc" "$lm_case/etc.real"
+ln -s etc.real "$lm_case/etc"
+for lm_preview_args in autologin "password --no-keyring"; do
+  read -r -a lm_preview_argv <<<"$lm_preview_args"
+  lm_preview_rc=0
+  lm_preview_out="$(run_lm_cmd --login-mode "${lm_preview_argv[@]}" --dry-run 2>"$lm_case/keyring-preview.err")" || lm_preview_rc=$?
+  lm_preview_err="$(<"$lm_case/keyring-preview.err")"
+  lm_preview_error="=> ERROR: $lm_case/etc is a symlink; lightXDM ignores symlinked state directories."
+  if [[ $lm_preview_rc -ne 1 || "$lm_preview_err" != *"$lm_preview_error"* || "$lm_preview_out" == *"$lm_preview_error"* ]]; then
+    lm_ok=0
+    lm_report+=" [keyring preview failure ($lm_preview_args) rc=$lm_preview_rc stdout=$lm_preview_out stderr=$lm_preview_err]"
+  fi
+done
+rm -- "$lm_case/etc"
+mv -- "$lm_case/etc.real" "$lm_case/etc"
+
 # A later plain ExecStart= drop-in masks lightXDM's: the preview still plans the removal and stays quiet about the mask.
 # shellcheck disable=SC2016  # the drop-in holds a literal $TERM
 printf '[Service]\nExecStart=\nExecStart=-/sbin/agetty --noclear %%I $TERM\n' >"$lm_case/getty.d/zz-custom.conf"
@@ -3460,10 +3478,13 @@ EOF
       grep -Fxq '    "preset_user": "testuser",' <<<"$out" || broken "--status --json"
       installer --doctor
       [[ "$out" == *"disabled (TTY1 asks only for the password of testuser)"* ]] || broken "--doctor"
-      chmod 644 -- "$start"
+      mv -- "$start" "$start.saved"
       installer --doctor
       grep -q "^Autologin: FAIL .*$start is missing or cannot be executed" <<<"$out" || broken "--doctor without the start script"
-      chmod 755 -- "$start"
+      installer --login-mode password --dry-run
+      [[ $rc -eq 0 && "$out" == *"(remove $dropin)"* && "$out" != *"switch the preset user on again"* ]] ||
+        broken "password preview without the start script"
+      mv -- "$start.saved" "$start"
       # Every switch says before it what happens to an edited picture.
       printf 'mine\n' >"$picture"
       for item in "password|remove $picture" "preset-user|keep $picture if you edited it" "autologin|remove $picture"; do
