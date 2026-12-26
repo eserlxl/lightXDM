@@ -4003,7 +4003,7 @@ else
   if [[ $status -eq 0 && ! -e "$dm_conflict_state" ]] &&
     [[ "$log_content" == $'systemctl enable gdm.service\nsystemctl enable sddm.service\nsystemctl is-enabled sddm.service' ]] &&
     [[ "$output" == *"Warning: sddm.service not re-enabled: only one display manager can be enabled; kept gdm.service."* ]] &&
-    [[ "$output" == *"Uninstall complete. Reboot to return to gdm.service: they are enabled for the next boot, not started now."* ]]; then
+    [[ "$output" == *"Uninstall complete. Reboot to return to gdm.service (enabled for the next boot, not started now)."* ]]; then
     pass "uninstall.sh re-enables newest display manager first and skips older conflicting unit"
   else
     fail "uninstall.sh newest display manager conflict (status=$status, log=$log_content, output=$output)"
@@ -4176,7 +4176,7 @@ EOF
     rm -f -- "$dm_alias_dir/no-link"
     dm_alias_enabled="$(sed -n 's/^systemctl enable //p' "$STUB_LOG")"
     if [[ $dm_alias_preview_status -eq 0 && $status -eq 0 && ! -e "$dm_alias_dir/state" ]] &&
-      [[ "$output" == *"Reboot to return to ${dm_alias_enabled//$'\n'/ }:"* ]] &&
+      [[ "$output" == *"Reboot to return to ${dm_alias_enabled//$'\n'/ } ("* ]] &&
       python3 -c 'import json,sys; d=json.load(sys.stdin); m=d["display_managers"]; sys.exit(0 if m["status"]=="reenable" and m["reenable"]==sys.argv[1].split() and m["skip"]==[] and "Would remove %s." % m["state_file"] in d["actions"] else 1)' "$dm_alias_enabled" <<<"$dm_alias_preview"; then
       pass "uninstall.sh --dry-run --json re-enables every unit the live run enables next to a template instance (${dm_alias_case//$'\n'/,})"
     else
@@ -4212,7 +4212,7 @@ EOF
   set -e
   if [[ $dm_alias_preview_status -eq 0 && $status -eq 0 && ! -e "$dm_alias_dir/state" ]] &&
     [[ "$output" == *"Warning: sddm.service not re-enabled: only one display manager can be enabled; kept gdm.service."* ]] &&
-    [[ "$output" == *"Reboot to return to gdm.service:"* ]] &&
+    [[ "$output" == *"Reboot to return to gdm.service ("* ]] &&
     python3 -c 'import json,sys; d=json.load(sys.stdin); m=d["display_managers"]; sys.exit(0 if m["status"]=="reenable" and m["reenable"]==["gdm.service"] and m["skip"]==["sddm.service"] and "Would remove %s." % m["state_file"] in d["actions"] else 1)' <<<"$dm_alias_preview"; then
     pass "uninstall.sh --dry-run --json predicts the live run when display-manager.service points at a recorded unit listed first"
   else
@@ -4296,7 +4296,7 @@ EOF
       status=$?
       set -e
       ln -sf "$dm_alias_dir/gdm.service" "$dm_alias_dir/display-manager.service"
-      if [[ $dm_alias_fix_status -eq 0 && $status -eq 0 && ! -e "$dm_alias_dir/state" && "$output" == *"Reboot to return to sddm.service:"* ]]; then
+      if [[ $dm_alias_fix_status -eq 0 && $status -eq 0 && ! -e "$dm_alias_dir/state" && "$output" == *"Reboot to return to sddm.service ("* ]]; then
         pass "uninstall.sh re-enables sddm.service once the fix the preview names for display-manager.service at a $dm_alias_gdm_state unit has run (${dm_alias_case//$'\n'/,})"
       else
         fail "uninstall.sh after the preview's fix for display-manager.service at a $dm_alias_gdm_state unit (state=${dm_alias_case//$'\n'/,}, fix=$dm_alias_fix, fix_status=$dm_alias_fix_status, status=$status, output=$output)"
@@ -4325,7 +4325,7 @@ EOF
   set -e
   log_content="$(cat "$STUB_LOG")"
   if [[ $dm_alias_preview_status -eq 0 && $dm_alias_fix_status -eq 0 && $status -eq 0 && ! -e "$dm_alias_dir/state" ]] &&
-    [[ "$output" == *"Warning: gdm.service is masked; unmask it to use it again."* && "$output" == *"Reboot to return to sddm.service:"* ]] &&
+    [[ "$output" == *"Warning: gdm.service is masked; unmask it to use it again."* && "$output" == *"Reboot to return to sddm.service ("* ]] &&
     [[ "$log_content" != *"systemctl unmask"* ]] &&
     python3 -c 'import json,sys; d=json.load(sys.stdin); m=d["display_managers"]; sys.exit(0 if m["status"]=="fail" and m["fail"]==["sddm.service"] and m["skip"]==["gdm.service"] and m["reenable"]==[] else 1)' <<<"$dm_alias_preview"; then
     pass "uninstall.sh re-enables sddm.service, not a masked gdm.service recorded after it, once the fix the preview names has run"
@@ -4365,7 +4365,7 @@ EOF
     output="$(env "${dm_alias_env[@]}" DISPLAY_MANAGER_LINK="$dm_alias_dir/dangling.service" STUB_GDM_STATE="$dm_alias_gdm_state" unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
     status=$?
     set -e
-    if [[ $dm_alias_preview_status -eq 0 && $status -eq 0 && ! -e "$dm_alias_dir/state" && "$output" == *"Reboot to return to lightdm.service:"* ]] &&
+    if [[ $dm_alias_preview_status -eq 0 && $status -eq 0 && ! -e "$dm_alias_dir/state" && "$output" == *"Reboot to return to lightdm.service ("* ]] &&
       python3 -c 'import json,sys; d=json.load(sys.stdin); m=d["display_managers"]; sys.exit(0 if m["status"]=="reenable" and m["reenable"]==["lightdm.service"] and m["fail"]==[] and "Would remove %s." % m["state_file"] in d["actions"] else 1)' <<<"$dm_alias_preview"; then
       pass "uninstall.sh --dry-run --json still re-enables a unit next to a dangling display-manager.service ($dm_alias_gdm_state target)"
     else
@@ -4387,7 +4387,7 @@ EOF
   if [[ $dm_alias_preview_status -eq 0 && $status -eq 0 && ! -e "$dm_alias_dir/state" ]] &&
     [[ "$(readlink -- "$dm_alias_dir/dangling.service")" == "$dm_alias_dir/gdm.service" ]] &&
     [[ "$output" == *"Warning: sddm.service not re-enabled: only one display manager can be enabled; kept gdm.service."* ]] &&
-    [[ "$output" == *"Reboot to return to gdm.service:"* ]] &&
+    [[ "$output" == *"Reboot to return to gdm.service ("* ]] &&
     python3 -c 'import json,sys; d=json.load(sys.stdin); m=d["display_managers"]; sys.exit(0 if m["status"]=="reenable" and m["reenable"]==["gdm.service"] and m["skip"]==["sddm.service"] and m["fail"]==[] and "Would remove %s." % m["state_file"] in d["actions"] else 1)' <<<"$dm_alias_preview"; then
     pass "uninstall.sh re-enables gdm.service, as --dry-run --json predicts, when a dangling display-manager.service in the unit path is named after it"
   else
@@ -4402,7 +4402,7 @@ EOF
       dm_alias_back='[]' dm_alias_after="$dm_alias_dir/gone/gdm.service"
       dm_alias_done="Uninstall complete. Changes will take effect at the next login or reboot."
       if [[ "$dm_alias_record" == sddm.service* ]]; then
-        dm_alias_back='["sddm.service"]' dm_alias_after="$dm_alias_dir/sddm.service" dm_alias_done="Reboot to return to sddm.service:"
+        dm_alias_back='["sddm.service"]' dm_alias_after="$dm_alias_dir/sddm.service" dm_alias_done="Reboot to return to sddm.service ("
       fi
       ln -sfn "$dm_alias_dir/gone/gdm.service" "$dm_alias_dir/dangling.service"
       printf '%s\n' "$dm_alias_record" >"$dm_alias_dir/state"
@@ -4551,7 +4551,7 @@ EOF
       done
       [[ "$output" != *"Failed to re-enable"* && "$(readlink -- "$dm_alias_dir/outside.service")" == "$dm_alias_to" ]] || dm_alias_live_ok=0
     else
-      [[ "$output" == *"Reboot to return to sddm.service:"* ]] || dm_alias_live_ok=0
+      [[ "$output" == *"Reboot to return to sddm.service ("* ]] || dm_alias_live_ok=0
     fi
     if [[ $dm_alias_preview_status -eq 0 && $status -eq 0 && ! -e "$dm_alias_dir/state" && $dm_alias_live_ok -eq 1 ]] &&
       python3 -c '
@@ -4668,7 +4668,7 @@ sys.exit(0 if ok and m["fail"] == [] and "Would remove %s." % m["state_file"] in
       [[ $status -eq 1 && "$dm_alias_state" == sddm.service && "$output" == *"Failed to re-enable display manager(s): sddm.service"* ]] &&
       [[ "$output" == *"display-manager.service ${dm_alias_odd#*|}, which blocks the re-enable: run '$dm_alias_mv', then run the uninstall again."* ]] &&
       [[ $dm_alias_fix_status -eq 0 && ! -e "$dm_alias_path" && $dm_alias_rerun_status -eq 0 && ! -e "$dm_alias_dir/state" ]] &&
-      [[ "$dm_alias_rerun" == *"Reboot to return to sddm.service:"* && "$dm_alias_text$output$dm_alias_rerun" != *"was moved aside"* ]]; then
+      [[ "$dm_alias_rerun" == *"Reboot to return to sddm.service ("* && "$dm_alias_text$output$dm_alias_rerun" != *"was moved aside"* ]]; then
       pass "uninstall.sh predicts and names moving aside a ${dm_alias_odd%%|*} at display-manager.service, and re-enables sddm.service once the fix has run"
     else
       fail "uninstall.sh ${dm_alias_odd%%|*} at display-manager.service (text_status=$dm_alias_text_status, status=$status, state=$dm_alias_state, fix=$dm_alias_fix, fix_status=$dm_alias_fix_status, rerun_status=$dm_alias_rerun_status, text=$dm_alias_text, output=$output, rerun=$dm_alias_rerun)"
@@ -4714,7 +4714,7 @@ sys.exit(0 if ok and m["fail"] == [] and "Would remove %s." % m["state_file"] in
       set -e
       if [[ $dm_alias_preview_status -eq 0 && $status -eq 1 && "$dm_alias_state" == $'sddm.service\ngdm.service' ]] &&
         [[ "$output" == *"Failed to re-enable display manager(s): sddm.service gdm.service"* && $dm_alias_fix_status -eq 0 ]] &&
-        [[ $dm_alias_rerun_status -eq 0 && ! -e "$dm_alias_dir/state" && "$dm_alias_rerun" == *"Reboot to return to gdm.service:"* ]] &&
+        [[ $dm_alias_rerun_status -eq 0 && ! -e "$dm_alias_dir/state" && "$dm_alias_rerun" == *"Reboot to return to gdm.service ("* ]] &&
         python3 -c 'import json,sys; d=json.load(sys.stdin); m=d["display_managers"]; sys.exit(0 if m["status"]=="fail" and m["fail"]==["gdm.service","sddm.service"] and m["reenable"]==[] and m["skip"]==[] and all("Warning: " + u + " " + sys.argv[1] in d["warnings"] for u in m["fail"]) and "Would remove %s." % m["state_file"] not in d["actions"] else 1)' "$dm_alias_warn" <<<"$dm_alias_preview"; then
         pass "uninstall.sh predicts and names removing display-manager.service when it ${dm_alias_odd#*|} (${dm_alias_odd%%|*}, $dm_alias_locale), and re-enables gdm.service once the fix has run"
       else
@@ -4774,7 +4774,7 @@ sys.exit(0 if ok and m["fail"] == [] and "Would remove %s." % m["state_file"] in
   set -e
   log_content="$(cat "$STUB_LOG")"
   if [[ $status -eq 0 && ! -e "$DM_STATE_FILE" && "$log_content" == 'systemctl enable sddm.service' &&
-    "$output" == *"Uninstall complete. Reboot to return to sddm.service: they are enabled for the next boot, not started now."* &&
+    "$output" == *"Uninstall complete. Reboot to return to sddm.service (enabled for the next boot, not started now)."* &&
     "$output" != *"Changes will take effect at the next login or reboot."* ]]; then
     pass "uninstall.sh enables only recorded display managers and removes state"
   else

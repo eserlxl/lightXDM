@@ -680,7 +680,7 @@ main() {
   elif [[ ${#failed[@]} -gt 0 ]]; then
     exit 1
   elif [[ ${#re_enabled[@]} -gt 0 ]]; then
-    echo "Uninstall complete. Reboot to return to ${re_enabled[*]}: they are enabled for the next boot, not started now."
+    echo "Uninstall complete. Reboot to return to ${re_enabled[*]} (enabled for the next boot, not started now)."
   else
     echo "Uninstall complete. Changes will take effect at the next login or reboot."
   fi
