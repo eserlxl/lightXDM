@@ -653,6 +653,41 @@ PY
     fi
   done
 
+  # When the template and both launchers are gone, a saved desktop still fails on a plain tty console.
+  rm -f "$vs_gone_home/.wayland-session" "$vs_gone_home/.xinitrc"
+  vs_status=0
+  vs_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY SSH_AUTH_SOCK= \
+    HOME="$vs_gone_home" XDG_STATE_HOME="$vs_gone_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=6 \
+    LOGIN_FILE="$vs_gone_home/no-pam-login" PAM_KEYRING_STATE="$vs_gone_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=tty\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    bash "$REPO_ROOT/install.sh" --verify-session 2>&1)" || vs_status=$?
+  vs_json_status=0
+  vs_json_output="$(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY SSH_AUTH_SOCK= \
+    HOME="$vs_gone_home" XDG_STATE_HOME="$vs_gone_home/state" \
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=6 \
+    LOGIN_FILE="$vs_gone_home/no-pam-login" PAM_KEYRING_STATE="$vs_gone_home/no-pam-keyring" \
+    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=tty\nClass=user' \
+    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+    bash "$REPO_ROOT/install.sh" --verify-session --json 2>"$vs_dir/json.err")" || vs_json_status=$?
+  if [[ $vs_status -eq 1 && $vs_json_status -eq 1 && ! -s "$vs_dir/json.err" &&
+    "$vs_output" == *"Session type: fail ("*"sway"*") — fix: "*"--doctor"* ]] &&
+    PYTHONDONTWRITEBYTECODE=1 python3 -B - "$vs_json_output" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["ok"] is False and d["status"] == "fail" and d["failures"] == 1 and d["de"] == "sway", d
+assert d["session"]["type"] == "tty" and d["session"]["logind_type"] == "tty" and d["session"]["expected_type"] is None, d
+checks = {c["name"]: c for c in d["checks"]}
+assert checks["type"]["status"] == "fail" and "sway" in checks["type"]["detail"] and checks["type"]["fix"], checks
+assert "--doctor" in checks["type"]["fix"], checks
+PY
+  then
+    pass "--verify-session fails a console tty session for a saved custom desktop when template and launchers are gone"
+  else
+    fail "--verify-session missing template + launchers on tty (status=$vs_status, json_status=$vs_json_status, err=$(cat "$vs_dir/json.err"), out=$vs_output, json=$vs_json_output)"
+  fi
+
   # 5b) Power-off Polkit authorization check (allow, deny in prose and JSON, missing pkcheck, --json allow, unset XDG_SESSION_ID).
   : >"$vs_dir/loginctl.log"
   : >"$ck_dir/busctl.log"
