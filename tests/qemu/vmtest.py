@@ -234,9 +234,10 @@ def pin_host_key():
 
 def ssh_command(cmd):
     # -F /dev/null and IdentitiesOnly keep the host's ~/.ssh/config and agent keys out of VM logins.
+    # Quote KNOWN_HOSTS so ssh reads a path with spaces as one file name, not several.
     return ["ssh", "-F", "/dev/null", "-o", "IdentitiesOnly=yes",
             "-i", os.path.join(VM_DIR, "id_vm"), "-p", str(PORT), "-o", "StrictHostKeyChecking=yes",
-            "-o", f"UserKnownHostsFile={KNOWN_HOSTS}", "-o", "HostKeyAlgorithms=ssh-ed25519",
+            "-o", f'UserKnownHostsFile="{KNOWN_HOSTS}"', "-o", "HostKeyAlgorithms=ssh-ed25519",
             "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=5", "root@127.0.0.1", cmd]
 
 
@@ -750,9 +751,10 @@ def session_checks(tag, qmp, *, autologin=False):
     rc, _, _ = ssh(f"tr '\\0' '\\n' < /proc/$(pgrep -u {USER} -x {PROCS[-1]} | head -1)/environ"
                    f" | grep -x XDG_SESSION_TYPE={SESSION_TYPE}")
     check(f"{tag}: {PROCS[-1]} runs with XDG_SESSION_TYPE={SESSION_TYPE}", rc == 0)
-    has_xorg = ssh("pgrep -x Xorg")[0] == 0
+    xorg_rc = ssh("pgrep -x Xorg")[0]
     if SESSION_TYPE == "wayland":
-        check(f"{tag}: no Xorg server (Xwayland only)", not has_xorg)
+        # pgrep exits 1 when no Xorg process matches; any other status (such as ssh 255) is not proof of absence.
+        check(f"{tag}: no Xorg server (Xwayland only)", xorg_rc == 1, f"rc={xorg_rc}")
         # The helper runs before the compositor; the autostart entry must refresh gpg-agent's
         # startup display from inside the session so SSH passphrase prompts reach the desktop.
         env = ""
@@ -766,7 +768,7 @@ def session_checks(tag, qmp, *, autologin=False):
         check(f"{tag}: gpg-agent startup env has the session WAYLAND_DISPLAY", "WAYLAND_DISPLAY=" in env,
               env.replace("\0", " ").strip())
     else:
-        check(f"{tag}: Xorg server runs", has_xorg)
+        check(f"{tag}: Xorg server runs", xorg_rc == 0, f"rc={xorg_rc}")
     time.sleep(15)
     if not autologin:
         if KEYRING == "kwallet":

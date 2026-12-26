@@ -970,7 +970,7 @@ class HelpersAndMainBoundaryTests(unittest.TestCase):
         # attached: an earlier StrictHostKeyChecking=no or UserKnownHostsFile would win, so pin the only value.
         self.assertEqual([a for a in cmd if "stricthostkeychecking" in a.lower()], ["StrictHostKeyChecking=yes"])
         self.assertEqual([a for a in cmd if "userknownhostsfile" in a.lower()],
-                         [f"UserKnownHostsFile={vmtest.KNOWN_HOSTS}"])
+                         [f'UserKnownHostsFile="{vmtest.KNOWN_HOSTS}"'])
         self.assertEqual(run_mock.call_args.kwargs["timeout"], 42)
         self.assertEqual(run_mock.call_args.kwargs["input"], b"payload")
 
@@ -2620,6 +2620,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
         for spec, key, reply, name in (
             ("xfce", "XDG_SESSION_TYPE=x11", (1, "", ""), "xfwm4 runs with XDG_SESSION_TYPE=x11"),
             ("xfce", "pgrep -x Xorg", (1, "", ""), "Xorg server runs"),
+            ("xfce", "pgrep -x Xorg", (255, "", ""), "Xorg server runs"),
             ("xfce", locked, (0, "b true\n", ""), "keyring collection 'login' is unlocked without a prompt"),
             ("xfce", locked, (1, "", "Failed to get property\n"), "keyring collection 'login' is unlocked without a prompt"),
             ("xfce", backend, (1, "collection 'login' is unlocked\n", ""),
@@ -2628,6 +2629,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
             ("xfce", "pkcheck", (0, "rc=2\n", ""), agent),
             ("xfce", "pkcheck", (0, "rc=127\n", ""), agent),
             ("plasma", "pgrep -x Xorg", (0, "99\n", ""), "no Xorg server (Xwayland only)"),
+            ("plasma", "pgrep -x Xorg", (255, "", ""), "no Xorg server (Xwayland only)"),
             ("plasma", "gpg-connect-agent", (0, "DISPLAY=:1\n", ""),
              "gpg-agent startup env has the session WAYLAND_DISPLAY"),
             ("plasma", "ksecretd --pam-login", (1, "", ""), "ksecretd was started by PAM"),
