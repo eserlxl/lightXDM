@@ -1381,7 +1381,8 @@ printf 'wrapper|%s\n' "$*" >>"$HOME/wrapper.log"
 exec "$@"
 EOF
   chmod +x "$snippet_home/.local/bin/lightxdm-test-session" "$snippet_home/.wayland-session" "$snippet_dir/bin/tty"
-  # Keep timeout's job control off when a tty is attached. Reaching after-source proves the login shell survived.
+  # Reaching after-source proves the login shell survived. With a terminal attached, an interactive shell stops itself for
+  # good outside the foreground process group, where timeout puts it without --foreground, and it ignores SIGTERM.
   # shellcheck disable=SC2016  # expand inside the child shell
   case "$snippet_shell" in
     bash) snippet_args=(--noprofile --norc -i +m -c 'source "$1"; : > "$HOME/after-source"' bash) ;;
@@ -1390,7 +1391,7 @@ EOF
   esac
   run_tty1_snippet() {
     snippet_status=0
-    timeout 5 env -i -C "$case_home" HOME="$case_home" PATH="${1:-$snippet_dir/bin:/usr/bin:/bin}" TERM=dumb \
+    timeout --foreground -k 1 5 env -i -C "$case_home" HOME="$case_home" PATH="${1:-$snippet_dir/bin:/usr/bin:/bin}" TERM=dumb \
       XDG_STATE_HOME="$snippet_state" XDG_RUNTIME_DIR="$case_home/runtime" \
       "$snippet_shell_path" "${snippet_args[@]}" "$snippet_dir/snippet" </dev/null \
       >"$case_home/out" 2>"$case_home/err" || snippet_status=$?
