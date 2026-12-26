@@ -4039,7 +4039,7 @@ if [[ $du_empty_rc -ne 0 || "$du_empty_out" != *"No pending *.lightxdm-new dotfi
 fi
 
 for du_launcher in .xinitrc .wayland-session; do
-  du_launcher_case="$du_case/comment-only-$du_launcher"
+  du_launcher_case="$du_case/command-$du_launcher"
   du_target="$du_launcher_case/home/$du_launcher"
   du_waiting="$du_target.lightxdm-new"
   du_program=i3
@@ -4062,6 +4062,42 @@ for du_launcher in .xinitrc .wayland-session; do
       fail "dotfile adoption of comment-only $du_launcher ($du_mode, rc=$du_rc, output=$du_out)"
     fi
   done
+
+  printf '#!/bin/bash\nexec /usr/bin/gnome-session\n' >"$du_waiting"
+  du_error="Missing command: /usr/bin/gnome-session."
+  if [[ "$du_launcher" == .wayland-session ]]; then
+    du_error="Missing command: /usr/bin/gnome-session (normally provided by gnome-session)"
+  fi
+  for du_mode in dry-run live; do
+    du_args=(--dotfile-updates accept)
+    [[ "$du_mode" != dry-run ]] || du_args+=(--dry-run)
+    du_rc=0
+    du_out="$(SESSION_ROOT="$du_launcher_case" du_case="$du_launcher_case" run_du_cmd "${du_args[@]}" 2>&1)" || du_rc=$?
+    if [[ $du_rc -eq 1 && "$du_out" == *"$du_error"* && "$du_out" != *"Would adopt"* &&
+      -f "$du_waiting" && ! -e "$du_target.lightxdm-edited" ]] &&
+      cmp -s "$du_target" <(printf '#!/bin/bash\nexec %s\n' "$du_program"); then
+      pass "dotfile adoption refuses a missing command in $du_launcher ($du_mode)"
+    else
+      fail "dotfile adoption of $du_launcher with a missing command ($du_mode, rc=$du_rc, output=$du_out)"
+    fi
+  done
+
+  cat >"$du_waiting" <<'EOF'
+#!/bin/bash
+case $session in
+  gnome)
+    exec /usr/bin/gnome-session ;;
+  other)
+    exec /missing-session ;;
+esac
+EOF
+  du_branches="$(<"$du_waiting")"
+  if du_out="$(du_case="$du_launcher_case" run_du_cmd --dotfile-updates accept 2>&1)" &&
+    [[ ! -e "$du_waiting" && "$(<"$du_target")" == "$du_branches" ]]; then
+    pass "dotfile adoption accepts $du_launcher with a missing command in an optional case branch"
+  else
+    fail "dotfile adoption of $du_launcher with an optional case branch (output=$du_out)"
+  fi
 done
 
 # Setup edited dotfiles + pending .lightxdm-new files

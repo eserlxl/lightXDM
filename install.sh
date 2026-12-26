@@ -988,6 +988,7 @@ Options:
   --dotfile-updates <diff|accept|dismiss|interactive> inspect, adopt (preserving *.lightxdm-edited* backups,
                     permissions, and installed-dotfiles hashes), or dismiss pending *.lightxdm-new updates
                     left by --update without sudo (optional --dry-run; also combinable with --update)
+                    Adopting a launcher checks its syntax and session commands, including in a preview.
 
 uninstall.sh reverts these changes; installed packages stay.
 EOF

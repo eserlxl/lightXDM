@@ -863,7 +863,7 @@ for upd_known in "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$REPO_ROOT/dotfiles/.xinit
   mkdir -p "$upd_home/.config/lightxdm"
   if [[ "$upd_known" == own-template ]]; then
     upd_known="$upd_home/.config/lightxdm/.xinitrc-mine"
-    printf '%s\n' '#!/bin/sh' 'exec my-session' >"$upd_known"
+    printf '%s\n' '#!/bin/sh' 'exec i3' >"$upd_known"
   fi
   upd_log="$(upd_dotfiles install)" || upd_report+=" [install: $upd_log]"
   printf '# my edit\n' >>"$upd_home/.xinitrc"

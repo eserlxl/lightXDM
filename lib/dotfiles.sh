@@ -734,7 +734,7 @@ run_dotfile_updates() {
     case "$target" in
       "$home/.xinitrc" | "$home/.wayland-session")
         check_template_syntax "$new_file" || return 1
-        check_session_command_present "$new_file" || return 1
+        check_session_commands "$new_file" "${target##*/}" || return 1
         ;;
       "$home/.gpg-agent-gnome" | "$home/.gpg-agent-kwallet")
         check_template_syntax "$new_file" || return 1

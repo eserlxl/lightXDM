@@ -1422,7 +1422,7 @@ check_session_command_present() {
 
 # Check startup commands before changing the user's session configuration
 check_session_commands() {
-  local template="$1" base="${1##*/}" session_line session_command package="" install_package=""
+  local template="$1" base="${2:-${1##*/}}" session_line session_command package="" install_package=""
   if [[ ! -r "$template" ]]; then
     log "Cannot read $template; fix its permissions and re-run."
     return 1
