@@ -277,16 +277,13 @@ run_verify_session() {
   if read_install_choices; then
     de="$SAVED_CHOICES_DE"
   fi
-  if [[ -n "$de" ]]; then
-    if template="$(xinitrc_template "$de" 2>/dev/null)"; then
-      if [[ "${template##*/}" == .wayland-session-* ]]; then
-        expected_type="wayland"
-      else
-        expected_type="x11"
-      fi
-    else
-      template_err=1
-    fi
+  if [[ -n "$de" ]] && ! template="$(xinitrc_template "$de" 2>/dev/null)"; then
+    template_err=1
+  # The template of a custom desktop can be gone; then the start files in the home tell the type.
+  elif [[ -f "$template" && "${template##*/}" == .wayland-session-* ]]; then
+    expected_type="wayland"
+  elif [[ -f "$template" ]]; then
+    expected_type="x11"
   elif [[ -f "$HOME/.wayland-session" && -x "$HOME/.wayland-session" ]]; then
     expected_type="wayland"
   elif [[ -f "$HOME/.xinitrc" ]]; then
