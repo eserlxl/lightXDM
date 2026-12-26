@@ -159,11 +159,10 @@ run_recover() {
     if [[ -e "${candidate_dot}.lightxdm-new" || -L "${candidate_dot}.lightxdm-new" ]]; then
       if [[ $preview -eq 1 ]]; then
         case "$candidate_dot" in
-          # The preview of copy_dotfiles has named the copies of these.
+          # The preview of copy_dotfiles has named the copies and removals of these.
           */.bash_profile | */.xinitrc | */.wayland-session | "$gpg_entry" | "$(gpg_helper_file "$target_de")") ;;
           *) remove_pending_dotfile 1 "$candidate_dot" ;;
         esac
-        printf 'Remove pending update: %s.lightxdm-new\n' "$candidate_dot"
       else
         remove_pending_dotfile 0 "$candidate_dot"
       fi

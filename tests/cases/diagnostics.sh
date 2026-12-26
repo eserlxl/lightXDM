@@ -4453,6 +4453,13 @@ fi
 
 # Dry-run previews restoration, pending .lightxdm-new removal, and pause clearing without modifying files
 reset_doctor_gnome_fixture
+cp "$doctor_home/.bash_profile" "$doctor_home/.bash_profile.lightxdm-new"
+if ! rec_install="$(run_doctor_cmd --de gnome --dry-run 2>&1)" ||
+  [[ "$(grep -Fxc -- "Remove pending update: $doctor_home/.bash_profile.lightxdm-new" <<<"$rec_install")" != 1 ||
+    ! -e "$doctor_home/.bash_profile.lightxdm-new" ]]; then
+  recover_ok=0
+  recover_report+=" install preview of pending .bash_profile out=[$rec_install];"
+fi
 printf '#!/usr/bin/env bash\nif broken; then\n' >"$doctor_home/.wayland-session"
 chmod 644 "$doctor_home/.wayland-session"
 : >"$doctor_home/.wayland-session.lightxdm-new"
@@ -4465,7 +4472,8 @@ after_wl_sum="$(sha256sum <"$doctor_home/.wayland-session")"
 if [[ $rec_rc -ne 0 || "$before_wl_sum" != "$after_wl_sum" ||
   ! -e "$doctor_home/.config/lightxdm/no-autostart" ||
   ! -e "$doctor_home/.wayland-session.lightxdm-new" ||
-  "$rec_out" != *"Remove pending update:"* ||
+  "$(grep -Fxc -- "Remove pending update: $doctor_home/.bash_profile.lightxdm-new" <<<"$rec_out")" != 1 ||
+  "$(grep -Fxc -- "Remove pending update: $doctor_home/.wayland-session.lightxdm-new" <<<"$rec_out")" != 1 ||
   "$rec_out" != *"Remove auto-start pause marker:"* ||
   "$rec_out" != *"Clear crash-loop attempt counter:"* ]]; then
   recover_ok=0

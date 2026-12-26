@@ -364,8 +364,13 @@ save_edited_pending_dotfile() {
 # Drop the waiting *.lightxdm-new of dotfile $2, which would undo an explicit install if accepted later. The arguments
 # are those of save_edited_pending_dotfile; a preview removes nothing. A file that stays is a warning, not a failure.
 remove_pending_dotfile() {
+  local new="${2}.lightxdm-new"
   save_edited_pending_dotfile "$@" || return 0
-  [[ "$1" == 1 ]] || rm -f -- "${2}.lightxdm-new" || log "WARNING: could not remove ${2}.lightxdm-new; remove it by hand."
+  if [[ "$1" == 1 ]]; then
+    [[ ! -e "$new" && ! -L "$new" ]] || printf 'Remove pending update: %s\n' "$new"
+  else
+    rm -f -- "$new" || log "WARNING: could not remove $new; remove it by hand."
+  fi
 }
 
 # --update refreshes a dotfile only while it is lightXDM's own unchanged copy. An edited file (or a
