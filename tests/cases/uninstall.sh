@@ -3777,7 +3777,7 @@ for dm_unit in ly@.service static-dm.service; do
   status=$?
   set -e
   if [[ $status -eq 0 && -f "$DM_STATE_FILE" ]] &&
-    [[ "$(cat "$DM_STATE_FILE")" == $'sddm.service\ngreetd.service' ]] &&
+    [[ "$(cat "$DM_STATE_FILE")" == $'greetd.service\nsddm.service' ]] &&
     ! grep -Fxq "systemctl disable $dm_unit" "$STUB_LOG"; then
     pass "disable_display_managers skips $dm_unit behind display-manager.service"
   else
@@ -3826,7 +3826,7 @@ output="$(PATH="$dm_stub_dir:$PATH" disable_display_managers 2>&1)"
 status=$?
 set -e
 if [[ $status -eq 0 && -f "$DM_STATE_FILE" ]] &&
-  [[ "$(cat "$DM_STATE_FILE")" == $'sddm.service\ngreetd.service' ]] &&
+  [[ "$(cat "$DM_STATE_FILE")" == $'greetd.service\nsddm.service' ]] &&
   [[ "$(grep -Fxc 'systemctl disable sddm.service' "$STUB_LOG")" == 1 ]]; then
   pass "disable_display_managers keeps unique state across reruns and alias overlap"
 else

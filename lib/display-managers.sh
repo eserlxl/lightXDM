@@ -135,26 +135,23 @@ check_display_manager_losses() {
   fi
 }
 
-# Record unit $1 as it is now, in place of an earlier line for it: with the target $2 of its linked unit file, or by name
-# alone when it has none, as its name is then enough for uninstall.sh to enable it. A target from an earlier handover may
-# be gone. Publish the complete file before the disable so a failed write also preserves any earlier rollback entries.
+# Record unit $1 as it is now, at the end and without an earlier line for it, because uninstall.sh starts with the last
+# line: with the target $2 of its linked unit file, or by name alone when it has none, as its name is then enough for
+# uninstall.sh to enable it. A target from an earlier handover may be gone. Publish the complete file before the disable
+# so a failed write also preserves any earlier rollback entries.
 record_disabled_unit() (
-  local unit="$1" target="$2" record="$1" existing="" line found=0 kept=() content dir staged
+  local unit="$1" target="$2" record="$1" existing="" line kept=() content dir staged
   ensure_safe_state_dir "$DM_STATE_FILE" 1 || return 1
   [[ -z "$target" ]] || record+=$'\t'"$target"
   if ! sudo test -L "$DM_STATE_FILE" && sudo test -f "$DM_STATE_FILE"; then
     existing="$(sudo cat -- "$DM_STATE_FILE")" || return 1
     check_dm_record_units "$existing" || return 1
     while IFS= read -r line; do
-      [[ -n "$line" ]] || continue
-      if [[ "${line%%$'\t'*}" == "$unit" ]]; then
-        found=1
-        line="$record"
-      fi
+      [[ -n "$line" && "${line%%$'\t'*}" != "$unit" ]] || continue
       kept+=("$line")
     done <<<"$existing"
   fi
-  [[ $found -eq 1 ]] || kept+=("$record")
+  kept+=("$record")
   printf -v content '%s\n' "${kept[@]}"
   content="${content%$'\n'}"
   if [[ "$content" == "$existing" && -r "$DM_STATE_FILE" && "$(stat -c %a -- "$DM_STATE_FILE")" == 644 ]]; then

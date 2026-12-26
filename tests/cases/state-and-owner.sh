@@ -778,6 +778,54 @@ else
   fail "DM_STATE_FILE safety:$dm_safe_report"
 fi
 
+# A display manager that is switched off again moves to the end of DM_STATE_FILE, because uninstall.sh starts with the last
+# line. Each unit stands there once, a linked unit file keeps its target, and a repeated last line is not written again.
+dm_record_order_case() (
+  local dir="$TMP_DIR/dm_record_order" sddm out inode dm_env
+  mkdir -p "$dir/bin" "$dir/etc" "$dir/units" "$dir/opt" || return 1
+  printf '[Service]\nExecStart=/usr/bin/gdm\n' >"$dir/units/gdm.service"
+  printf '[Service]\nExecStart=/usr/bin/sddm\n' >"$dir/opt/sddm.service"
+  ln -s -- "$dir/opt/sddm.service" "$dir/etc/sddm.service"
+  sddm="sddm.service"$'\t'"$dir/opt/sddm.service"
+  printf '#!/bin/bash\nexec "$@"\n' >"$dir/bin/sudo"
+  # Only the first enable works, as with the one display-manager.service of a real system.
+  cat >"$dir/bin/systemctl" <<'EOF'
+#!/bin/bash
+etc="${SYSTEMD_UNIT_DIRS%%:*}" enabled="${DM_STATE_FILE%/*}/enabled"
+case "$1" in
+  is-enabled) echo enabled ;;
+  disable) rm -f -- "$etc/$2" ;;
+  link) ln -s -- "$3" "$etc/" ;;
+  enable) [[ ! -e "$enabled" ]] && echo "$2" >"$enabled" ;;
+esac
+EOF
+  chmod +x "$dir/bin/sudo" "$dir/bin/systemctl"
+  dm_env=(PATH="$dir/bin:$PATH" DM_STATE_FILE="$dir/dm-state" SYSTEMD_UNIT_DIRS="$dir/etc:$dir/units"
+    DISPLAY_MANAGER_LINK="$dir/etc/display-manager.service")
+  # switch_off <unit> <expected line of the record>...
+  switch_off() {
+    # shellcheck disable=SC2016 # inner shell expands variables
+    out="$(env "${dm_env[@]}" bash -c 'source "$1/install.sh" && record_and_disable_unit "$2" 0' _ "$REPO_ROOT" "$1" 2>&1)" &&
+      cmp -s -- "$dir/dm-state" <(printf '%s\n' "${@:2}") ||
+      { echo "$1: record [$(cat -- "$dir/dm-state")] output [$out]"; return 1; }
+  }
+  switch_off sddm.service "$sddm" || return 1
+  switch_off gdm.service "$sddm" gdm.service || return 1
+  inode="$(stat -c %i -- "$dir/dm-state")"
+  switch_off gdm.service "$sddm" gdm.service || return 1
+  [[ "$(stat -c %i -- "$dir/dm-state")" == "$inode" ]] || { echo "an unchanged record was written again"; return 1; }
+  switch_off sddm.service gdm.service "$sddm" || return 1
+  # shellcheck disable=SC2016 # inner shell expands variables
+  out="$(env "${dm_env[@]}" bash -c 'source "$1/uninstall.sh" && re_enabled=() failed=() && read_dm_records &&
+    reenable_recorded_display_managers' _ "$REPO_ROOT" 2>&1)" || true
+  [[ "$(cat -- "$dir/enabled")" == sddm.service ]] || { echo "uninstall enabled [$(cat -- "$dir/enabled")]: $out"; return 1; }
+)
+if dm_order_out="$(dm_record_order_case 2>&1)"; then
+  pass "a display manager switched off again moves to the end of the record, and uninstall.sh enables it first"
+else
+  fail "display manager record order: $dm_order_out"
+fi
+
 choices_safe_dir="$TMP_DIR/choices_symlink_safety"
 mkdir -p "$choices_safe_dir/home1/.local/state/lightxdm" "$choices_safe_dir/home2/.local/state" "$choices_safe_dir/real_state"
 printf 'de=gnome\nno_packages=1\npackages=keepme\n' >"$choices_safe_dir/victim_choices"

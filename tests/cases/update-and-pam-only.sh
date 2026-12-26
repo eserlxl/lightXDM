@@ -1651,7 +1651,7 @@ else
   fi
 fi
 # A record from an earlier handover names a linked unit file that is gone, and the packaged unit is enabled in its place:
-# the next handover records the bare name, in the same place, and the uninstall enables the unit by it.
+# the next handover records the bare name at the end, and the uninstall enables the unit by it.
 stale_dm_target_case() (
   local dir="$TMP_DIR/stale-dm-target" out dm_env
   mkdir -p "$dir/bin" "$dir/etc" "$dir/units" || return 1
@@ -1674,7 +1674,7 @@ EOF
   # shellcheck disable=SC2016 # inner shell expands variables
   out="$(env "${dm_env[@]}" bash -c 'source "$1/install.sh" && record_and_disable_unit sddm.service 0' _ "$REPO_ROOT" 2>&1)" ||
     { echo "handover failed: $out"; return 1; }
-  if [[ "$(<"$dir/dm-state")" != $'sddm.service\ngreetd.service' || "$(<"$dir/unit-state")" != disabled ]]; then
+  if [[ "$(<"$dir/dm-state")" != $'greetd.service\nsddm.service' || "$(<"$dir/unit-state")" != disabled ]]; then
     echo "record after the handover: [$(<"$dir/dm-state")] unit=$(<"$dir/unit-state") output=$out"
     return 1
   fi
