@@ -1814,6 +1814,7 @@ EOF
   rc=0
   out="$(seam_uninstall "")" || rc=$?
   if [[ $rc -ne 0 || "$out" != *"Uninstall complete"* || -e "$etc/lightxdm/owner-uid" || -e "$record" || -e "$dropin" ||
+    -e "$root/home/.xinitrc" || -e "$root/home/.local/state/lightxdm/installed-dotfiles" ||
     "$(<"$rule")" != "// administrator rule" || -e "$rule.lightxdm.bak" ]] || ! cmp -s -- "$root/stock" "$etc/pam.d/login"; then
     echo "second run: rc=$rc out=$out"
     return 1

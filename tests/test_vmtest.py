@@ -3711,7 +3711,9 @@ class MainModeOrchestrationTests(unittest.TestCase):
 
     def test_main_package_mode_exercises_install_pacnew_update_and_uninstall(self):
         self._seed_packages()
-        self._run_lane("gnome+package", _package_guest("gnome"))
+        guest = _package_guest("gnome")
+        self._run_lane("gnome+package", guest)
+        self.assertEqual([entry[:2] for entry in guest.logins[-2:]], [("login", "login3"), ("checks", "login3")])
         for log_name in ("install.log", "update-user-changes.log", "update-hand-edit.log", "update.log", "pam-only.log", "uninstall.log"):
             self.assertTrue(os.path.isfile(os.path.join(vmtest.RUN, log_name)), log_name)
         with open(vmtest.RESULT, encoding="utf-8") as f:

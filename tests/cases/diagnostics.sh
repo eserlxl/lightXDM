@@ -311,6 +311,7 @@ assert checks["Wayland launcher shadow"]["status"] == "fail"
 assert "shadows X11" in checks["Wayland launcher shadow"]["detail"]
 assert checks["Session launcher"]["status"] == "ok"
 assert d["issues"] == sum(1 for c in d["checks"] if c["status"] == "fail")
+assert d["warnings"] == sum(1 for c in d["checks"] if c["status"] == "warn")
 PY
 then
   doctor_ok=0
@@ -2292,6 +2293,7 @@ checks = {c["name"]: c for c in d["checks"]}
 assert checks["Display managers"]["status"] == "fail", checks["Display managers"]
 assert checks["Display managers"]["detail"] == os.environ["DM_REC_FILE"] + " records the invalid unit name bad\\ name, so uninstall.sh refuses the file — edit or remove that line with sudo", checks["Display managers"]
 assert d["issues"] == sum(1 for c in d["checks"] if c["status"] == "fail")
+assert d["warnings"] == sum(1 for c in d["checks"] if c["status"] == "warn")
 PY
 then
   doctor_ok=0
@@ -3413,6 +3415,7 @@ mod = checks["PAM keyring module"]
 assert mod["status"] == "fail"
 assert "pam_gnome_keyring.so" in mod["detail"] and "pam_kwallet5.so" in mod["detail"]
 assert d["issues"] == sum(1 for c in d["checks"] if c["status"] == "fail")
+assert d["warnings"] == sum(1 for c in d["checks"] if c["status"] == "warn")
 PY
 then
   doctor_ok=0

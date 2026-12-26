@@ -1467,11 +1467,11 @@ fi
 # shellcheck disable=SC2016  # the backticks are Markdown code-span delimiters
 inst_guide_opts="$(grep -o '`[^`]*`' "$REPO_ROOT/docs/installation.md" | grep -oE -- '--[[:alnum:]][[:alnum:]-]*')" || true
 inst_guide_missing=()
-for cli_ref_opt in "${cli_ref_help_opts[@]}"; do
+for cli_ref_opt in "${cli_ref_help_opts[@]}" --help; do
   grep -Fxq -- "$cli_ref_opt" <<<"$inst_guide_opts" || inst_guide_missing+=("$cli_ref_opt")
 done
 if [[ ${#cli_ref_help_opts[@]} -gt 0 && ${#inst_guide_missing[@]} -eq 0 ]]; then
-  pass "docs/installation.md names all ${#cli_ref_help_opts[@]} install.sh --help options"
+  pass "docs/installation.md names --help and all ${#cli_ref_help_opts[@]} options listed by install.sh --help"
 else
   fail "docs/installation.md option coverage (options=${#cli_ref_help_opts[@]}, missing: ${inst_guide_missing[*]})"
 fi
