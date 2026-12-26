@@ -466,7 +466,7 @@ _check_fenced_block_markers() {
 
 # Replace (or remove when block file is empty) a fenced block inside $1, writing result to $5.
 _write_managed_fenced_block() {
-  local target="$1" begin_marker="$2" end_marker="$3" block_file="$4" out_file="$5" line="" b_line="" skip=0 read_rc=0
+  local target="$1" begin_marker="$2" end_marker="$3" block_file="$4" out_file="$5" line="" skip=0 read_rc=0
   local LC_ALL=C bytes=0
   : >"$out_file" || return 1
   while :; do
@@ -478,9 +478,7 @@ _write_managed_fenced_block() {
     bytes=$((bytes + ${#line} + (read_rc == 0)))
     if [[ "$line" == "$begin_marker" ]]; then
       if [[ -n "$block_file" && -s "$block_file" ]]; then
-        while IFS= read -r b_line || [[ -n "$b_line" ]]; do
-          printf '%s\n' "$b_line" || return 1
-        done <"$block_file" || return 1
+        cat -- "$block_file" || return 1
       fi
       skip=1
       continue

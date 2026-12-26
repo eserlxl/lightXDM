@@ -194,6 +194,22 @@ if [[ $ss_rc -ne 0 || "$ss_out" != *"would update managed block"* ]] || ! grep -
   ss_ok=0
   ss_report+=" zsh-update-dry rc=$ss_rc out=[$ss_out];"
 fi
+cp "$setup_shell_home/.zprofile" "$setup_shell_dir/before"
+if (
+  # shellcheck disable=SC2329  # called by the block writer in the child shell
+  cat() {
+    if [[ ${FUNCNAME[1]:-} == _write_managed_fenced_block ]]; then
+      printf '%s\n' "$SHELL_HOOK_BEGIN"
+      return 1
+    fi
+    command cat "$@"
+  }
+  export -f cat
+  run_setup_shell_cmd --setup-shell zsh
+) >/dev/null 2>&1 || ! cmp -s "$setup_shell_dir/before" "$setup_shell_home/.zprofile"; then
+  ss_ok=0
+  ss_report+=" zsh-update after a short read of the new block;"
+fi
 ss_rc=0
 ss_out="$(run_setup_shell_cmd --setup-shell zsh 2>&1)" || ss_rc=$?
 zprof_mode="$(stat -c '%a' "$setup_shell_home/.zprofile" 2>/dev/null || true)"
