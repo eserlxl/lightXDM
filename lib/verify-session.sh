@@ -380,7 +380,7 @@ run_verify_session() {
         type_fix="keep only one of ~/.config/lightxdm/.wayland-session-$de or .xinitrc-$de, then run: $install_cmd --doctor"
       elif [[ -z "$expected_type" && -n "$de" && "$session_type" == tty ]]; then
         type_status="fail"
-        type_detail="got tty, expected a desktop session${de_note}; its template and both start files are missing"
+        type_detail="got tty, expected a desktop session${de_note}; no usable template or start file is left"
         type_fix="see what is missing with: $install_cmd --doctor"
       elif [[ -z "$expected_type" ]]; then
         type_status="skip"
