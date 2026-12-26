@@ -343,7 +343,7 @@ draw() {
     height=18 step=2 repeat=1
   fi
   # The console has 16 colors, but each can be redefined (console_codes(4)). They stay until TTY1 is reset.
-  [[ "$picture" != arch ]] || printf '\e]P6008bc7\e]Pe04e4f5'
+  [[ "$picture" != arch || $height -eq 0 ]] || printf '\e]P6008bc7\e]Pe04e4f5'
   printf '\e[H\e[2J'
   for ((i = (rows - height - 12) / 2; i > 0; i--)); do printf '\n'; done
   if [[ $height -gt 0 ]]; then

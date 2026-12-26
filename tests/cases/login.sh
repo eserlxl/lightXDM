@@ -3057,12 +3057,12 @@ for lm_own_args in '--login-mode password --dry-run' '--de xfce --password-login
     lm_ok=0
     lm_report+=" [own-dropin-dry stock $lm_own_args rc=$lm_own_stock_rc out=$lm_own_stock_out]"
   fi
-  for lm_own_check in preset noclear reload managed; do
-    lm_own_exec="/usr/bin/agetty --skip-login -o '-p -- testuser' --noclear tty1 linux"
+  for lm_own_check in program noclear reload managed; do
+    lm_own_exec='/usr/bin/agetty --login-program /usr/local/bin/tty-login --noclear tty1 linux'
     lm_own_reload=no
     lm_own_want="$lm_own_stock_out"
     case "$lm_own_check" in
-      preset)
+      program)
         lm_own_line='TTY1 autologin: already disabled (no lightXDM drop-in)'
         lm_own_want="${lm_own_stock_out/"$lm_own_line"/"$lm_own_line
 TTY1 password login: the live run would stop here
@@ -3308,7 +3308,7 @@ EOF
     failure)
       for item in none edited; do
         if [[ "$item" == edited ]]; then
-          getty --preset-user testuser --picture arch
+          getty --preset-user testuser --picture tux
           old_picture
           printf '%s\n' "$legacy" >"$dropins/override.conf"
         fi
@@ -3542,7 +3542,7 @@ EOF
       sed 's/^picture=arch$/picture=tux/' "$lm_case/arch" >"$lm_case/tux"
       chmod 755 -- "$lm_case/tux" "$lm_case/arch"
       for item in "56|180|tux|36|77" "56|180|arch|36|77" "112|360|tux|72|167" "48|64|tux|36|19" "47|180|tux|18|77" "48|71|arch|18|23" "25|32|tux|18|3" \
-        "24|80|tux|0|27" "56|31|tux|0|3" "24|20|tux|0|1"; do
+        "24|80|tux|0|27" "24|80|arch|0|27" "56|31|tux|0|3" "24|20|tux|0|1"; do
         IFS='|' read -r -a argv <<<"$item"
         rc=0
         out="$(script -qec "stty rows ${argv[0]} cols ${argv[1]}; exec '$lm_case/${argv[2]}' -- testuser" /dev/null </dev/null)" || rc=$?
@@ -3551,8 +3551,9 @@ EOF
         # The name is in the middle, and the lines below it start where the prompt does.
         [[ "$out" == *$'\e'"[$(((argv[1] - 8) / 2 + 1))G"$'\e[1mlightXDM'* &&
           "$out" == *$'\e'"[${argv[4]}Gtestuser on "*$'\e'"[${argv[4]}Gother accounts"* ]] || broken "$item: text"
-        # Only the logo redefines colors of the console.
-        [[ "$(grep -o $'\e]P.......' <<<"$out" | tr -d '\033\n')" == "$([[ "${argv[2]}" == tux ]] || echo ']P6008bc7]Pe04e4f5')" ]] || broken "$item: colors"
+        want=""
+        [[ "${argv[2]}" != arch || ${argv[3]} -eq 0 ]] || want=']P6008bc7]Pe04e4f5'
+        [[ "$(grep -o $'\e]P.......' <<<"$out" | tr -d '\033\n')" == "$want" ]] || broken "$item: colors"
       done
       # On a framebuffer with 448 lines of 768 pixels, the smooth picture covers the lines of the blocks and nothing else.
       mkdir -p -- "$lm_case/sys/graphics/fb0" "$lm_case/sys/graphics/fbcon" "$lm_case/sys/tty/tty0" "$lm_case/bin"
@@ -3562,6 +3563,7 @@ EOF
       # The job in the background inherits the lock, so taking it here waits for its end.
       for item in "logo|arch|32|0||56|180|720|c78b00ff" "Tux|tux|32|0||56|180|720|f6f6f6ff" "few rows|tux|32|0||28|90|720|f6f6f6ff" \
         "narrow|arch|32|0||56|72|288|c78b00ff" "16 bits|tux|16|0||56|180|720|-" "turned|tux|32|1||56|180|720|-" \
+        "short stride|tux|32|0||56|180|900|-" \
         "other rows|tux|32|0||50|180|720|-" "other columns|tux|32|0||56|170|720|-" "other console|tux|32|0|tty2|56|180|720|-" \
         "switched|tux|32|0||56|180|720|-" "gawk fails|tux|32|0||56|180|720|-" "gawk hangs|tux|32|0||56|180|720|-"; do
         IFS='|' read -r -a argv <<<"$item"
@@ -3901,7 +3903,7 @@ fi
 # The wizard's own preview says so before it asks, with the default login choice.
 : >"$lm_sudo_log"
 guided_pw_rc=0
-guided_pw_out="$(printf '4\n\n' | LM_GETTY_EXEC="/usr/bin/agetty --skip-login -o '-p -- testuser' --noclear tty1 linux" \
+guided_pw_out="$(printf '4\n\n' | LM_GETTY_EXEC='/usr/bin/agetty --login-program /usr/local/bin/tty-login --noclear tty1 linux' \
   LM_GETTY_DROPINS="$lm_case/getty.d/own.conf" STUB_PACMAN_MISSING="$guided_missing_desktops" SESSION_ROOT="$guided_case/empty_sess" \
   run_lm_sim_cmd --guided --dry-run 2>&1)" || guided_pw_rc=$?
 if [[ $guided_pw_rc -eq 0 && ! -s "$lm_sudo_log" && "$guided_pw_out" == *"--password-login"* &&
