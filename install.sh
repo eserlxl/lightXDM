@@ -230,6 +230,7 @@ preview_install() {
   if [[ $shared_login -eq 0 ]]; then
     printf 'Packages: skipped (home files only)\n'
     printf 'Install choices: %s\nDotfile record: %s\n' "$(install_choices_file)" "$(dotfile_record_file)"
+    warn_gnome_needs_owner
     return 0
   elif [[ $no_packages -eq 1 ]]; then
     printf 'Packages: skipped (--no-packages)\n'
@@ -1372,6 +1373,15 @@ warn_screen_lock() {
   fi
 }
 
+# Warn an account whose GNOME cannot start on TTY1, because the block in the login file names somebody else or is missing.
+# Only the machine login owner's run writes that block.
+warn_gnome_needs_owner() {
+  local login
+  needs_gnome_session_type "$de" && login="$(read_pam_file "$LOGIN_FILE" 1)" || return 0
+  [[ $'\n'"$login"$'\n' != *$'\n'"$(gnome_session_type_block "$real_user")"$'\n'* ]] || return 0
+  log "WARNING: GNOME will not start on TTY1 for $real_user: the login setting it needs serves only the machine login owner. See what you can do with: $(script_cmd install.sh) --doctor"
+}
+
 # Print the post-install completion summary, screen-lock and console-keymap warnings, reading install_main's
 # and main's locals through dynamic scope. Declares only scratch locals.
 print_install_summary() {
@@ -1428,6 +1438,7 @@ print_install_summary() {
     elif [[ -n "$pause_run" ]]; then
       printf '%s. %s.\n' "$pause_text" "$pause_run"
     fi
+    warn_gnome_needs_owner
     warn_screen_lock
     return 0
   fi

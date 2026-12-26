@@ -4082,12 +4082,25 @@ EOF
 
   local hog="$root/home_only_gnome"
   mkdir -p "$hog/.config" "$hog/.local/state"
-  ho_tail=$'\nConfigured the gnome home files for testuser.\n=> WARNING: GNOME cannot lock the screen without GDM (see '"$lock_doc)."
+  local ho_gnome="WARNING: GNOME will not start on TTY1 for testuser: the login setting it needs serves only the machine login owner."
+  ho_gnome+=" See what you can do with: bash $REPO_ROOT/install.sh --doctor" ho_tail="=> WARNING: GNOME cannot lock the screen without GDM (see $lock_doc)."
+  ho_done=$'\nConfigured the gnome home files for testuser.\n'
   run_uls "$hog" "$hog/.config" "$hog/.local/state" "$with_startx" "$other_owner_file" /bin/bash \
     --de gnome --no-packages --no-keyring
-  [[ $rc -eq 0 && "$out" == *"$ho_tail" ]] || { echo "home-only GNOME install (rc=$rc, out=$out)"; return 1; }
+  [[ $rc -eq 0 && "$out" == *"$ho_done=> $ho_gnome"$'\n'"$ho_tail" ]] || { echo "home-only GNOME install (rc=$rc, out=$out)"; return 1; }
+  run_uls "$hog" "$hog/.config" "$hog/.local/state" "$with_startx" "$other_owner_file" /bin/bash \
+    --de gnome --no-packages --no-keyring --dry-run
+  [[ $rc -eq 0 && "$out" == *"$ho_gnome"* ]] || { echo "home-only GNOME preview (rc=$rc, out=$out)"; return 1; }
   run_uls "$hog" "$hog/.config" "$hog/.local/state" "$with_startx" "$root/no-owner-record" /bin/bash --update
-  [[ $rc -eq 0 && "$out" == *"$ho_tail" ]] || { echo "GNOME update without an owner record (rc=$rc, out=$out)"; return 1; }
+  [[ $rc -eq 0 && "$out" == *"$ho_done=> $ho_gnome"$'\n'"$ho_tail" ]] ||
+    { echo "GNOME update without an owner record (rc=$rc, out=$out)"; return 1; }
+  # A block for this account, as an older setup without an owner record has, starts GNOME.
+  cp -- "$etc/pam.d/login" "$root/home_only.login"
+  env GNOME_SESSION_TYPE_DEST="$etc/lightxdm/gnome-session-type.conf" \
+    bash -c 'source "$1/install.sh"; gnome_session_type_block testuser' _ "$REPO_ROOT" >>"$etc/pam.d/login"
+  run_uls "$hog" "$hog/.config" "$hog/.local/state" "$with_startx" "$root/no-owner-record" /bin/bash --update
+  [[ $rc -eq 0 && "$out" == *"$ho_done$ho_tail" ]] || { echo "GNOME update with a block of its own (rc=$rc, out=$out)"; return 1; }
+  cp -- "$root/home_only.login" "$etc/pam.d/login"
 
   # 12. An owner's install that is paused or cannot read the login file does not send anyone to a desktop that will not start.
   mkdir -p "$hamb/.config/lightxdm"
