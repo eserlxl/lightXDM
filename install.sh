@@ -263,6 +263,12 @@ preview_install() {
   elif [[ -z "$install_login" ]]; then
     printf 'TTY1 autologin: unchanged (--autologin not requested)\n'
   fi
+  if [[ "${UPDATE_RUN:-0}" == 1 ]]; then
+    # shellcheck disable=SC2016  # Expand the argument in the child shell.
+    env OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" bash -c '
+      source "$1/enable-autologin.sh" && refresh_tty1_login --preview
+    ' bash "$SCRIPT_DIR" || return 1
+  fi
   printf 'Install choices: %s\n' "$(install_choices_file)"
   printf 'Dotfile record: %s\n' "$(dotfile_record_file)"
 }
@@ -1727,6 +1733,18 @@ apply_install() {
       install_step="enable_autologin"
       enable_autologin "$real_user"
       completed_steps+=("$install_step")
+    fi
+    # Look without sudo first: an update with nothing to renew must not ask for a password again.
+    # shellcheck disable=SC2016  # Expand the argument in the child shells.
+    if [[ "${UPDATE_RUN:-0}" == 1 && -n "$(env OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" bash -c '
+      source "$1/enable-autologin.sh" && refresh_tty1_login --preview
+    ' bash "$SCRIPT_DIR")" ]]; then
+      install_step="refresh_tty1_login"
+      if _login_mode_sudo_script -c 'source "$1/enable-autologin.sh" && refresh_tty1_login' bash "$SCRIPT_DIR"; then
+        completed_steps+=("$install_step")
+      else
+        log "WARNING: Could not renew ${MACHINE_OWNER_FILE%/*}/tty1-login; TTY1 keeps using the older one. Run the update again to retry."
+      fi
     fi
   fi
   install_step="save_install_choices"

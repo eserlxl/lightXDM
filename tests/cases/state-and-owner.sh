@@ -3671,6 +3671,7 @@ update_launcher_summary_case() (
 
   cat >"$base_bin/sudo" <<'EOF'
 #!/usr/bin/env bash
+[[ -z "${ULS_SUDO_LOG:-}" ]] || printf '%s\n' "$*" >>"$ULS_SUDO_LOG"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -v | -n) shift ;;
@@ -4098,12 +4099,84 @@ EOF
   run_uls "$hamb" "$hamb/.config" "$hamb/.local/state" "$with_startx" "$owner_file" /bin/zsh \
     --de i3 --no-packages --no-keyring
   [[ $rc -eq 0 && "$out" == *"ambiguous TTY1 trigger"* ]] || { echo "install with an unclear login file (rc=$rc, out=$out)"; return 1; }
+
+  # 13. The owner's update renews the start script of a preset user by rename and keeps its picture.
+  local ps="$root/preset" start="$etc/lightxdm/tty1-login" dropin="$getty_dir/lightxdm-autologin.conf" kept="" ps_item ps_dropin
+  local ps_fail="$root/fail_bin" ps_old="$root/tty1-login.old" ps_new="$root/tty1-login.new"
+  ln -sf -- "$(command -v cmp)" "$base_bin/cmp"
+  mkdir -p "$ps/.config" "$ps/.local/state" "$ps_fail"
+  run_uls "$ps" "$ps/.config" "$ps/.local/state" "$with_startx" "$owner_file" /bin/bash \
+    --de i3 --no-packages --no-keyring
+  [[ $rc -eq 0 ]] || { echo "preset seed failed (rc=$rc, out=$out)"; return 1; }
+  # shellcheck disable=SC2016  # systemd expands $TERM.
+  printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --skip-login --login-program %s -o '\''-- testuser'\'' --noclear --issue-file %s %%I $TERM\n' \
+    "$start" "$etc/lightxdm/tty1.issue" >"$dropin"
+  ps_dropin="$(<"$dropin")"
+  printf 'mine\n' >"$etc/lightxdm/tty1.issue"
+  sed 's/^picture=arch$/picture=tux/' "$REPO_ROOT/lib/tty1-login.sh" >"$ps_new"
+  { cat -- "$ps_new"; printf '# older\n'; } >"$ps_old"
+  install -m 755 -- "$ps_old" "$start"
+  kept="$(cat -- "$dropin" "$etc/lightxdm/tty1.issue")"
+  preset_update() {
+    : >"$root/sudo.log"
+    ULS_SUDO_LOG="$root/sudo.log" run_uls "$ps" "$ps/.config" "$ps/.local/state" "$1" "$2" /bin/bash --update "${@:3}"
+    [[ $rc -eq 0 && "$out" == *"i3"* && "$(cat -- "$dropin" "$etc/lightxdm/tty1.issue")" == "$kept" && -x "$start" &&
+      -z "$(find "$etc/lightxdm" -name 'tty1-login.*')" ]]
+  }
+  ps_bad() { echo "start script, $1 (rc=$rc, out=$out, sudo=$(<"$root/sudo.log"))"; }
+
+  preset_update "$with_startx" "$owner_file" --dry-run && cmp -s -- "$ps_old" "$start" && [[ ! -s "$root/sudo.log" &&
+    "$(grep -cFx -- "TTY1 start script: renew $start (picture tux)" <<<"$out")" -eq 1 ]] || { ps_bad "preview"; return 1; }
+  preset_update "$with_startx" "$other_owner_file" --dry-run && [[ "$out" != *"$start"* ]] ||
+    { ps_bad "preview of a secondary account"; return 1; }
+  preset_update "$with_startx" "$other_owner_file" && cmp -s -- "$ps_old" "$start" && [[ "$out" != *"$start"* ]] ||
+    { ps_bad "secondary account"; return 1; }
+
+  # The new script is complete but cannot take its place.
+  cat >"$ps_fail/mv" <<EOF
+#!/usr/bin/env bash
+[[ "\${*: -1}" != "$start" ]] || exit 1
+exec "$base_bin/mv" "\$@"
+EOF
+  chmod +x "$ps_fail/mv"
+  preset_update "$ps_fail:$with_startx" "$owner_file" && cmp -s -- "$ps_old" "$start" &&
+    [[ "$out" == *"WARNING: Could not renew $start"* && "$out" == *"- i3 will auto-start on TTY1 for testuser"* ]] ||
+    { ps_bad "failed publish"; return 1; }
+
+  # The old file stays complete for a login that is reading it.
+  ln -- "$start" "$root/tty1-login.open"
+  preset_update "$with_startx" "$owner_file" && cmp -s -- "$ps_new" "$start" && cmp -s -- "$ps_old" "$root/tty1-login.open" &&
+    [[ "$out" == *"Renewed the TTY1 start script $start (picture tux)."* && "$(stat -c %a -- "$start")" == 755 ]] ||
+    { ps_bad "stale script"; return 1; }
+  for ps_item in "" --dry-run; do
+    preset_update "$with_startx" "$owner_file" ${ps_item:+"$ps_item"} && cmp -s -- "$ps_new" "$start" &&
+      [[ "$out" != *"$start"* && "$(<"$root/sudo.log")" != *enable-autologin.sh* ]] ||
+      { ps_bad "current script ${ps_item:-live}"; return 1; }
+  done
+
+  # What lightXDM did not write in this form stays: a drop-in without the script, another picture, a symlink.
+  for ps_item in dropin picture symlink; do
+    install -m 755 -- "$ps_old" "$start"
+    case "$ps_item" in
+      dropin) sed -i "s| --login-program $start||" "$dropin" ;;
+      picture) sed -i 's/^picture=tux$/picture=mine/' "$start" ;;
+      symlink) ln -sf -- "$ps_old" "$start" ;;
+    esac
+    kept="$(cat -- "$dropin" "$start")"
+    # shellcheck disable=SC2016  # Expand the argument in the child shell.
+    out="$(MACHINE_OWNER_FILE="$owner_file" OVERRIDE_DIR="$getty_dir" bash -c \
+      'source "$1/enable-autologin.sh" && refresh_tty1_login' _ "$REPO_ROOT" 2>&1)" || rc=$?
+    [[ $rc -eq 0 && -z "$out" && "$(cat -- "$dropin" "$start")" == "$kept" && ( "$ps_item" != symlink || -L "$start" ) ]] ||
+      { ps_bad "$ps_item"; return 1; }
+    rm -f -- "$start"
+    printf '%s\n' "$ps_dropin" >"$dropin"
+  done
   [[ -z "$check_report" ]] || { echo "line that names --verify-session:$check_report"; return 1; }
 )
 if [[ $EUID -eq 0 ]]; then
   skip "install.sh --update summary reflects retained TTY1 launcher (running as root)"
 elif uls_out="$(update_launcher_summary_case 2>&1)"; then
-  pass "install.sh --update summary reflects retained TTY1 launcher, disabled Wayland fallback/absence, directory exclusion, precedence, Bash-hook scope, and what a home-only run says at its end, and names --verify-session only where the desktop will start"
+  pass "install.sh --update summary reflects retained TTY1 launcher, disabled Wayland fallback/absence, directory exclusion, precedence, Bash-hook scope, what a home-only run says at its end, and the renewed start script of a preset user, and names --verify-session only where the desktop will start"
 else
   fail "install.sh --update launcher summary: $uls_out"
 fi

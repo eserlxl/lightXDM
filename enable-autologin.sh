@@ -386,6 +386,24 @@ publish_tty1_login() {
   mv -Tf -- "$staged_login" "$TTY1_LOGIN"
 }
 
+# For an update: renew the start script of a preset user with the picture it has, or, with --preview, only name it.
+# A current script, and a drop-in or a script that lightXDM did not write in this form, stay without a message.
+refresh_tty1_login() (
+  local picture staged_login=""
+  dropin_preset_user "$OVERRIDE_FILE" >/dev/null && grep -Fq -- "--login-program $TTY1_LOGIN " "$OVERRIDE_FILE" || return 0
+  [[ -f "$TTY1_LOGIN" && ! -L "$TTY1_LOGIN" && -r "$TTY1_LOGIN" ]] || return 0
+  picture="$(sed -n 's/^picture=//p' "$TTY1_LOGIN")"
+  [[ "$picture" == arch || "$picture" == tux ]] || return 0
+  ! sed "s/^picture=arch$/picture=$picture/" "$SCRIPT_DIR/lib/tty1-login.sh" | cmp -s -- - "$TTY1_LOGIN" || return 0
+  if [[ "${1:-}" == --preview ]]; then
+    echo "TTY1 start script: renew $TTY1_LOGIN (picture $picture)"
+    return 0
+  fi
+  trap '[[ -z "$staged_login" ]] || rm -f -- "$staged_login"' EXIT
+  publish_tty1_login "$picture" || return 1
+  echo "Renewed the TTY1 start script $TTY1_LOGIN (picture $picture)."
+)
+
 # Remove the tty1.issue that v1.4.0 wrote for the preset user $1. An edited one stays.
 remove_old_issue() {
   if [[ -f "$ISSUE_FILE" && ! -L "$ISSUE_FILE" ]] &&
