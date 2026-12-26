@@ -931,7 +931,7 @@ Options:
                     ~/.config/fish/config.fish ($XDG_CONFIG_HOME/fish/config.fish) without sudo or changes (use alone)
   --setup-shell <zsh|fish|auto|remove> install, update, or remove the managed TTY1 auto-start hook in ~/.zprofile ($ZDOTDIR/.zprofile)
                     or ~/.config/fish/config.fish ($XDG_CONFIG_HOME/fish/config.fish), when inside $HOME
-                    (standalone with optional --dry-run; zsh/fish/auto may also combine with install or --recover)
+                    (alone with optional --dry-run, or pair zsh/fish/auto with --de <id>, --install-session or --recover)
   --setup-gpg <gnome|kwallet|auto|remove> configure (or remove) a fenced keyring-backed pinentry-program block in
                     ~/.gnupg/gpg-agent.conf ($GNUPGHOME/gpg-agent.conf when inside $HOME) and reload gpg-agent
                     (standalone with optional --gpg-ssh, --gpg-replace-pinentry and --dry-run, or combined with install);

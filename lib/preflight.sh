@@ -428,7 +428,7 @@ run_preflight_checks() {
           printf -v next_step '%s --install-session %q%s --dry-run%s   (or %s --list-sessions, or %s)' \
             "$install_cmd" "$first_custom_entry" "$custom_wayland_flag" "$hook_flag" "$install_cmd" "$install_cmd"
         elif [[ -n "$hook_flag" ]]; then
-          printf -v next_step '%s --list-sessions   (or %s; include%s)' "$install_cmd" "$install_cmd" "$hook_flag"
+          printf -v next_step '%s --list-sessions   (or %s --de <id>%s)' "$install_cmd" "$install_cmd" "$hook_flag"
         else
           printf -v next_step '%s --list-sessions   (or %s to pick a desktop)' "$install_cmd" "$install_cmd"
         fi

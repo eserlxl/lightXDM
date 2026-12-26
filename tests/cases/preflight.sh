@@ -40,6 +40,19 @@ if [[ $pf_rc -ne 0 || "$pf_unknown" != *"Preflight: PASS"* || "$pf_unknown" != *
   preflight_report+=" [bash/unknown rc=$pf_rc out=$pf_unknown]"
 fi
 
+for pf_shell in zsh fish; do
+  pf_rc=0
+  pf_unknown="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+    PREFLIGHT_SHELL="/usr/bin/$pf_shell" PREFLIGHT_PKG="" "${preflight_env[@]}" \
+    "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)" || pf_rc=$?
+  if [[ $pf_rc -eq 0 && "$pf_unknown" == *"Detected desktop(s): none installed"* &&
+    "$pf_unknown" == *"Next step: $CMD_INSTALL --list-sessions   (or $CMD_INSTALL --de <id> --setup-shell $pf_shell)"* ]]; then
+    pass "preflight pairs --setup-shell $pf_shell with a desktop when none is installed"
+  else
+    fail "preflight with $pf_shell and no desktop (rc=$pf_rc, output=$pf_unknown)"
+  fi
+done
+
 # Outside wheel, sudoers may still grant sudo; the installer lets sudo -v decide, so preflight stays ok.
 set +e
 pf_nowheel="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
