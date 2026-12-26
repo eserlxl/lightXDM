@@ -4127,7 +4127,8 @@ EOF
   ps_dropin="$(<"$dropin")"
   printf 'mine\n' >"$etc/lightxdm/tty1.issue"
   sed 's/^picture=arch$/picture=tux/' "$REPO_ROOT/lib/tty1-login.sh" >"$ps_new"
-  { cat -- "$ps_new"; printf '# older\n'; } >"$ps_old"
+  # The version before smooth set LC_ALL=C shipped with the Arch logo.
+  sed '/^  local LC_ALL=C$/d' "$ps_new" >"$ps_old"
   install -m 755 -- "$ps_old" "$start"
   kept="$(cat -- "$dropin" "$etc/lightxdm/tty1.issue")"
   preset_update() {
@@ -4166,6 +4167,32 @@ EOF
       [[ "$out" != *"$start"* && "$(<"$root/sudo.log")" != *enable-autologin.sh* ]] ||
       { ps_bad "current script ${ps_item:-live}"; return 1; }
   done
+
+  sed '2i# Welcome home' "$ps_new" >"$ps/edited"
+  for ps_item in "" --dry-run; do
+    install -m 755 -- "$ps/edited" "$start"
+    preset_update "$with_startx" "$owner_file" ${ps_item:+"$ps_item"} && cmp -s -- "$ps/edited" "$start" &&
+      [[ "$out" == *"$start has your own edits, so --update leaves it alone"* &&
+        "$out" == *"sudo $CMD_AUTOLOGIN --preset-user testuser --picture tux"* &&
+        "$out" != *"renew $start"* && "$(<"$root/sudo.log")" != *enable-autologin.sh* ]] ||
+      { ps_bad "edited script ${ps_item:-live}"; return 1; }
+  done
+
+  # This copy's older template shipped with Tux, but the owner chose the Arch logo.
+  local ps_repo="$root/preset-repo" ps_sum
+  mkdir -p "$ps_repo"
+  cp -R -- "$REPO_ROOT"/{install.sh,enable-autologin.sh,lib,dotfiles,pam} "$ps_repo/"
+  sed '2i# older' "$ps_new" >"$ps/old-tux"
+  ps_sum="$(sha256sum <"$ps/old-tux")"
+  printf '%s  lib/tty1-login.sh\n' "${ps_sum%% *}" >>"$ps_repo/dotfiles/template-history.sha256"
+  sed 's/^picture=tux$/picture=arch/' "$ps/old-tux" >"$ps/old-arch"
+  install -m 755 -- "$ps/old-arch" "$start"
+  { REPO_ROOT="$ps_repo" preset_update "$with_startx" "$owner_file" && cmp -s -- "$REPO_ROOT/lib/tty1-login.sh" "$start"; } ||
+    { ps_bad "stale script with the Arch logo"; return 1; }
+  install -m 755 -- "$ps/old-arch" "$start"
+  : >"$ps_repo/lib/tty1-login.sh"
+  REPO_ROOT="$ps_repo" preset_update "$with_startx" "$owner_file" && cmp -s -- "$ps/old-arch" "$start" &&
+    [[ "$out" == *"WARNING: Could not renew $start"* ]] || { ps_bad "empty source"; return 1; }
 
   # What lightXDM did not write in this form stays: a drop-in without the script, another picture, a symlink.
   for ps_item in dropin picture symlink; do

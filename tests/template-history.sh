@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2025-2026 Eser KUBALI
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Print one "<sha256>  <pathspec>" line for every version of each bundled home-dotfile template:
-# every blob in the git history of the pathspecs is_past_lightxdm_template knows, plus the tracked
-# working-tree files. After editing a template, regenerate the list the scripts read:
+# Include every version of each bundled template so an update can recognize an older installation
+# even without a git checkout. After editing a template, regenerate the list the scripts read:
 #   bash tests/template-history.sh > dotfiles/template-history.sha256.tmp && mv dotfiles/template-history.sha256.tmp dotfiles/template-history.sha256
 set -euo pipefail
 CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
@@ -13,7 +12,7 @@ usage() {
 Usage: bash tests/template-history.sh [--check | -h | --help]
 
 Print one "<sha256>  <pathspec>" line for every version of each bundled
-home-dotfile template in git history and tracked working-tree files.
+template in git history and tracked working-tree files.
 
   (no args)   Print sorted "<sha256>  <pathspec>" lines to stdout.
   --check     Compare generated lines against dotfiles/template-history.sha256
@@ -47,6 +46,7 @@ pathspecs=(
   'dotfiles/.wayland-session-*'
   'dotfiles/.gpg-agent-*'
   'dotfiles/lightxdm-gpg-agent-tty.desktop'
+  'lib/tty1-login.sh'
 )
 
 generate_history() {
