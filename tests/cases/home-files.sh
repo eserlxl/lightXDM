@@ -571,6 +571,25 @@ if [[ $ss_rc -ne 0 || -s "$setup_shell_sudo_log" || -e "$setup_shell_home/.confi
   ss_report+=" recover-auto rc=$ss_rc out=[$ss_out];"
 fi
 
+ss_mv_bin="$setup_shell_dir/mv_fail_bin"
+mkdir -p "$ss_mv_bin"
+cat >"$ss_mv_bin/mv" <<'EOF'
+#!/usr/bin/env bash
+[[ "${!#}" != "$HOME/.zprofile" ]] || exit 1
+exec /usr/bin/mv "$@"
+EOF
+chmod +x "$ss_mv_bin/mv"
+rm -f "$setup_shell_home/.zprofile" "$setup_shell_home/.xinitrc"
+ss_rc=0
+ss_out="$(SETUP_SHELL_PATH="$ss_mv_bin:$setup_shell_bin:/usr/bin:/bin" FAKE_SHELL=/usr/bin/zsh \
+  run_setup_shell_cmd --recover --setup-shell auto 2>&1)" || ss_rc=$?
+if [[ $ss_rc -ne 1 || -e "$setup_shell_home/.zprofile" || "$ss_out" == *"Home recovery complete"* ||
+  "$ss_out" != *"Failed writing shell hook to $setup_shell_home/.zprofile"* ]] ||
+  ! cmp -s "$setup_shell_home/.xinitrc" "$REPO_ROOT/dotfiles/.xinitrc-i3"; then
+  ss_ok=0
+  ss_report+=" recover-auto zsh write failure rc=$ss_rc out=[$ss_out];"
+fi
+
 # 5. uninstall.sh --dry-run and real uninstall clean ONLY managed hook blocks
 cat >"$setup_shell_home/.zprofile" <<'EOF'
 # keep line 1
@@ -1971,6 +1990,23 @@ if [[ $upd_dry_rc -ne 0 ||
   upd_ss_report+=" update-dry rc=$upd_dry_rc out=[$upd_dry_out];"
 fi
 
+# Failing to publish the zsh block leaves it intact and does not stop the recorded fish update.
+upd_fish="$upd_ss_home/.config/custom/hook.fish"
+cp -p -- "$upd_fish" "$upd_ss_dir/fish.stale"
+mkdir -p "$upd_ss_dir/tmp"
+upd_live_rc=0
+upd_live_out="$(PATH="$ss_mv_bin:$PATH" TMPDIR="$upd_ss_dir/tmp" FAKE_SHELL=/usr/bin/zsh \
+  run_upd_ss_cmd --update --non-interactive 2>&1)" || upd_live_rc=$?
+if [[ $upd_live_rc -ne 0 || "$(stat -c '%a' "$upd_ss_home/.zprofile")" != 640 ||
+  "$upd_live_out" != *"WARNING: Failed updating managed shell hook in $upd_ss_home/.zprofile"* ||
+  -n "$(ls -A "$upd_ss_dir/tmp")" ]] || compgen -G "$upd_ss_home/..zprofile.lightxdm.*" >/dev/null ||
+  ! cmp -s "$upd_ss_dir/zprofile.stale" "$upd_ss_home/.zprofile" ||
+  ! grep -Fq 'startx-attempts' "$upd_fish"; then
+  upd_ss_ok=0
+  upd_ss_report+=" update after zsh rename failure rc=$upd_live_rc out=[$upd_live_out];"
+fi
+cp -p -- "$upd_ss_dir/fish.stale" "$upd_fish"
+
 # 3) live --update refreshes outdated managed blocks, keeps custom file, modes & surrounding lines, then --doctor PASSes
 upd_live_rc=0
 upd_live_out="$(FAKE_SHELL=/usr/bin/zsh run_upd_ss_cmd --update --non-interactive 2>&1)" || upd_live_rc=$?
@@ -2943,7 +2979,10 @@ uw_ok=1
 uw_report=""
 uw_tmpl="$isess_home/.config/lightxdm/.wayland-session-sway"
 uw_exec_line='exec uwsm start -- sway --unsupported-gpu'
-printf '#!/usr/bin/env bash\nexit 0\n' >"$isess_bin/uwsm"
+cat >"$isess_bin/uwsm" <<'EOF'
+#!/bin/bash
+printf '<%s>' "$SSH_AUTH_SOCK" "$DESKTOP_SESSION" "$XDG_CURRENT_DESKTOP" "$XDG_SESSION_TYPE" "$@"
+EOF
 chmod +x "$isess_bin/uwsm"
 
 # Without uwsm on hermetic PATH (even when uwsm exists in shadowed $isess_bin, /usr/bin, or /bin):
@@ -3068,6 +3107,13 @@ if [[ $uw_rc -ne 0 || ! -x "$isess_home/.wayland-session" ]] ||
   ! grep -Fxq "$uw_exec_line" "$isess_home/.wayland-session"; then
   uw_ok=0
   uw_report+=" install-live rc=$uw_rc out=[$uw_out];"
+fi
+printf 'export SSH_AUTH_SOCK=/fixture/uwsm-agent.sock\n' >"$isess_home/.gpg-agent-gnome"
+uw_rc=0
+uw_out="$(env -i HOME="$isess_home" PATH="$isess_bin" "$isess_home/.wayland-session" 2>&1)" || uw_rc=$?
+if [[ $uw_rc -ne 0 || "$uw_out" != '</fixture/uwsm-agent.sock><sway><sway><wayland><start><--><sway><--unsupported-gpu>' ]]; then
+  uw_ok=0
+  uw_report+=" uwsm launcher agent and arguments rc=$uw_rc out=[$uw_out];"
 fi
 # An existing template is never reshaped: --uwsm refuses it instead of being silently ignored.
 uw_before="$({ sha256sum <"$uw_tmpl"; } 2>/dev/null || true)"
@@ -3939,6 +3985,7 @@ case "${1:-}:${FIX_XAUTH_UPDATE:-}" in
   -v:refresh) touch -- "$HOME/.Xauthority-l" || exit 1 ;;
   -v:release) rm -f -- "$HOME/.Xauthority-c" || exit 1 ;;
   -v:lock-home) chmod 555 -- "$HOME" || exit 1 ;;
+  -v:mask-getty) printf 'masked\n' >"${FIX_GETTY_FILE:?}" ;;
 esac
 has_n=0
 for a in "$@"; do
@@ -4150,16 +4197,22 @@ if [[ $fx_rc -ne 0 || ! -s "$fix_sudo_log" ||
   fix_report+=" sys-live rc=$fx_rc getty=$(cat "$fix_getty_file") sddm=$(cat "$fix_sddm_file") out=[$fx_out];"
 fi
 
-# The unit can be missing on the first lookup or underneath a mask that --fix removes.
-for fx_getty in not-found masked; do
+# The unit can be missing, missing under a mask, or masked during the sudo prompt.
+for fx_getty in not-found masked enabled; do
   printf '%s\n' "$fx_getty" >"$fix_getty_file"
   printf '1\n' >"$fix_sddm_file"
   fx_rc=0
-  fx_out="$(FIX_UNMASK_RESULT=not-found run_fix_cmd --fix --non-interactive 2>&1)" || fx_rc=$?
-  if [[ $fx_rc -ne 1 || "$fx_out" != *"getty@tty1.service: not-found"* || "$fx_out" == *"Doctor: "* ||
+  if [[ "$fx_getty" == enabled ]]; then
+    fx_getty_error="getty@tty1.service is masked"
+    fx_out="$(FIX_XAUTH_UPDATE=mask-getty run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  else
+    fx_getty_error="getty@tty1.service: not-found"
+    fx_out="$(FIX_UNMASK_RESULT=not-found run_fix_cmd --fix --non-interactive 2>&1)" || fx_rc=$?
+  fi
+  if [[ $fx_rc -ne 1 || "$fx_out" != *"$fx_getty_error"* || "$fx_out" == *"Doctor: "* ||
     "$(cat "$fix_sddm_file")" != 1 ]]; then
     fix_ok=0
-    fix_report+=" [handover with getty $fx_getty: rc=$fx_rc, output=$fx_out]"
+    fix_report+=" [handover with getty $fx_getty then $fx_getty_error: rc=$fx_rc, output=$fx_out]"
   fi
 done
 
@@ -5203,6 +5256,16 @@ if [[ $EUID -ne 0 ]]; then
     "$fx_out" != *"Doctor: PASS"* || "$fx_out" == *"Xauthority: WARN"* || "$fx_out" == *"warning(s)"* ]]; then
     fix_ok=0
     fix_report+=" xauth-broken-live rc=$fx_rc out=[$fx_out];"
+  fi
+
+  printf 'my report\n' >"$fix_home/report"
+  ln -s "$fix_dir/no-such-xauth-target" "$fix_home/report draft"
+  fx_rc=0
+  fx_out="$(FIX_XAUTHORITY_FILE="$fix_home/report draft" run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  if [[ $fx_rc -ne 0 || -L "$fix_home/report draft" || -e "$fix_home/report draft" ]] ||
+    ! cmp -s "$fix_home/report" - <<<"my report"; then
+    fix_ok=0
+    fix_report+=" xauth-broken-link-with-space rc=$fx_rc out=[$fx_out];"
   fi
 
   # 11b. xauth creates -c and hard links it to -l. Only a live repair of the aged pair may ask xauth to lock it.

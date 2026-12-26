@@ -1242,6 +1242,18 @@ pkg_fail_stale_db="$TMP_DIR/pacman_db_stale_hint"
 mkdir -p "$pkg_fail_stale_db/sync"
 touch -d "8 days ago" "$pkg_fail_stale_db/sync/core.db"
 
+printf 'de=xfce\nno_packages=0\npackages=%s\n' "${pkg_all/ gnome-keyring/}" >"$pkg_choices"
+cp -- "$pkg_choices" "$pkg_home/choices.before"
+pkg_fail_status=0
+pkg_log="$(STUB_PACMAN_EXIT=23 PACMAN_DB_DIR="$pkg_fail_stale_db" pkg_run update)" || pkg_fail_status=$?
+if [[ $pkg_fail_status -eq 23 && "$pkg_log" == *"sync database is older than 7 days — run sudo pacman -Syu, then re-run"* &&
+  "$(grep '^pacman -S ' "$pkg_stub_log")" == "pacman -S --needed --noconfirm gnome-keyring" ]] &&
+  cmp -s "$pkg_home/choices.before" "$pkg_choices"; then
+  pass "--update returns pacman's failure and keeps the saved list for retry with a stale sync database"
+else
+  fail "--update stale database failure (status=$pkg_fail_status, log=$(cat "$pkg_stub_log"), output=$pkg_log)"
+fi
+
 set +e
 # shellcheck disable=SC2016
 pkg_fail_stale_out="$(env HOME="$TMP_DIR/home" PATH="$STUB_BIN:$PATH" STUB_PACMAN_EXIT=1 STUB_PACMAN_MISSING=xfce4 PACMAN_DB_DIR="$pkg_fail_stale_db" \
@@ -1653,7 +1665,7 @@ fi
 # A record from an earlier handover names a linked unit file that is gone, and the packaged unit is enabled in its place:
 # the next handover records the bare name at the end, and the uninstall enables the unit by it.
 stale_dm_target_case() (
-  local dir="$TMP_DIR/stale-dm-target" out dm_env
+  local dir="$TMP_DIR/stale-dm-target" out dm_env rc=0
   mkdir -p "$dir/bin" "$dir/etc" "$dir/units" || return 1
   write_stock_login "$dir/login"
   printf '[Service]\nExecStart=/usr/bin/sddm\n' >"$dir/units/sddm.service"
@@ -1665,7 +1677,9 @@ stale_dm_target_case() (
 state="${DM_STATE_FILE%/*}/unit-state"
 case "$1:${2:-}" in
   is-enabled:sddm.service) cat -- "$state" ;;
-  disable:sddm.service) echo disabled >"$state" ;;
+  disable:sddm.service)
+    [[ "${FAIL_DISABLE:-0}" == 0 ]] || exit 1
+    echo disabled >"$state" ;;
   enable:sddm.service) echo enabled >"$state" ;;
 esac
 EOF
@@ -1684,6 +1698,13 @@ EOF
     reenable_recorded_display_managers; echo "failed=${failed[*]}"' _ "$REPO_ROOT" 2>&1)" || true
   if [[ "$(<"$dir/unit-state")" != enabled || "$out" != *"failed=" ]]; then
     echo "uninstall left sddm.service $(<"$dir/unit-state"): $out"
+    return 1
+  fi
+  # shellcheck disable=SC2016 # inner shell expands variables
+  out="$(env "${dm_env[@]}" FAIL_DISABLE=1 bash -c 'source "$1/install.sh"
+    record_and_disable_unit sddm.service 0 || exit $?' _ "$REPO_ROOT" 2>&1)" || rc=$?
+  if [[ $rc -eq 0 || "$(<"$dir/unit-state")" != enabled ]] || ! cmp -s "$dir/dm-state" - <<<sddm.service; then
+    echo "failed SDDM disable: rc=$rc out=$out"
     return 1
   fi
 )

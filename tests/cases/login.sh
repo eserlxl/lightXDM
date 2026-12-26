@@ -3384,12 +3384,30 @@ EOF
         fi
         cp -a -- "$dropins" "$lm_case/getty.$item"
         cp -a -- "$state" "$lm_case/state.$item"
-        for cmd in command reload offline; do
+        for cmd in command reload offline rename; do
           case "$cmd" in
-            command) LM_GETTY_EXEC='/usr/bin/agetty --noreset --noclear - linux' getty --preset-user testuser ;;
+            command)
+              # shellcheck disable=SC2317,SC2329  # called by the preset-user script
+              ln() { [[ "$1" != -fPT || "$3" != */tty1-login ]] && command ln "$@"; }
+              export -f ln
+              LM_GETTY_EXEC='/usr/bin/agetty --noreset --noclear - linux' getty --preset-user testuser
+              unset -f ln
+              if [[ "$item" == edited ]]; then
+                is_preset tux || broken "copied Tux start script after a command check failure"
+              fi
+              ;;
             reload) LM_GETTY_RELOAD_RC=1 getty --preset-user testuser ;;
             # Autologin can be prepared for a system that does not run. This login needs the check of the loaded command.
             offline) LM_GETTY_RELOAD_RC=1 LM_RUN_DIR="$lm_case/none" getty --preset-user testuser ;;
+            rename)
+              [[ "$item" == edited ]] || continue
+              # shellcheck disable=SC2317,SC2329  # called by the preset-user script
+              mv() { [[ "${!#}" != "$OVERRIDE_DIR/lightxdm-autologin.conf" ]] && command mv "$@"; }
+              export -f mv
+              getty --preset-user testuser --picture arch
+              unset -f mv
+              is_preset tux || broken "Tux start script after the Arch drop-in rename failed"
+              ;;
           esac
           [[ $rc -eq 1 && "$out" != *"TTY1 asks only for the password"* ]] || broken "$cmd failure ($item)"
           [[ "$cmd" != command || ( "$out" == *"does not ask only for the password of testuser."* &&
@@ -3623,14 +3641,13 @@ EOF
         [[ "${argv[2]}" != arch || ${argv[3]} -eq 0 ]] || want=']P6008bc7]Pe04e4f5'
         [[ "$(grep -o $'\e]P.......' <<<"$out" | tr -d '\033\n')" == "$want" ]] || broken "$item: colors"
       done
-      # On a framebuffer with 448 lines of 768 pixels, the smooth picture covers the lines of the blocks and nothing else.
+      # The smooth picture covers the lines of the blocks and nothing else.
       mkdir -p -- "$lm_case/sys/graphics/fb0" "$lm_case/sys/graphics/fbcon" "$lm_case/sys/tty/tty0" "$lm_case/bin"
-      printf '3072\n' >"$lm_case/sys/graphics/fb0/stride"
-      head -c $((3072 * 448)) /dev/zero | tr '\0' '\252' >"$lm_case/blank"
       # "<name>|<picture>|<bits per pixel>|<rotation>|<console on the screen>|<rows>|<columns>|<width in pixels>|<color in the middle, - for no picture>[|<mode flag>|<LANG>]"
       # The job in the background inherits the lock, so taking it here waits for its end.
       local -a fb_rows=(
         "logo|arch|32|0||56|180|720|c78b00ff" "Tux|tux|32|0||56|180|720|f6f6f6ff" "few rows|tux|32|0||28|90|720|f6f6f6ff"
+        "repeated Arch logo|arch|32|0||96|160|1280|c78b00ff"
         "narrow|arch|32|0||56|72|288|c78b00ff" "16 bits|tux|16|0||56|180|720|-" "turned|tux|32|1||56|180|720|-"
         "short stride|tux|32|0||56|180|900|-"
         "other rows|tux|32|0||50|180|720|-" "other columns|tux|32|0||56|170|720|-" "other console|tux|32|0|tty2|56|180|720|-"
@@ -3638,11 +3655,19 @@ EOF
       )
       ! tr_locale_available || fb_rows+=("interlaced Turkish|tux|32|0||56|180|720|f6f6f6ff|i|tr_TR.UTF-8")
       local -a run_env=()
+      local stride yres height blank
       for item in "${fb_rows[@]}"; do
         IFS='|' read -r -a argv <<<"$item"
         rc=0
-        cp -- "$lm_case/blank" "$lm_case/fb0"
-        printf 'U:%sx448%s-0\n' "${argv[7]}" "${argv[9]:-p}" >"$lm_case/sys/graphics/fb0/modes"
+        stride=3072 yres=448 top=$((argv[5] == 28 ? 0 : 32)) height=288
+        if [[ "${argv[0]}" == "repeated Arch logo" ]]; then
+          stride=5120 yres=768 top=48 height=576
+        fi
+        blank="$lm_case/blank.$stride"
+        [[ -f "$blank" ]] || head -c $((stride * yres)) /dev/zero | tr '\0' '\252' >"$blank"
+        cp -- "$blank" "$lm_case/fb0"
+        printf '%s\n' "$stride" >"$lm_case/sys/graphics/fb0/stride"
+        printf 'U:%sx%s%s-0\n' "${argv[7]}" "$yres" "${argv[9]:-p}" >"$lm_case/sys/graphics/fb0/modes"
         printf '%s\n' "${argv[2]}" >"$lm_case/sys/graphics/fb0/bits_per_pixel"
         printf '%s\n' "${argv[3]}" >"$lm_case/sys/graphics/fbcon/rotate"
         rm -f -- "$lm_case/bin/gawk"
@@ -3662,16 +3687,17 @@ EOF
         flock -w 30 "$lm_case/lock" true || broken "${argv[0]}: the job does not end"
         [[ $rc -eq 0 && "$out" == *$'\e'"[$(((argv[6] - 27) / 2 + 1))G<--><testuser>" && "$(grep -c '[█▀▄]' <<<"$out")" -ge 17 ]] || broken "${argv[0]}: login"
         if [[ "${argv[8]}" == - ]]; then
-          cmp -s "$lm_case/blank" "$lm_case/fb0" || broken "${argv[0]}: drawn"
+          cmp -s "$blank" "$lm_case/fb0" || broken "${argv[0]}: drawn"
           continue
         fi
         # The middle of the picture, its first left corner and the end of its last line; then the lines above and below.
-        top=$((argv[5] == 28 ? 0 : 32)) pixels=""
-        for i in $((3072 * (top + 120) + 2 * argv[7])) $((3072 * top)) $((3072 * (top + 288) - 4)); do
+        pixels=""
+        for i in $((stride * (top + 120) + 2 * argv[7])) $((stride * top)) $((stride * (top + height) - 4)); do
           pixels+="$(od -An -tx1 -j "$i" -N 4 "$lm_case/fb0" | tr -d ' ')"
         done
         [[ "$pixels" == "${argv[8]}000000ff000000ff" ]] || broken "${argv[0]}: pixels $pixels"
-        if ! cmp -s -n $((3072 * top)) "$lm_case/blank" "$lm_case/fb0" || ! cmp -s -i $((3072 * (top + 288))) "$lm_case/blank" "$lm_case/fb0"; then
+        if ! cmp -s -n $((stride * top)) "$blank" "$lm_case/fb0" ||
+          ! cmp -s -i $((stride * (top + height))) "$blank" "$lm_case/fb0"; then
           broken "${argv[0]}: outside"
         fi
         # The tip of the logo reaches the last pixel of a line.
@@ -3808,8 +3834,13 @@ lm_backup_blocker_case() (
     fifo)
       mkfifo "$pam/login.lightxdm.bak"
       ;;
-    readonly-pam-dir)
+    readonly-pam-dir | readonly-kwallet-removal)
       cp -- "$pam/login" "$pam/login.lightxdm.bak"
+      if [[ "$kind" == readonly-kwallet-removal ]]; then
+        printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" \
+          "$PAM_KWALLET_AUTH" "$PAM_KWALLET_SESSION" >>"$pam/login"
+        cp -- "$pam/login" "$lm_case/login.before"
+      fi
       chmod 555 "$pam"
       ;;
     legacy)
@@ -3875,9 +3906,9 @@ lm_backup_blocker_case() (
     echo "$kind preview touched state or sudo (rc=$dry_rc sudo=$(cat "$lm_sudo_log") sysctl=$(cat "$sysctl_log") out=$dry_out)"
     return 1
   fi
-  if [[ "$kind" == readonly-pam-dir ]]; then
+  if [[ "$kind" == readonly-* ]]; then
     if [[ $dry_rc -ne 0 ]]; then
-      echo "readonly-pam-dir preview failed (rc=$dry_rc out=$dry_out)"
+      echo "$kind preview failed (rc=$dry_rc out=$dry_out)"
       return 1
     fi
   elif [[ $dry_rc -eq 0 || "$dry_out" != *"Could not read $pam/login.lightxdm.bak"* ]]; then
@@ -3913,16 +3944,16 @@ lm_backup_blocker_case() (
         return 1
       }
       ;;
-    readonly-pam-dir)
-      [[ "$out" == *"Cannot write to $pam"* ]] || {
-        echo "readonly-pam-dir unexpected output (out=$out)"
+    readonly-*)
+      [[ $rc -eq 1 && "$out" == *"Cannot write to $pam"* ]] || {
+        echo "$kind unexpected output (rc=$rc out=$out)"
         return 1
       }
       ;;
   esac
 )
 lm_backup_kinds=(dir fifo legacy no-keyring-dir)
-[[ $EUID -eq 0 ]] || lm_backup_kinds+=(readonly-pam-dir)
+[[ $EUID -eq 0 ]] || lm_backup_kinds+=(readonly-pam-dir readonly-kwallet-removal)
 for lm_backup_kind in "${lm_backup_kinds[@]}"; do
   if lm_backup_out="$(lm_backup_blocker_case "$lm_backup_kind" 2>&1)"; then
     pass "--login-mode password PAM backup/edit-dir precheck ($lm_backup_kind)"
@@ -4183,6 +4214,30 @@ rm -f "$du_case/home/.bash_profile.lightxdm-new"
 cp "$REPO_ROOT/dotfiles/.xinitrc-i3" "$du_case/home/.xinitrc.lightxdm-new"
 cp "$REPO_ROOT/dotfiles/.gpg-agent-gnome" "$du_case/home/.gpg-agent-gnome.lightxdm-new"
 cp "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$du_case/home/$gpg_tty_entry.lightxdm-new"
+
+du_unlink="$du_case/unlink"
+du_x="$du_unlink/home/.xinitrc" du_gpg="$du_unlink/home/.gpg-agent-gnome"
+du_record="$du_unlink/home/.local/state/lightxdm/installed-dotfiles"
+mkdir -p "$du_unlink/bin" "${du_record%/*}"
+cp -- "$du_case/home"/{.xinitrc,.xinitrc.lightxdm-new,.gpg-agent-gnome.lightxdm-new} "$du_unlink/home/"
+du_old="$(sha256sum <"$REPO_ROOT/dotfiles/.xinitrc-xfce")"
+printf '%s  .xinitrc\n' "${du_old%% *}" >"$du_record"
+cat >"$du_unlink/bin/rm" <<'EOF'
+#!/bin/bash
+[[ "${!#}" != "$HOME/.xinitrc.lightxdm-new" ]] || exit 1
+exec /usr/bin/rm "$@"
+EOF
+chmod +x "$du_unlink/bin/rm"
+du_rc=0
+du_out="$(du_case="$du_unlink" PATH="$du_unlink/bin:$PATH" run_du_cmd --dotfile-updates accept 2>&1)" || du_rc=$?
+if [[ $du_rc -ne 1 || "$du_out" == *"Adopted $du_x.lightxdm-new"* ||
+  "$(grep -F '  .xinitrc' "$du_record")" != "${du_old%% *}  .xinitrc" || -e "$du_gpg.lightxdm-new" ]] ||
+  ! cmp -s "$du_x" "$REPO_ROOT/dotfiles/.xinitrc-i3" || ! cmp -s "$du_x" "$du_x.lightxdm-new" ||
+  ! cmp -s "$du_x.lightxdm-edited" "$du_case/home/.xinitrc" || ! cmp -s "$du_gpg" "$REPO_ROOT/dotfiles/.gpg-agent-gnome"; then
+  du_ok=0
+  du_report+=" [failed removal of pending .xinitrc after adoption rc=$du_rc out=$du_out]"
+fi
+
 set +e
 du_acc_out="$(run_du_cmd --dotfile-updates accept 2>&1)"
 du_acc_rc=$?
@@ -4530,6 +4585,28 @@ if [[ $du_upd_diff_rc -ne 0 || "$du_upd_diff_out" != *"-# user custom xinitrc ed
   ! cmp -s "$du_upd_diff/.xinitrc" "$du_upd_diff/xinitrc.before"; then
   du_ok=0
   du_report+=" [update-launcher-diff rc=$du_upd_diff_rc out=$du_upd_diff_out]"
+fi
+
+# The update stages the launcher again. A failed review still ends with the doctor's verdict.
+rm -f -- "$du_upd_diff/.xinitrc.lightxdm-new"
+cat >"$du_upd_root/ok_bin/diff" <<'EOF'
+#!/bin/bash
+if [[ "$3" == "$HOME/.xinitrc" && "$4" == "$HOME/.xinitrc.lightxdm-new" ]]; then
+  echo "Could not compare $4" >&2
+  exit 2
+fi
+exec /usr/bin/diff "$@"
+EOF
+chmod +x "$du_upd_root/ok_bin/diff"
+du_rc=0
+du_out="$(run_du_upd_cmd "$du_upd_diff" "$du_upd_root/ok_bin" --update --dotfile-updates diff 2>&1)" || du_rc=$?
+rm -- "$du_upd_root/ok_bin/diff"
+if [[ $du_rc -ne 1 || -e "$du_upd_diff/.local/state/lightxdm/install-pending" ||
+  "$du_out" != *"Could not compare $du_upd_diff/.xinitrc.lightxdm-new"*"Checking the setup ("*"Doctor: "* ]] ||
+  ! cmp -s "$du_upd_diff/.xinitrc" "$du_upd_diff/xinitrc.before" ||
+  ! cmp -s "$du_upd_diff/.xinitrc.lightxdm-new" "$REPO_ROOT/dotfiles/.xinitrc-i3"; then
+  du_ok=0
+  du_report+=" [failed launcher diff after update rc=$du_rc out=$du_out]"
 fi
 
 # (b) --update --dotfile-updates dismiss keeps the edited file and removes .lightxdm-new
@@ -4990,16 +5067,18 @@ if [[ $sg_cpfail_rc -eq 0 || "$sg_cpfail_out" != *"Failed writing GPG configurat
 fi
 
 # Preserve non-managed lines on update and remove, plus complete unlink when file had only managed block
-printf 'default-cache-ttl 3600\n' >"$sg_conf"
+printf 'default-cache-ttl 3600' >"$sg_conf"
+chmod 640 "$sg_conf"
 set +e
 sg_app_out="$(run_sg_cmd --setup-gpg gnome 2>&1)"
 sg_app_rc=$?
 set -e
-if [[ $sg_app_rc -ne 0 || "$(wc -l <"$sg_case/gpgconf.log")" -ne 4 ]] ||
-  ! grep -Fxq "default-cache-ttl 3600" "$sg_conf" ||
-  ! grep -Fxq "pinentry-program $sg_case/bin/pinentry-gnome3" "$sg_conf"; then
+if [[ $sg_app_rc -ne 0 || "$(stat -c %a "$sg_conf")" != 600 ||
+  "$(wc -l <"$sg_case/gpgconf.log")" -ne $((sg_keep_reloads + 1)) ]] ||
+  ! cmp -s "$sg_conf" <(printf '%s\n' 'default-cache-ttl 3600' "$GPG_CONF_BEGIN" \
+    "pinentry-program $sg_case/bin/pinentry-gnome3" "$GPG_CONF_END"); then
   sg_ok=0
-  sg_report+=" [append rc=$sg_app_rc out=$sg_app_out]"
+  sg_report+=" [append after unterminated setting rc=$sg_app_rc out=$sg_app_out]"
 fi
 
 set +e

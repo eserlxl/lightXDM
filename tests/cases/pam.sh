@@ -1117,6 +1117,21 @@ cp -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/v3"
 cp -- "$pam_tp_dir/v3" "$pam_tp_dir/v3_expected"
 printf '%s\n%s\n' "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" >>"$pam_tp_dir/v3_expected"
 pam_tp_v3_sum="$(sha256sum <"$pam_tp_dir/v3" | awk '{print $1}')"
+cp -a -- "$pam_tp_etc" "$pam_tp_dir/a2_before"
+pam_tp_a2_rc=0
+pam_tp_a2_out="$(STUB_PACMAN_VERSION=2.41.4-1 PAM_TP_SUDO_FAIL='rm -f -- */login.pacnew' \
+  run_pam_tp_install --pam-only --take-pacnew --de i3 2>&1)" || pam_tp_a2_rc=$?
+if [[ $pam_tp_a2_rc -eq 1 && "$pam_tp_a2_out" != *"stopped after replacing"* &&
+  "$pam_tp_a2_out" != *"Replaced $pam_tp_etc/pam.d/login"* &&
+  "$(<"$pam_tp_etc/lightxdm/pam-login-base")" == "$pam_tp_v3_sum" ]] &&
+  cmp -s "$pam_tp_etc/pam.d/login" "$pam_tp_dir/v3_expected" &&
+  cmp -s "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew" "$pam_tp_dir/a2_pre_login" &&
+  cmp -s "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/v3"; then
+  pass "--take-pacnew keeps the committed login and base when removing login.pacnew fails"
+else
+  fail "--take-pacnew failed to remove login.pacnew after commit (rc=$pam_tp_a2_rc out=$pam_tp_a2_out)"
+fi
+cp -a -- "$pam_tp_dir/a2_before/." "$pam_tp_etc/"
 pam_tp_a2_rc=0
 pam_tp_a2_out="$(STUB_PACMAN_VERSION="2.41.4-1" run_pam_tp_install --pam-only --take-pacnew --de i3 2>&1)" || pam_tp_a2_rc=$?
 pam_tp_a2_base="$(cat -- "$pam_tp_etc/lightxdm/pam-login-base" 2>/dev/null || true)"
@@ -2327,7 +2342,8 @@ fi
 # rollback after a failed check) puts the login file, .pacnew, rollback copies and PAM records back while the owner lock
 # is held and leaves no temp file; the same command then completes.
 pam_tp_o_report=""
-for pam_tp_o_seam in publish configure_pam update_install_choices_keyring configure_gnome_session_type term one-signal two-signals failed-check record_login_base; do
+for pam_tp_o_seam in publish configure_pam restore update_install_choices_keyring configure_gnome_session_type \
+  term one-signal two-signals failed-check record_login_base; do
   pam_tp_o_row="$pam_tp_dir/o_$pam_tp_o_seam"
   mkdir -p "$pam_tp_o_row/tmp"
   reset_pam_tp_fixture
@@ -2365,6 +2381,7 @@ for pam_tp_o_seam in publish configure_pam update_install_choices_keyring config
         eval "orig_$(declare -f publish_login_pam_file)"
         publish_login_pam_file() {
           probe
+          [[ "$PAM_TP_FAIL" != restore || "$2" != "$LOGIN_FILE.lightxdm-pre-pacnew" ]] || return 1
           if [[ "$PAM_TP_FAIL" == publish && ! -e "$PAM_TP_MARK" ]]; then
             : >"$PAM_TP_MARK"
             return 1
@@ -2373,6 +2390,7 @@ for pam_tp_o_seam in publish configure_pam update_install_choices_keyring config
         }
         case "$PAM_TP_FAIL" in
           publish) ;;
+          restore) configure_pam() { return 23; } ;;
           term) configure_pam() { probe; kill -s TERM $$; } ;;
           one-signal | two-signals) export PAM_TP_INSTALLER=$$ ;;
           failed-check) export PAM_TP_INSTALLER=$$ PAM_TP_SUDO_CORRUPT=1 ;;
@@ -2394,6 +2412,19 @@ for pam_tp_o_seam in publish configure_pam update_install_choices_keyring config
       ' _ "$REPO_ROOT/install.sh" "${pam_tp_o_args[@]}" </dev/null 2>&1
   )" || pam_tp_o_rc=$?
   pam_tp_o_L="$pam_tp_etc/pam.d/login"
+  if [[ "$pam_tp_o_seam" == restore ]]; then
+    pam_tp_o_prev=("$pam_tp_etc"/pam.d/.lightxdm-pre-pacnew-prev.*)
+    if [[ $pam_tp_o_rc -ne 23 || ${#pam_tp_o_prev[@]} -ne 1 ||
+      "$pam_tp_o_out" != *"restoring it from $pam_tp_o_L.lightxdm-pre-pacnew failed"* ||
+      "$pam_tp_o_out" != *"The earlier rollback copy is kept at ${pam_tp_o_prev[0]}."* ]] ||
+      ! cmp -s "$pam_tp_o_L" "$pam_tp_o_row/new" ||
+      ! cmp -s "$pam_tp_o_L.pacnew" "$pam_tp_o_row/new" ||
+      ! cmp -s "$pam_tp_o_L.lightxdm-pre-pacnew" "$pam_tp_o_row/before/pam.d/login" ||
+      ! cmp -s "${pam_tp_o_prev[0]}" "$pam_tp_o_row/before/pam.d/login.lightxdm-pre-pacnew"; then
+      pam_tp_o_report+=" failed restore after configure_pam: rc=$pam_tp_o_rc out=$pam_tp_o_out;"
+    fi
+    continue
+  fi
   pam_tp_o_problem=""
   [[ $pam_tp_o_rc -eq 1 ]] || pam_tp_o_problem+=" rc=$pam_tp_o_rc"
   pam_tp_o_diff="$(diff -r --no-dereference -- "$pam_tp_o_row/before" "$pam_tp_etc" 2>&1)" || pam_tp_o_problem+=" diff=$pam_tp_o_diff"

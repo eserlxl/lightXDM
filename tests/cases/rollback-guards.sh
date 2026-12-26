@@ -1297,7 +1297,7 @@ assert d["state_files"]["status"] == "remove", d["state_files"]
 
   # 6) Positive controls: confirmed legacy rules, foreign rules, backups, absent markers, symlinks,
   #    and unowned foreign rules retain their preview and live behavior.
-  for ctrl_kind in confirmed-legacy foreign backup-edited absent-unmodified symlink-backup symlink-unmarked; do
+  for ctrl_kind in confirmed-legacy foreign backup-edited absent-unmodified absent-edited symlink-backup symlink-unmarked; do
     ctrl_case="$root/ctrl_${ctrl_kind}"
     dm_blk_setup_case "$ctrl_case"
     ctrl_bin="$fail_bin"
@@ -1322,6 +1322,14 @@ assert d["state_files"]["status"] == "remove", d["state_files"]
         : >"$ctrl_case/49-nopasswd.rules.lightxdm.absent"
         ctrl_want_status="remove"
         ;;
+      absent-edited)
+        ctrl_bin="$sudo_bin"
+        : >"$ctrl_case/49-nopasswd.rules.lightxdm.absent"
+        printf '// administrator edit\n' >>"$ctrl_case/49-nopasswd.rules"
+        cp -- "$ctrl_case/49-nopasswd.rules" "$ctrl_case/rule.before"
+        ctrl_want_status="save-edited-and-remove-absent"
+        ctrl_want_edited="True"
+        ;;
       symlink-backup)
         rm -f -- "$ctrl_case/49-nopasswd.rules"
         ln -s "$POLKIT_RULE_SRC" "$ctrl_case/49-nopasswd.rules"
@@ -1338,20 +1346,23 @@ assert d["state_files"]["status"] == "remove", d["state_files"]
 
     json_rc=0
     json_out="$(run_owner_case "$ctrl_case" "$ctrl_case/missing-dm" "$ctrl_bin" "$ctrl_case/json.err" --dry-run --json)" || json_rc=$?
-    live_rc=0
-    live_out="$(run_owner_case "$ctrl_case" "$ctrl_case/missing-dm" "$ctrl_bin" "$ctrl_case/live.err")" || live_rc=$?
-
-    if [[ $json_rc -ne 0 || -s "$ctrl_case/json.err" || $live_rc -ne 0 ]] ||
+    if [[ $json_rc -ne 0 || -s "$ctrl_case/json.err" || -e "$ctrl_case/49-nopasswd.rules.lightxdm-edited" ]] ||
+      { [[ "$ctrl_kind" == absent-edited ]] && ! cmp -s "$ctrl_case/rule.before" "$ctrl_case/49-nopasswd.rules"; } ||
       ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
 import json, sys
 d = json.loads(sys.argv[1])
 want_status, want_edited = sys.argv[2], sys.argv[3] == "True"
 assert d["warnings"] == [] and d["needs_root"] is False, d
 assert d["polkit"]["status"] == want_status, d["polkit"]
-assert (d["polkit"]["edited_backup"] is not None) is want_edited, d["polkit"]
+assert d["polkit"]["edited_backup"] == (sys.argv[4] if want_edited else None), d["polkit"]
 assert any("Would release machine login ownership" in a for a in d["actions"]), d["actions"]
-' "$json_out" "$ctrl_want_status" "$ctrl_want_edited" ||
-      [[ -e "$ctrl_case/owner/owner-uid" ]] ||
+' "$json_out" "$ctrl_want_status" "$ctrl_want_edited" "$ctrl_case/49-nopasswd.rules.lightxdm-edited"; then
+      printf 'ctrl/%s preview failed: rc=%d err=[%s] json=[%s]\n' "$ctrl_kind" "$json_rc" "$(<"$ctrl_case/json.err")" "$json_out"
+      return 1
+    fi
+    live_rc=0
+    live_out="$(run_owner_case "$ctrl_case" "$ctrl_case/missing-dm" "$ctrl_bin" "$ctrl_case/live.err")" || live_rc=$?
+    if [[ $live_rc -ne 0 || -e "$ctrl_case/owner/owner-uid" ]] ||
       ! cmp -s -- "$ctrl_case/login" "$ctrl_case/login.bak.before"; then
       printf 'ctrl/%s failed: json_rc=%d live_rc=%d err=[%s] out=[%s] json=[%s]\n' \
         "$ctrl_kind" "$json_rc" "$live_rc" "$(<"$ctrl_case/live.err")" "$live_out" "$json_out"
@@ -1370,6 +1381,13 @@ assert any("Would release machine login ownership" in a for a in d["actions"]), 
         ;;
       absent-unmodified)
         [[ ! -e "$ctrl_case/49-nopasswd.rules" && ! -e "$ctrl_case/49-nopasswd.rules.lightxdm.absent" ]] || { printf 'ctrl/absent-unmodified post-state mismatch\n'; return 1; }
+        ;;
+      absent-edited)
+        if [[ -e "$ctrl_case/49-nopasswd.rules" || -e "$ctrl_case/49-nopasswd.rules.lightxdm.absent" ]] ||
+          ! cmp -s "$ctrl_case/rule.before" "$ctrl_case/49-nopasswd.rules.lightxdm-edited"; then
+          printf 'ctrl/absent-edited post-state mismatch\n'
+          return 1
+        fi
         ;;
       symlink-backup)
         [[ -f "$ctrl_case/49-nopasswd.rules" && ! -L "$ctrl_case/49-nopasswd.rules" &&
@@ -1789,6 +1807,11 @@ EOF
       chmod +x "$root/bin/systemctl"
       ;;
     polkit) fault="mv() { [[ \"\${!#}\" != \"\$POLKIT_RULE\" ]] || return 1; command mv \"\$@\"; }" ;;
+    polkit-edit)
+      printf '// administrator edit\n' >>"$rule"
+      cp -- "$rule" "$root/edited"
+      fault="mv() { [[ \"\${!#}\" != \"\$POLKIT_RULE.lightxdm-edited\" ]] || return 23; command mv \"\$@\"; }"
+      ;;
     home) fault='uninstall_home() { return 1; }' ;;
   esac
   seam_paths "$root"
@@ -1811,8 +1834,20 @@ EOF
     echo "stopped $seam: record=$(<"$record") out=$out"
     return 1
   fi
+  if [[ "$seam" == polkit-edit ]] && {
+    [[ $rc -ne 23 || -e "$rule.lightxdm-edited" || ! -f "$root/home/.local/state/lightxdm/installed-dotfiles" ]] ||
+      ! cmp -s "$root/edited" "$rule" || ! cmp -s "$rule.lightxdm.bak" - <<<"// administrator rule" ||
+      ! cmp -s "$REPO_ROOT/dotfiles/.xinitrc-i3" "$root/home/.xinitrc"
+  }; then
+    echo "failed to keep the edited rule and home for retry: rc=$rc out=$out"
+    return 1
+  fi
   rc=0
   out="$(seam_uninstall "")" || rc=$?
+  if [[ "$seam" == polkit-edit ]] && ! cmp -s "$root/edited" "$rule.lightxdm-edited"; then
+    echo "retry did not save the edited rule: rc=$rc out=$out"
+    return 1
+  fi
   if [[ $rc -ne 0 || "$out" != *"Uninstall complete"* || -e "$etc/lightxdm/owner-uid" || -e "$record" || -e "$dropin" ||
     -e "$root/home/.xinitrc" || -e "$root/home/.local/state/lightxdm/installed-dotfiles" ||
     "$(<"$rule")" != "// administrator rule" || -e "$rule.lightxdm.bak" ]] || ! cmp -s -- "$root/stock" "$etc/pam.d/login"; then
@@ -1820,7 +1855,7 @@ EOF
     return 1
   fi
 )
-for seam in "autologin-reload|autologin reload" "polkit|Polkit restore" "home|home cleanup"; do
+for seam in "autologin-reload|autologin reload" "polkit|Polkit restore" "polkit-edit|Polkit edit save" "home|home cleanup"; do
   if [[ $can_unshare -eq 0 && $EUID -ne 0 ]]; then
     skip "uninstall.sh stopped by a failed ${seam#*|} keeps owner-uid and the records it still needs (unshare -r unavailable)"
   elif out="$(uninstall_seam_case "${seam%|*}" 2>&1)"; then

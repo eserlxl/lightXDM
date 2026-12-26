@@ -2323,6 +2323,29 @@ EOF
     echo "combined dry-run failed: rc=$rc sudo=$(<"$sudo_log") out=[$out]"
     return 1
   fi
+  mkdir -p "$home/.config/lightxdm"
+  printf '90\n' >"$window_file"
+  chmod 600 "$window_file"
+  cp -- "$etc/pam.d/login" "$root/login.before"
+  cat >"$bin/mv" <<'EOF'
+#!/usr/bin/env bash
+[[ "${!#}" != "$HOME/.config/lightxdm/crash-window" ]] || exit 1
+exec /usr/bin/mv "$@"
+EOF
+  chmod +x "$bin/mv"
+  rc=0
+  out="$(run_cw --de i3 --no-packages --autostart-delay 5 --crash-window 60 --session-journal on 2>&1)" || rc=$?
+  rm -f -- "$bin/mv"
+  tmp_left="$(find "$home/.config/lightxdm" -maxdepth 1 -name '.crash-window.*')"
+  if [[ $rc -ne 1 || -n "$tmp_left" || "$(stat -c %a -- "$window_file")" != 600 || -e "$journal_file" ||
+    -e "$state/lightxdm/install-choices" || -e "$etc/lightxdm/pam-keyring" || -e "$etc/lightxdm/disabled-display-managers" ]] ||
+    ! grep -Fxq '=> Install stopped during apply_crash_window; already done: copy_dotfiles apply_autostart_delay' <<<"$out" ||
+    ! cmp -s "$window_file" - <<<90 || ! cmp -s "$delay_file" - <<<5 || ! grep -Fxq 'de=i3' "$state/lightxdm/install-pending" ||
+    ! cmp -s "$home/.xinitrc" "$REPO_ROOT/dotfiles/.xinitrc-i3" || ! cmp -s "$etc/pam.d/login" "$root/login.before"; then
+    echo "combined crash-window rename failure: rc=$rc tmp=$tmp_left out=[$out]"
+    return 1
+  fi
+  reset_cw_fixture
   rc=0
   out="$(run_cw --de i3 --no-packages --no-keyring --autostart-delay 5 --crash-window 60 --session-journal on 2>&1)" || rc=$?
   if [[ $rc -ne 0 || ! -f "$home/.bash_profile" || ! -f "$home/.xinitrc" ||

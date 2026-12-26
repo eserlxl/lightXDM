@@ -346,6 +346,18 @@ if [[ $doc_rc -ne 1 || "$doc_out" != *"not executable"* || "$doc_out" != *"chmod
   doctor_ok=0
   doctor_report+=" nonexec-wayland rc=$doc_rc out=[$doc_out];"
 fi
+if [[ $EUID -ne 0 ]]; then
+  : >"$doctor_home/.config/lightxdm/no-autostart"
+  mv "$doctor_nox_bin/startx" "$doctor_dir/startx"
+  doc_rc=0
+  doc_out="$(DOCTOR_PATH="$doctor_nox_bin" run_doctor_cmd --resume-autostart 2>&1)" || doc_rc=$?
+  mv "$doctor_dir/startx" "$doctor_nox_bin/startx"
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"Active launcher fails its check"*"--recover"* ||
+    ! -f "$doctor_home/.config/lightxdm/no-autostart" ]]; then
+    doctor_ok=0
+    doctor_report+=" resume non-executable Wayland launcher rc=$doc_rc out=[$doc_out];"
+  fi
+fi
 
 # Invalid bash syntax in ~/.wayland-session
 reset_doctor_gnome_fixture
@@ -3383,7 +3395,7 @@ import json, os, sys
 tricky_home = sys.argv[1]
 d = json.loads(os.environ["JSON_OUT"])
 assert d["healthy"] is False and d["status"] == "fail"
-assert d["issues"] >= 2
+assert d["issues"] == sum(1 for c in d["checks"] if c["status"] == "fail")
 checks = {c["name"]: c for c in d["checks"]}
 assert len(checks) == len(d["checks"])
 assert tricky_home in checks["Session launcher"]["detail"]
@@ -3392,7 +3404,7 @@ assert checks["getty@tty1.service"]["status"] == "fail"
 PY
 then
   doctor_ok=0
-  doctor_report+=" doc-json-fail rc=$doc_rc err=$(cat "$doctor_dir/doc_js_fail.err") out=[$doc_js_fail];"
+  doctor_report+=" masked-getty-json issues rc=$doc_rc err=$(cat "$doctor_dir/doc_js_fail.err") out=[$doc_js_fail];"
 fi
 
 # Dual missing PAM keyring modules must emit a single unique "PAM keyring module" check in --doctor --json

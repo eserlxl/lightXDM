@@ -301,30 +301,30 @@ PY
     fail "--verify-session tty2 prose (status=$vs_status, out=$vs_output)"
   fi
 
-  set +e
-  vs_output="$(env -u SHELLOPTS SSH_AUTH_SOCK= HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
-    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=3 \
-    LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
-    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty2\nType=wayland\nClass=user' \
-    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
-    bash "$REPO_ROOT/install.sh" --verify-session --json 2>"$vs_dir/json.err")"
-  vs_status=$?
-  set -e
-  if [[ $vs_status -eq 1 && ! -s "$vs_dir/json.err" ]] &&
-    PYTHONDONTWRITEBYTECODE=1 python3 -B - "$vs_output" <<'PY'
+  for vs_tty in tty2 tty10; do
+    vs_status=0
+    vs_output="$(env -u SHELLOPTS SSH_AUTH_SOCK= HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+      PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=3 \
+      LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+      LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT="TTY=$vs_tty"$'\nType=wayland\nClass=user' \
+      KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+      bash "$REPO_ROOT/install.sh" --verify-session --json 2>"$vs_dir/json.err")" || vs_status=$?
+    if [[ $vs_status -eq 1 && ! -s "$vs_dir/json.err" ]] &&
+      PYTHONDONTWRITEBYTECODE=1 python3 -B - "$vs_output" "$vs_tty" <<'PY'
 import json, sys
 d = json.loads(sys.argv[1])
 assert d["ok"] is False and d["status"] == "fail" and d["failures"] == 1, d
-assert d["session"]["tty"] == "tty2" and d["session"]["expected_tty"] == "tty1", d
+assert d["session"]["tty"] == sys.argv[2] and d["session"]["expected_tty"] == "tty1", d
 checks = {c["name"]: c for c in d["checks"]}
 assert checks["tty"]["status"] == "fail" and checks["tty"]["fix"], checks
 assert checks["type"]["status"] == "ok" and checks["keyring"]["status"] == "ok", checks
 PY
-  then
-    pass "--verify-session --json reports tty2 failure with a fix"
-  else
-    fail "--verify-session --json tty2 (status=$vs_status, err=$(cat "$vs_dir/json.err"), out=$vs_output)"
-  fi
+    then
+      pass "--verify-session --json reports $vs_tty failure with a fix"
+    else
+      fail "--verify-session --json $vs_tty (status=$vs_status, err=$(cat "$vs_dir/json.err"), out=$vs_output)"
+    fi
+  done
 
   # 3) x11-vs-wayland mismatch: saved GNOME (wayland) running as x11, and saved XFCE (x11) running as wayland with locked keyring.
   vs_gnome_home="$vs_dir/home-gnome"
@@ -608,15 +608,14 @@ PY
   # 5) Custom .wayland-session template implies wayland and uses saved keyring=kwallet.
   : >"$vs_dir/loginctl.log"
   : >"$ck_dir/busctl.log"
-  set +e
-  vs_output="$(env -u SHELLOPTS SSH_AUTH_SOCK= HOME="$vs_custom_home" XDG_STATE_HOME="$vs_custom_home/state" \
+  vs_sway_cmd=(env -u SHELLOPTS SSH_AUTH_SOCK= HOME="$vs_custom_home" XDG_STATE_HOME="$vs_custom_home/state" \
     PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=6 \
     LOGIN_FILE="$vs_custom_home/no-pam-login" PAM_KEYRING_STATE="$vs_custom_home/no-pam-keyring" \
     LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
     KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
-    bash "$REPO_ROOT/install.sh" --verify-session --json 2>"$vs_dir/json.err")"
-  vs_status=$?
-  set -e
+    bash "$REPO_ROOT/install.sh" --verify-session --json)
+  vs_status=0
+  vs_output="$("${vs_sway_cmd[@]}" 2>"$vs_dir/json.err")" || vs_status=$?
   if [[ $vs_status -eq 0 && ! -s "$vs_dir/json.err" ]] &&
     PYTHONDONTWRITEBYTECODE=1 python3 -B - "$vs_output" <<'PY'
 import json, sys
@@ -629,6 +628,24 @@ PY
     pass "--verify-session infers wayland from a custom .wayland-session template and resolves saved keyring"
   else
     fail "--verify-session custom wayland template (status=$vs_status, err=$(cat "$vs_dir/json.err"), out=$vs_output)"
+  fi
+
+  printf '#!/bin/bash\nexec sway\n' >"$vs_custom_home/.config/lightxdm/.xinitrc-sway"
+  vs_status=0
+  vs_output="$("${vs_sway_cmd[@]}" 2>"$vs_dir/json.err")" || vs_status=$?
+  rm -f "$vs_custom_home/.config/lightxdm/.xinitrc-sway"
+  if [[ $vs_status -eq 1 && ! -s "$vs_dir/json.err" ]] &&
+    PYTHONDONTWRITEBYTECODE=1 python3 -B - "$vs_output" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+checks = {c["name"]: c for c in d["checks"]}
+assert d["failures"] == 1 and checks["type"]["status"] == "fail", d
+assert checks["type"]["detail"] == "cannot resolve saved template for sway" and checks["type"]["fix"], checks
+PY
+  then
+    pass "--verify-session rejects conflicting Sway templates on a Wayland session"
+  else
+    fail "--verify-session conflicting Sway templates (status=$vs_status, err=$(cat "$vs_dir/json.err"), out=$vs_output)"
   fi
 
   # The template of a custom desktop is gone: the start files name the type, not the X11 path of a template that is not there.
@@ -728,34 +745,35 @@ PYTHON
     fail "--verify-session power-off deny prose (status=$vs_status, out=$vs_output)"
   fi
 
-  : >"$vs_dir/pkcheck.log"
-  set +e
-  vs_output="$(env -u SHELLOPTS SSH_AUTH_SOCK= HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
-    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
-    LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
-    LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
-    KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
-    PKCHECK_LOG="$vs_dir/pkcheck.log" PKCHECK_EXIT=2 PKCHECK_OUTPUT="Authorization requires authentication" \
-    bash "$REPO_ROOT/install.sh" --verify-session --json 2>"$vs_dir/json.err")"
-  vs_status=$?
-  set -e
-  if [[ $vs_status -eq 1 && ! -s "$vs_dir/json.err" &&
-    "$vs_output" == *'"ok": false'* &&
-    "$vs_output" == *'"name": "power_off", "status": "fail"'* ]] &&
-    PYTHONDONTWRITEBYTECODE=1 python3 -B - "$vs_output" <<'PY'
+  for vs_pk_exit in 1 2; do
+    : >"$vs_dir/pkcheck.log"
+    vs_status=0
+    vs_output="$(env -u SHELLOPTS SSH_AUTH_SOCK= HOME="$vs_plasma_home" XDG_STATE_HOME="$vs_plasma_home/state" \
+      PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=2 \
+      LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
+      LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
+      KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
+      PKCHECK_LOG="$vs_dir/pkcheck.log" PKCHECK_EXIT="$vs_pk_exit" PKCHECK_OUTPUT="Authorization requires authentication" \
+      bash "$REPO_ROOT/install.sh" --verify-session --json 2>"$vs_dir/json.err")" || vs_status=$?
+    if [[ $vs_status -eq 1 && ! -s "$vs_dir/json.err" &&
+      "$vs_output" == *'"ok": false'* &&
+      "$vs_output" == *'"name": "power_off", "status": "fail"'* ]] &&
+      PYTHONDONTWRITEBYTECODE=1 python3 -B - "$vs_output" "$vs_pk_exit" <<'PY'
 import json, sys
 d = json.loads(sys.argv[1])
 assert d["ok"] is False and d["status"] == "fail" and d["failures"] == 1, d
 checks = {c["name"]: c for c in d["checks"]}
 assert checks["power_off"]["status"] == "fail", checks
-assert "pkcheck exited 2" in checks["power_off"]["detail"] and "Authorization requires authentication" in checks["power_off"]["detail"], checks
+assert f"pkcheck exited {sys.argv[2]}" in checks["power_off"]["detail"], checks
+assert "Authorization requires authentication" in checks["power_off"]["detail"], checks
 assert "docs/polkit-support.md" in checks["power_off"]["fix"], checks
 PY
-  then
-    pass "--verify-session --json reports power_off fail when pkcheck denies power-off"
-  else
-    fail "--verify-session --json power-off deny (status=$vs_status, err=$(cat "$vs_dir/json.err"), out=$vs_output)"
-  fi
+    then
+      pass "--verify-session --json reports power_off fail when pkcheck denies power-off (exit $vs_pk_exit)"
+    else
+      fail "--verify-session --json power-off deny with pkcheck exit $vs_pk_exit (status=$vs_status, err=$(cat "$vs_dir/json.err"), out=$vs_output)"
+    fi
+  done
 
   : >"$vs_dir/pkcheck.log"
   set +e

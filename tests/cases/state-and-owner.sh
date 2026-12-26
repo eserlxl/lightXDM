@@ -3551,17 +3551,19 @@ PY
     [[ "$out" == *$'\n'"$checking"$'\n'"$doctor" ]]
   }
 
-  new_machine yes
-  # An update that needs sudo for a record asks for the password once all the same.
-  [[ $can_unshare -eq 0 ]] || chmod 000 -- "$c/etc/lightxdm/pam-keyring"
-  on_terminal $'y\n' --update
-  if [[ $rc -ne 0 || "$out" != *"$asked"*$'\n'"=> Updating with the saved choices: "*"=> Machine login owner: UID $EUID (testuser)."* ||
-    "$out" == *"To adopt the shared configuration"* || "$out" == *"$skipped"* || "$(<"$c/etc/lightxdm/owner-uid")" != "$EUID" ]] ||
-    [[ "$(<"$c/sudo.log")" != $'-v\n'*"/install.sh --set-owner testuser"$'\n'* || "$(grep -cx -e -v "$c/sudo.log")" -ne 1 ]] ||
-    grep -qxF -- "$old_line" "$c/etc/pam.d/login" || ! grep -qxF -- "$new_line" "$c/etc/pam.d/login" || ! ends_with_check; then
-    echo "yes: rc=$rc out=$out doctor=$doctor login=$(<"$c/etc/pam.d/login")"
-    return 1
-  fi
+  for answer in y yes; do
+    new_machine "$answer"
+    # An update that needs sudo for a record asks for the password once all the same.
+    [[ $can_unshare -eq 0 ]] || chmod 000 -- "$c/etc/lightxdm/pam-keyring"
+    on_terminal "$answer"$'\n' --update
+    if [[ $rc -ne 0 || "$out" != *"$asked"*$'\n'"=> Updating with the saved choices: "*"=> Machine login owner: UID $EUID (testuser)."* ||
+      "$out" == *"To adopt the shared configuration"* || "$out" == *"$skipped"* || "$(<"$c/etc/lightxdm/owner-uid")" != "$EUID" ]] ||
+      [[ "$(<"$c/sudo.log")" != $'-v\n'*"/install.sh --set-owner testuser"$'\n'* || "$(grep -cx -e -v "$c/sudo.log")" -ne 1 ]] ||
+      grep -qxF -- "$old_line" "$c/etc/pam.d/login" || ! grep -qxF -- "$new_line" "$c/etc/pam.d/login" || ! ends_with_check; then
+      echo "owner answer $answer: rc=$rc out=$out doctor=$doctor login=$(<"$c/etc/pam.d/login")"
+      return 1
+    fi
+  done
   on_terminal $'y\n' --update --dotfile-updates diff
   if [[ $rc -ne 0 || "$out" == *"$asked"* || "$out" != *"No pending *.lightxdm-new dotfile updates found."* ]] || ! ends_with_check; then
     echo "a recorded owner: rc=$rc out=$out doctor=$doctor"

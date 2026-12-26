@@ -100,10 +100,10 @@ else
 fi
 
 # 77c: foreign regular files and symlinks are backed up and removed from the startup path
-for wl_foreign_kind in regular symlink; do
+for wl_foreign_kind in regular symlink write-failure; do
   wl_sw_foreign="$wl_switch_dir/home_foreign_$wl_foreign_kind"
   mkdir -p "$wl_sw_foreign"
-  if [[ "$wl_foreign_kind" == regular ]]; then
+  if [[ "$wl_foreign_kind" != symlink ]]; then
     printf '#!/bin/bash\nexec sway\n' >"$wl_sw_foreign/.wayland-session"
     chmod 755 "$wl_sw_foreign/.wayland-session"
   else
@@ -112,6 +112,27 @@ for wl_foreign_kind in regular symlink; do
     ln -s "$wl_switch_dir/plasma-target" "$wl_sw_foreign/.wayland-session"
   fi
   cp -L "$wl_sw_foreign/.wayland-session" "$wl_sw_foreign/wayland.expected"
+  if [[ "$wl_foreign_kind" == write-failure ]]; then
+    wl_start="$wl_sw_foreign/.wayland-session"
+    cp "$REPO_ROOT/dotfiles/.wayland-session-plasma" "$wl_start.lightxdm-new"
+    status=0
+    output="$(
+      export HOME="$wl_sw_foreign" USER=testuser
+      # shellcheck disable=SC2317,SC2329  # called by write_dotfile
+      mv() { [[ "${!#}" != "$HOME/.xinitrc" ]] && command mv "$@"; }
+      copy_dotfiles lxqt 2>&1
+    )" || status=$?
+    if [[ $status -eq 1 && "$output" == *"Could not write $wl_sw_foreign/.xinitrc"* &&
+      "$(stat -c %a "$wl_start")" == 755 && ! -e "$wl_start.lightxdm.bak" && ! -e "$wl_start.lightxdm.absent" &&
+      ! -e "$wl_sw_foreign/.xinitrc" && ! -e "$wl_sw_foreign/.xinitrc.lightxdm.absent" ]] &&
+      cmp -s "$wl_start" "$wl_sw_foreign/wayland.expected" &&
+      cmp -s "$wl_start.lightxdm-new" "$REPO_ROOT/dotfiles/.wayland-session-plasma"; then
+      pass "copy_dotfiles lxqt keeps the Wayland launcher and pending update when writing .xinitrc fails"
+    else
+      fail "copy_dotfiles lxqt after a failed .xinitrc write (status=$status, output=$output)"
+    fi
+    continue
+  fi
   wl_sw_foreign_out="$(
     export HOME="$wl_sw_foreign"
     export USER="testuser"
@@ -1074,6 +1095,10 @@ fi
 if [[ "${1:-}" == -v ]]; then
   exit 0
 fi
+if [[ -n "${PRESUDO_FAIL_OWNER:-}" && "$1" == mv && "${!#}" == "$MACHINE_OWNER_FILE" ]]; then
+  cp -- "$HOME/.local/state/lightxdm/install-pending" "$PRESUDO_FAIL_OWNER"
+  exit 1
+fi
 IFS=: read -r -a priv_files <<<"${PRESUDO_PRIV_FILES:-}"
 locked_files=()
 for f in "${priv_files[@]}"; do
@@ -1194,6 +1219,19 @@ EOF
   out="$(run_case "$c" "" "$c/units" "" --dry-run --de xfce --no-packages 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" != *"would assign testuser (UID $EUID)"* || -s "$sudo_log" || -e "$c/etc/lightxdm" ]]; then
     echo "p5 dry-run: rc=$rc sudo=$(<"$sudo_log") out=$out"
+    return 1
+  fi
+  local failed="$root/failed_owner"
+  cp -a -- "$c" "$failed"
+  rc=0
+  out="$(PRESUDO_FAIL_OWNER="$failed/pending" run_case "$failed" "" "$failed/units" "" --de xfce --no-packages 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || -e "$failed/etc/lightxdm/owner-uid" || -e "$failed/home/.xinitrc" ||
+    -e "$failed/home/.bash_profile" || -e "$failed/home/.local/state/lightxdm/install-choices" ]] ||
+    compgen -G "$failed/etc/lightxdm/.owner-uid.*" >/dev/null ||
+    ! grep -Fxq 'de=xfce' "$failed/pending" || ! grep -Fxq 'update=0' "$failed/pending" ||
+    ! cmp -s "$failed/pending" "$failed/home/.local/state/lightxdm/install-pending" ||
+    ! cmp -s "$failed/etc/pam.d/login" "$TMP_DIR/gnome-original"; then
+    echo "first install with failed owner-uid rename: rc=$rc sudo=$(<"$sudo_log") out=$out"
     return 1
   fi
   rc=0
@@ -1515,6 +1553,15 @@ else
   fail "GNOME dry-run missing session line (status=$status, output=$output)"
 fi
 
+gnome_tab_rules='s/^session    include      system-local-login$/session\tinclude system-local-login\nsession optional pam_limits.so/'
+sed "$gnome_tab_rules" "$TMP_DIR/gnome-original" >"$LOGIN_FILE"
+sed "$gnome_tab_rules" "$TMP_DIR/gnome-expected" >"$TMP_DIR/gnome-tab-expected"
+if configure_gnome_session_type gnome "$gnome_user" 2>/dev/null && cmp -s "$LOGIN_FILE" "$TMP_DIR/gnome-tab-expected"; then
+  pass "GNOME inserts its PAM block before a tab-separated session include"
+else
+  fail "GNOME PAM block before a tab-separated session include"
+fi
+
 # Preserve whitespace and a missing final newline, including with a -session entry.
 gnome_locales=(C)
 ! tr_locale_available || gnome_locales+=(tr_TR.UTF-8)
@@ -1574,6 +1621,7 @@ case "$PAM_FAULT:$cmd" in
     [[ "${@: -2:1}" == "${LOGIN_FILE}.lightxdm.bak" ]] || exec /usr/bin/cp "$@"
     head -c 9 -- "${LOGIN_FILE}.lightxdm.bak" >"$dest" || exit 1
     ;;
+  attributes:cp) [[ "$1" == --attributes-only ]] || exec /usr/bin/cp "$@" ;;
   rename:mv)
     [[ "$dest" == "$PAM_TARGET" ]] || exec /usr/bin/mv "$@"
     dest="${@: -2:1}"
@@ -1629,6 +1677,7 @@ for pam_op in gnome keyring restore edited; do
       pam_faults=(config stage rename)
       ;;
     keyring)
+      pam_faults=(stage attributes rename)
       cp -p "$pam_target" "${LOGIN_FILE}.lightxdm.bak"
       printf '%s\n%s' "$PAM_KWALLET_AUTH" "$PAM_KWALLET_SESSION" >>"$pam_target"
       printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" >>"$pam_publish/expected"
@@ -1658,6 +1707,7 @@ for pam_op in gnome keyring restore edited; do
     output="$(run_pam_publish "$pam_op" "$pam_fault" 2>&1)" || status=$?
     pam_stage="$(cat "$pam_publish/fault-path")"
     if [[ $status -ne 0 && -L "$LOGIN_FILE" &&
+      ( "$pam_fault" != attributes || ( $status -eq 1 && "$output" == *"could not update $LOGIN_FILE."* ) ) &&
       "$pam_stat" == "$(stat -c '%i %u %g %a %y %z' -- "$LOGIN_FILE" "$pam_target")" ]] &&
       cmp -s "$LOGIN_FILE" "$pam_publish/before" && cmp -s "${LOGIN_FILE}.lightxdm.bak" "$pam_expected_backup" &&
       { [[ "$pam_fault" == config && ! -e "$GNOME_SESSION_TYPE_DEST" ]] ||

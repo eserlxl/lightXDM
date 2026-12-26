@@ -693,6 +693,11 @@ export SSH_AUTH_SOCK="/tmp/gnome-gpg-ssh.sock"
 echo "gpg-agent-gnome|${XDG_CURRENT_DESKTOP-<unset>}" >>"$XINITRC_LOG"
 EOF
 
+cat >"$xinit_d/40-disabled.sh" <<'EOF'
+echo "sourced disabled xinitrc.d/40-disabled.sh" >&2
+exit 1
+EOF
+chmod 644 "$xinit_d/40-disabled.sh"
 cat >"$xinit_d/50-test.sh" <<'EOF'
 #!/usr/bin/env bash
 export SSH_AUTH_SOCK="/tmp/xinitrcd-ssh.sock"
@@ -3372,6 +3377,22 @@ assert d["warnings"] == [], d["warnings"]
 assert any("Would restore" in a for a in d["actions"]), d["actions"]
 ' "$ml_preview_json"; then
     ml_valid_ok=0
+  fi
+
+  if [[ "$login_state" == missing ]]; then
+    ml_live_rc=0
+    # shellcheck disable=SC2016  # expand inside the child shell sourcing uninstall.sh
+    ml_live_out="$("${ml_env[@]}" bash -c '
+      source "$1/uninstall.sh"
+      publish_login_pam_file() { return 1; }
+      uninstall_login_pam 0 "$(login_pam_backup)"
+    ' _ "$REPO_ROOT" 2>&1)" || ml_live_rc=$?
+    if [[ $ml_live_rc -eq 1 && "$ml_live_out" == *"Restoring $ml_login from backup"* &&
+      ! -e "$ml_login" && ! -L "$ml_login" ]] && cmp -s "$ml_backup" "$ml_expected"; then
+      pass "uninstall.sh reports a failed restore of a missing login and keeps the valid backup"
+    else
+      fail "uninstall.sh failed restore of a missing login (rc=$ml_live_rc out=$ml_live_out)"
+    fi
   fi
 
   ml_live_rc=0

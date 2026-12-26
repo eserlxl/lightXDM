@@ -515,8 +515,18 @@ if [[ $doc_rc -ne 1 ||
   doctor_diag_report+=" custom-kwallet-pacnew rc=$doc_rc out=[$doc_out];"
 fi
 
+rm -f "$doctor_etc/pam.d/login.pacnew"
+: >"$doctor_root/usr/lib/security/pam_kwallet5.so"
+doc_rc=0
+doc_out="$(run_doctor_cmd --fix --dry-run 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 0 || "$doc_out" != *"$PAM_KWALLET_AUTH"* || "$doc_out" != *"$PAM_KWALLET_SESSION"* ||
+  "$doc_out" != *"record: $doctor_etc/lightxdm/pam-keyring (kwallet)"* || "$doc_out" == *"pam_gnome_keyring.so"* ]]; then
+  doctor_diag_ok=0
+  doctor_diag_report+=" custom-kwallet-fix-preview rc=$doc_rc out=[$doc_out];"
+fi
+
 # 2) Partial kwallet PAM lines without pam-keyring state file still include --keyring kwallet for custom id
-rm -f "$doctor_etc/pam.d/login.pacnew" "$doctor_etc/lightxdm/pam-keyring"
+rm -f "$doctor_root/usr/lib/security/pam_kwallet5.so" "$doctor_etc/lightxdm/pam-keyring"
 cat >"$doctor_etc/pam.d/login" <<'EOF'
 #%PAM-1.0
 auth       include      system-local-login

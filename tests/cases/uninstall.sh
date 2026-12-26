@@ -1510,6 +1510,28 @@ for bad_backup in directory unreadable; do
   fi
   write_stock_login
 done
+
+# Another writer can publish a backup between the existence check and the rename.
+pam_race_bin="$TMP_DIR/pam_race_bin"
+mkdir -p "$pam_race_bin"
+cat >"$pam_race_bin/mv" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${!#}" == "$LOGIN_FILE.lightxdm.bak" ]]; then
+  printf '# earlier login\n' >"${!#}"
+fi
+exec /usr/bin/mv "$@"
+EOF
+chmod +x "$pam_race_bin/mv"
+status=0
+output="$(PATH="$pam_race_bin:$PATH" configure_pam plasma 2>&1)" || status=$?
+if [[ $status -ne 0 ]] && cmp -s "$LOGIN_FILE.lightxdm.bak" - <<<"# earlier login" &&
+  cmp -s "$LOGIN_FILE" - <<<"$stock_login"; then
+  pass "configure_pam keeps a competing backup and leaves login unchanged"
+else
+  fail "configure_pam competing backup (status=$status, output=$output)"
+fi
+rm -f -- "$LOGIN_FILE.lightxdm.bak"
+write_stock_login
 configure_pam "plasma" 2>/dev/null
 configure_pam "plasma" 2>/dev/null
 configure_pam "gnome" 2>/dev/null
@@ -1862,26 +1884,46 @@ restore_fail_home="$TMP_DIR/home_restore_fail"
 mkdir -p "$restore_fail_home"
 cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$restore_fail_home/.bash_profile"
 printf '# original profile\n' >"$restore_fail_home/.bash_profile.lightxdm.bak"
-restore_fail_rc=0
 # shellcheck disable=SC2016  # expand inside the child shell
-restore_fail_out="$(HOME="$restore_fail_home" TARGET_HOME="$restore_fail_home" bash -ec '
+restore_fail_script='
   source "$1/uninstall.sh"
+  dest="$HOME/$2"
   mv() {
-    if [[ "${!#}" == "$HOME/.bash_profile" ]]; then
-      echo "mv: simulated backup rename failure" >&2
+    if [[ "${!#}" == "$dest" ]]; then
+      echo "mv: simulated rename failure at $dest" >&2
       return 1
     fi
     command mv "$@"
   }
-  cleanup_home_dotfiles
-' _ "$REPO_ROOT" 2>&1)" || restore_fail_rc=$?
-if [[ $restore_fail_rc -eq 1 && "$restore_fail_out" == *"mv: simulated backup rename failure"* &&
+  cleanup_home_dotfiles 0 --with-state
+'
+restore_fail_rc=0
+restore_fail_out="$(HOME="$restore_fail_home" TARGET_HOME="$restore_fail_home" \
+  bash -ec "$restore_fail_script" _ "$REPO_ROOT" .bash_profile 2>&1)" || restore_fail_rc=$?
+if [[ $restore_fail_rc -eq 1 && "$restore_fail_out" == *"mv: simulated rename failure"* &&
   -f "$restore_fail_home/.bash_profile.lightxdm.bak" &&
   "$(<"$restore_fail_home/.bash_profile.lightxdm.bak")" == "# original profile" ]] &&
   cmp -s -- "$REPO_ROOT/dotfiles/.bash_profile" "$restore_fail_home/.bash_profile"; then
   pass "uninstall keeps the installed profile and its backup when the restore rename fails"
 else
   fail "uninstall failed-rename preservation (status=$restore_fail_rc, files=$(ls -A "$restore_fail_home"), output=$restore_fail_out)"
+fi
+
+restore_state="$restore_fail_home/.local/state/lightxdm"
+mkdir -p "$restore_state"
+printf 'de=i3\n' >"$restore_state/install-choices"
+printf '# edited profile\n' >"$restore_fail_home/.bash_profile"
+restore_fail_rc=0
+restore_fail_out="$(HOME="$restore_fail_home" TARGET_HOME="$restore_fail_home" \
+  bash -ec "$restore_fail_script" _ "$REPO_ROOT" .bash_profile.lightxdm-edited 2>&1)" || restore_fail_rc=$?
+if [[ $restore_fail_rc -eq 1 && "$restore_fail_out" == *"mv: simulated rename failure"* &&
+  "$restore_fail_out" != *"Restoring $restore_fail_home/.bash_profile"* ]] &&
+  cmp -s "$restore_fail_home/.bash_profile" - <<<"# edited profile" &&
+  cmp -s "$restore_fail_home/.bash_profile.lightxdm.bak" - <<<"# original profile" &&
+  cmp -s "$restore_state/install-choices" - <<<"de=i3"; then
+  pass "uninstall keeps both profiles and state if saving the edited profile fails"
+else
+  fail "uninstall failed to save edited profile (status=$restore_fail_rc, output=$restore_fail_out)"
 fi
 
 # Case 21: uninstall.sh removes lightXDM dotfiles when no prior backup existed
@@ -4765,7 +4807,7 @@ sys.exit(0 if ok and m["fail"] == [] and "Would remove %s." % m["state_file"] in
     fi
   done
   mkdir -p "$(dirname -- "$DM_STATE_FILE")"
-  printf '%s\n' sddm.service >"$DM_STATE_FILE"
+  printf '%s' sddm.service >"$DM_STATE_FILE"
 
   : >"$STUB_LOG"
   set +e
@@ -4778,7 +4820,7 @@ sys.exit(0 if ok and m["fail"] == [] and "Would remove %s." % m["state_file"] in
     "$output" != *"Changes will take effect at the next login or reboot."* ]]; then
     pass "uninstall.sh enables only recorded display managers and removes state"
   else
-    fail "uninstall.sh display manager restore (status=$status, log=$log_content, output=$output)"
+    fail "uninstall.sh sddm.service without a final newline (status=$status, log=$log_content, output=$output)"
   fi
 
   : >"$STUB_LOG"
