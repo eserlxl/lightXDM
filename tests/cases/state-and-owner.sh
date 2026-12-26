@@ -712,6 +712,7 @@ else
 fi
 
 # DM_STATE_FILE and install-choices resist symlinks, strict umask 077, and missing trailing newlines.
+write_stock_login
 dm_safe_dir="$TMP_DIR/dm_choices_safety"
 mkdir -p "$dm_safe_dir/bin" "$dm_safe_dir/target_dir"
 cat >"$dm_safe_dir/bin/systemctl" <<'EOF'

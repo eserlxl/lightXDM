@@ -1655,6 +1655,7 @@ fi
 stale_dm_target_case() (
   local dir="$TMP_DIR/stale-dm-target" out dm_env
   mkdir -p "$dir/bin" "$dir/etc" "$dir/units" || return 1
+  write_stock_login "$dir/login"
   printf '[Service]\nExecStart=/usr/bin/sddm\n' >"$dir/units/sddm.service"
   printf '%s\n' "sddm.service"$'\t'"$dir/gone/sddm.service" greetd.service >"$dir/dm-state"
   printf 'enabled\n' >"$dir/unit-state"
@@ -1669,7 +1670,7 @@ case "$1:${2:-}" in
 esac
 EOF
   chmod +x "$dir/bin/sudo" "$dir/bin/systemctl"
-  dm_env=(PATH="$dir/bin:$PATH" DM_STATE_FILE="$dir/dm-state" SYSTEMD_UNIT_DIRS="$dir/etc:$dir/units"
+  dm_env=(PATH="$dir/bin:$PATH" LOGIN_FILE="$dir/login" DM_STATE_FILE="$dir/dm-state" SYSTEMD_UNIT_DIRS="$dir/etc:$dir/units"
     DISPLAY_MANAGER_LINK="$dir/etc/display-manager.service")
   # shellcheck disable=SC2016 # inner shell expands variables
   out="$(env "${dm_env[@]}" bash -c 'source "$1/install.sh" && record_and_disable_unit sddm.service 0' _ "$REPO_ROOT" 2>&1)" ||

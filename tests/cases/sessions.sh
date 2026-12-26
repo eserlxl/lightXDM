@@ -3547,6 +3547,46 @@ for spec in "${de_pkg_specs[@]}"; do
   fi
 done
 
+for login_case in empty missing no-auth preview missing-preview fix fix-preview stock autologin; do
+  handover="$TMP_DIR/no-kr-$login_case"
+  mkdir -p "$handover/home" "$handover/getty.d"
+  : >"$STUB_LOG"
+  handover_args=(--de i3 --no-keyring --no-packages)
+  problem=empty
+  [[ $login_case == missing* ]] || : >"$handover/login"
+  case "$login_case" in
+    missing*) problem=missing ;;
+    no-auth)
+      echo 'session include system-local-login' >"$handover/login"
+      problem="missing an active authentication rule"
+      ;;
+    fix*)
+      mkdir -p "$handover/home/.local/state/lightxdm"
+      printf 'de=i3\nno_keyring=1\n' >"$handover/home/.local/state/lightxdm/install-choices"
+      handover_args=(--fix --de i3)
+      ;;
+    stock) write_stock_login "$handover/login" ;;
+    autologin) echo 'ExecStart=-/usr/bin/agetty --autologin testuser %I' >"$handover/getty.d/lightxdm-autologin.conf" ;;
+  esac
+  [[ $login_case != *preview ]] || handover_args+=(--dry-run)
+  status=0
+  output="$(env HOME="$handover/home" USER=testuser PATH="$sudo_pw_dir:$dr_bin:$PATH" LOGIN_FILE="$handover/login" \
+    DM_STATE_FILE="$handover/state/disabled" AUTOLOGIN_DROPIN_DIR="$handover/getty.d" \
+    bash "$REPO_ROOT/install.sh" "${handover_args[@]}" 2>&1)" || status=$?
+  log_content="$(cat "$STUB_LOG")"
+  if [[ $login_case == stock || $login_case == autologin ]]; then
+    if [[ $status -eq 0 && "$log_content" == *"systemctl disable sddm.service"* ]]; then
+      pass "--no-keyring allows display manager handover ($login_case)"
+      continue
+    fi
+  elif [[ $status -eq 1 && "$output" == *" $problem"* && "$log_content" != *"systemctl disable"* &&
+    ! -e "$handover/state/disabled" ]]; then
+    pass "unusable login stops display manager handover ($login_case)"
+    continue
+  fi
+  fail "display manager handover ($login_case) (status=$status, log=$log_content, output=$output)"
+done
+
 no_kr_specs=(
   "detected-i3|i3|--no-keyring|i3 xterm dex polkit-gnome|.gpg-agent-gnome"
   "de-lxqt|lxqt|--no-keyring --de lxqt|lxqt xdg-utils lxterminal lxqt-policykit|.gpg-agent-gnome"

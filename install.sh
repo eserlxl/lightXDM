@@ -894,6 +894,8 @@ Options:
                     ~/.config/lightxdm/no-autostart when present, else this boot's last 50 lines
                     (use alone, without sudo; refuses root; 0=printed, 1=no source or unsafe path)
   --no-keyring      skip keyring packages and keyring PAM lines (use with autologin)
+                    For TTY1 password login, installation and --fix still require an authentication rule
+                    in /etc/pam.d/login before disabling a display manager.
   --autologin       also log in on TTY1 without a password (requires --no-keyring)
   --password-login  remove lightXDM's TTY1 autologin override and verify password login before configuring PAM
                     (with --no-keyring, remove lightXDM's keyring PAM setup)

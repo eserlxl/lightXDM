@@ -75,6 +75,7 @@ else
 fi
 
 # disable_display_managers queries systemctl list-unit-files once, ignores failures cleanly, and matches exact ${dm}.service tokens.
+write_stock_login
 dm_exact_dir="$TMP_DIR/dm_exact_match"
 rm -rf "$dm_exact_dir"
 mkdir -p "$dm_exact_dir/bin"

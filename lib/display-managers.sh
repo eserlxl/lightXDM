@@ -198,6 +198,18 @@ record_and_disable_unit() {
     log "Refusing to disable $unit because systemctl link cannot restore $unit_link -> $unit_linked."
     return 1
   fi
+  if [[ "${install_login:-}" != --autologin ]] && ! check_active_autologin_dropin >/dev/null; then
+    local LOGIN_PATH_STATE=live LOGIN_PATH_REASON="" auth_preview
+    [[ "${2:-0}" != 1 ]] || inspect_login_pam_path 1
+    case "$LOGIN_PATH_STATE" in
+      live) require_login_pam_file && check_login_pam_auth 0 || return 1 ;;
+      missing) printf 'PAM authentication: %s\n  missing (installation would stop)\n' "$LOGIN_FILE"; return 1 ;;
+      invalid) log "ERROR: $LOGIN_PATH_REASON; lightXDM will not create it."; return 1 ;;
+      needs-root) printf 'PAM authentication: %s\n  unknown (needs root)\n' "$LOGIN_FILE" ;;
+      ok) auth_preview="$(check_login_pam_auth 1)" ||
+        { printf 'PAM authentication: %s\n%s\n' "$LOGIN_FILE" "$auth_preview"; return 1; } ;;
+    esac
+  fi
   if [[ "${2:-0}" == 1 ]]; then
     if [[ $linked_rc -eq 0 ]]; then
       printf 'Display manager: %s (its linked unit file is linked back after the disable: sudo systemctl link -- %q)\n' "$unit" "$unit_linked"
