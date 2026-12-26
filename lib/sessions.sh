@@ -1378,7 +1378,7 @@ check_template_syntax() {
   [[ -r "$template" ]] || return 0
   local first_line="" parse_error
   IFS= read -r first_line < "$template" || true
-  if [[ "$first_line" =~ ^('#!/bin/bash'|'#!/usr/bin/bash'|'#!/usr/bin/env bash')[[:blank:]]*$ ]]; then
+  if [[ "$first_line" =~ ^'#!'((/usr)?/bin/|/usr/bin/env[[:blank:]]+(-S[[:blank:]]+)?)bash([[:blank:]]|$) ]]; then
     # Templates may enable extglob before using it; -n never runs that shopt, so enable it here.
     if ! parse_error="$(bash -O extglob -n -- "$template" 2>&1)"; then
       log "Invalid Bash syntax in $template: ${parse_error//$'\n'/ }"
@@ -1415,6 +1415,16 @@ check_session_commands() {
   local template="$1" base="${1##*/}" session_line session_command package="" install_package=""
   if [[ ! -r "$template" ]]; then
     log "Cannot read $template; fix its permissions and re-run."
+    return 1
+  fi
+  local line has_command=0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
+    has_command=1
+    break
+  done < "$template"
+  if [[ $has_command -eq 0 ]]; then
+    log "No session command in $template."
     return 1
   fi
   if [[ "$base" != .wayland-session && "$base" != .wayland-session-* ]]; then

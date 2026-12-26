@@ -134,15 +134,21 @@ done
 # Check the selected user template's last exec line without evaluating shell expressions.
 startup_home="$TMP_DIR/startup_home"
 mkdir -p "$startup_home/.config/lightxdm"
-for startup_template_case in last-exec missing-session no-exec expression path missing-path builtin nonexec local-bin; do
+for startup_template_case in last-exec missing-session no-exec comment-only expression \
+  path missing-path builtin nonexec local-bin; do
   missing_command=""
+  startup_refusal=""
   case "$startup_template_case" in
     last-exec) startup_template=$'exec lightxdm-missing-session\nexec startxfce4 --example' ;;
     missing-session)
       startup_template=$'exec startxfce4\nexec lightxdm-missing-session --example'
       missing_command=lightxdm-missing-session
       ;;
-    no-exec) startup_template='# No exec line' ;;
+    no-exec) startup_template='startxfce4 --example' ;;
+    comment-only)
+      startup_template=$'#!/bin/bash\n \t\n  # No exec line'
+      startup_refusal="No session command in $startup_home/.config/lightxdm/.xinitrc-xfce."
+      ;;
     expression)
       # shellcheck disable=SC2016  # a literal shell expression in the template, not expanded here
       startup_template='exec "$SESSION"'
@@ -170,6 +176,9 @@ for startup_template_case in last-exec missing-session no-exec expression path m
       startup_template='exec mapfile'
       ;;
   esac
+  if [[ -n "$missing_command" ]]; then
+    startup_refusal="Missing command: $missing_command. Install your session"
+  fi
   printf '%s' "$startup_template" >"$startup_home/.config/lightxdm/.xinitrc-xfce"
   : >"$STUB_LOG"
   set +e
@@ -180,10 +189,9 @@ for startup_template_case in last-exec missing-session no-exec expression path m
   status=$?
   set -e
   log_content="$(cat "$STUB_LOG")"
-  if [[ -z "$missing_command" && $status -eq 0 && "$log_content" == $'sudo -v\ncopy_dotfiles xfce\nconfigure_pam xfce\ndisable_display_managers' &&
+  if [[ -z "$startup_refusal" && $status -eq 0 && "$log_content" == $'sudo -v\ncopy_dotfiles xfce\nconfigure_pam xfce\ndisable_display_managers' &&
       "$output" == *"lightXDM install complete!"* ]] ||
-    [[ -n "$missing_command" && $status -eq 1 && "$log_content" == "sudo -v" &&
-      "$output" == *"Missing command: $missing_command. Install your session"* &&
+    [[ -n "$startup_refusal" && $status -eq 1 && "$log_content" == "sudo -v" && "$output" == *"$startup_refusal"* &&
       "$output" == *"Install stopped during check_session_commands; already done: none"* ]]; then
     pass "main checks the selected template's session command ($startup_template_case)"
   else
@@ -203,7 +211,8 @@ for syntax_session_type in x11 wayland; do
   fi
   # shellcheck disable=SC2016  # expand inside the child shell
   syntax_template_body=$'printf executed > "$HOME/template-executed"\nif true; then\nexec dwm'
-  for syntax_shebang in '#!/bin/bash' '#!/usr/bin/bash' '#!/usr/bin/env bash' '#!/bin/bash   '; do
+  for syntax_shebang in '#!/bin/bash' '#!/usr/bin/bash' '#!/usr/bin/env bash' '#!/bin/bash   ' \
+    '#!/bin/bash -l' '#!/usr/bin/env -S bash -e'; do
     printf '%s\n' "$syntax_shebang" "$syntax_template_body" >"$syntax_template"
     set +e
     # shellcheck disable=SC2016  # expand inside the child shell
@@ -269,8 +278,7 @@ for syntax_session_type in x11 wayland; do
   output="$(HOME="$syntax_home" bash -c 'source "$1/install.sh"; check_template_syntax "$2"' bash "$REPO_ROOT" "$syntax_template" 2>&1)"
   status=$?
   set -e
-  if [[ "$output" != *"Invalid Bash syntax"* && "$output" != *"syntax error"* &&
-    ! -e "$syntax_home/template-executed" ]]; then
+  if [[ $status -eq 0 && -z "$output" && ! -e "$syntax_home/template-executed" ]]; then
     pass "check_template_syntax skips Bash parsing for a non-Bash $syntax_session_type template"
   else
     fail "non-Bash $syntax_session_type template (status=$status, output=$output)"
@@ -538,7 +546,7 @@ for wayland_command_case in last-exec missing-command local-bin no-exec expressi
       # No startx on this PATH; the compositor is found only through ~/.local/bin.
       wayland_command_path="$custom_wayland_bin"
       ;;
-    no-exec) wayland_command_content='# No exec line' ;;
+    no-exec) wayland_command_content='lightxdm-local-session' ;;
     expression)
       # shellcheck disable=SC2016  # literal shell expression, never evaluated
       wayland_command_content='exec "$SESSION"'

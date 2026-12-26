@@ -378,6 +378,20 @@ if [[ $EUID -ne 0 ]]; then
   fi
 fi
 
+# A launcher with no session command needs home recovery.
+reset_doctor_gnome_fixture
+printf '#!/bin/bash\n' >"$doctor_home/.wayland-session"
+doc_rc=0
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+doc_fix_rc=0
+doc_fix_out="$(run_doctor_cmd --fix --dry-run 2>&1)" || doc_fix_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Session command: FAIL (No session command in $doctor_home/.wayland-session.)"* ||
+  "$doc_out" == *"Session checks: ok"* || $doc_fix_rc -ne 0 ||
+  "$doc_fix_out" != *"Recovering lightXDM home session for de=gnome (dry run; no files changed)"* ]]; then
+  doctor_ok=0
+  doctor_report+=" empty-wayland-launcher rc=$doc_rc out=[$doc_out] fix rc=$doc_fix_rc out=[$doc_fix_out];"
+fi
+
 # Missing Wayland session binary
 reset_doctor_gnome_fixture
 rm -f "$doctor_root/usr/bin/gnome-session"
