@@ -3510,7 +3510,10 @@ EOF
       ;;
     screen)
       # "<rows>|<columns>|<picture>|<lines of the picture>|<column of the prompt>"
-      sed "s|^exec /usr/bin/login |exec printf '<%s>' |" "$REPO_ROOT/lib/tty1-login.sh" >"$lm_case/tux"
+      # The framebuffer and its description are files of the test, and at first there are none.
+      sed "s|^exec /usr/bin/login |exec printf '<%s>' |; s|sys=/sys/class fb=/dev/fb0 |sys='$lm_case/sys' fb='$lm_case/fb0' |; s/ timeout 3 / timeout 1 /" \
+        "$REPO_ROOT/lib/tty1-login.sh" >"$lm_case/tux"
+      [[ "$(grep -cF -e "$lm_case/sys" -e 'timeout 1 ' "$lm_case/tux")" -eq 2 ]] || broken "stand-ins"
       sed 's/^picture=tux$/picture=arch/' "$lm_case/tux" >"$lm_case/arch"
       chmod 755 -- "$lm_case/tux" "$lm_case/arch"
       for item in "56|180|tux|36|77" "56|180|arch|36|77" "112|360|tux|72|167" "48|64|tux|36|19" "47|180|tux|18|77" "48|71|arch|18|23" "25|32|tux|18|3" \
@@ -3525,6 +3528,43 @@ EOF
           "$out" == *$'\e'"[${argv[4]}Gtestuser on "*$'\e'"[${argv[4]}Gother accounts"* ]] || broken "$item: text"
         # Only the logo redefines colors of the console.
         [[ "$(grep -o $'\e]P.......' <<<"$out" | tr -d '\033\n')" == "$([[ "${argv[2]}" == tux ]] || echo ']P6008bc7]Pe04e4f5')" ]] || broken "$item: colors"
+      done
+      # On a framebuffer of 720x448 with lines of 768 pixels, the smooth picture covers the 36 lines of blocks and nothing else.
+      mkdir -p -- "$lm_case/sys/graphics/fb0" "$lm_case/sys/graphics/fbcon" "$lm_case/sys/tty/tty0" "$lm_case/bin"
+      printf 'U:720x448p-0\n' >"$lm_case/sys/graphics/fb0/modes"
+      printf '3072\n' >"$lm_case/sys/graphics/fb0/stride"
+      head -c $((3072 * 448)) /dev/zero | tr '\0' '\252' >"$lm_case/blank"
+      # "<name>|<picture>|<bits per pixel>|<rotation>|<console on the screen>|<middle pixel afterwards>"
+      # The job in the background inherits the lock, so taking it here waits for its end.
+      for item in "logo|arch|32|0||c78b00ff" "Tux|tux|32|0||f6f6f6ff" "16 bits|tux|16|0||aaaaaaaa" "turned|tux|32|1||aaaaaaaa" \
+        "other console|tux|32|0|tty2|aaaaaaaa" "gawk fails|tux|32|0||aaaaaaaa" "gawk hangs|tux|32|0||aaaaaaaa"; do
+        IFS='|' read -r -a argv <<<"$item"
+        rc=0
+        cp -- "$lm_case/blank" "$lm_case/fb0"
+        printf '%s\n' "${argv[2]}" >"$lm_case/sys/graphics/fb0/bits_per_pixel"
+        printf '%s\n' "${argv[3]}" >"$lm_case/sys/graphics/fbcon/rotate"
+        rm -f -- "$lm_case/bin/gawk"
+        case "${argv[0]}" in
+          "gawk fails") printf '#!/bin/sh\nexit 1\n' >"$lm_case/bin/gawk" ;;
+          "gawk hangs") printf '#!/bin/sh\nexec sleep 30\n' >"$lm_case/bin/gawk" ;;
+        esac
+        [[ ! -e "$lm_case/bin/gawk" ]] || chmod 755 -- "$lm_case/bin/gawk"
+        out="$(PATH="$lm_case/bin:$PATH" script -qec "stty rows 56 cols 180; t=\$(tty); echo '${argv[4]}' | sed \"s|^\$|\${t#/dev/}|\" >'$lm_case/sys/tty/tty0/active'
+          exec 9>'$lm_case/lock'; flock 9
+          exec '$lm_case/${argv[1]}' -- testuser" /dev/null </dev/null)" || rc=$?
+        [[ "${argv[0]}" != "gawk hangs" ]] || ! flock -n "$lm_case/lock" true || broken "login waits for the picture"
+        flock -w 10 "$lm_case/lock" true || broken "${argv[0]}: the job does not end"
+        [[ $rc -eq 0 && "$out" == *$'\e'"[77G<--><testuser>" && "$(grep -c '[█▀▄]' <<<"$out")" -ge 34 ]] || broken "${argv[0]}: login"
+        # The middle of the picture, its first left corner and the end of its last line; then the lines above and below.
+        pixels=""
+        for i in $((3072 * 232 + 4 * 360)) $((3072 * 32)) $((3072 * 320 - 4)); do pixels+="$(od -An -tx1 -j "$i" -N 4 "$lm_case/fb0" | tr -d ' ')"; done
+        [[ "${argv[1]}" != arch ]] || pixels="$(od -An -tx1 -j $((3072 * 152 + 4 * 360)) -N 4 "$lm_case/fb0" | tr -d ' ')${pixels:8}"
+        edges=000000ff000000ff
+        [[ "${argv[5]}" != aaaaaaaa ]] || edges=aaaaaaaaaaaaaaaa
+        [[ "$pixels" == "${argv[5]}$edges" ]] || broken "${argv[0]}: pixels $pixels"
+        if ! cmp -s -n $((3072 * 32)) "$lm_case/blank" "$lm_case/fb0" || ! cmp -s -i $((3072 * 320)) "$lm_case/blank" "$lm_case/fb0"; then
+          broken "${argv[0]}: outside"
+        fi
       done
       # Without a terminal, or under the user's own picture, it only starts login.
       out="$("$lm_case/tux" -- testuser </dev/null 2>&1)" || rc=$?

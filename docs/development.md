@@ -2040,7 +2040,13 @@ whether TTY1 logs in without a password keeps answering no, and the PAM keyring 
   owner record. It draws the picture for the size of the screen, puts the cursor where the prompt belongs and
   replaces itself with `/usr/bin/login`. It never reads input, and has no `set -e`, because nothing in it may keep `login` from starting.
   The row `the start script of a preset user` in `tests/cases/login.sh` runs it on pseudo terminals of several sizes.
-  TTY1 can start the script at any time, so it is complete before the drop-in names it. Leaving the
+- **The smooth picture:** `smooth` in the start script draws the same picture again from outlines, with `gawk`, and
+  `dd` writes it to `/dev/fb0` over the lines of the blocks. This runs in the background: `login` starts at once and
+  turns the echo off. It draws only while TTY1 is the console on the screen (`/sys/class/tty/tty0/active`), because the
+  framebuffer is shared by all text consoles and an idle TTY1 starts over every minute. The blocks stay without a
+  framebuffer of 32 bits a pixel, on a rotated console, and when `gawk` fails or needs more than 3 seconds. The console
+  does not know about these pixels, so a switch to another console and back shows the blocks until the next start.
+- **When the script is installed and removed:** TTY1 can start it at any time, so it is complete before the drop-in names it. Leaving the
   mode and a rollback remove it only after systemd has reloaded.
   A copy, because the drop-in must not depend on a checkout in a home directory: `--update` leaves
   it alone, and the next switch to this mode renews it.
@@ -2063,7 +2069,7 @@ whether TTY1 logs in without a password keeps answering no, and the PAM keyring 
 - **An idle screen starts over every minute**, because `login` ends and systemd restarts the getty. `--login-pause`
   does not help: agetty ignores it together with `--skip-login`.
 - **The pictures in the README** (`docs/images/tty1-tux.png`, `docs/images/tty1-arch.png`) show the output of the start
-  script for 56 rows and 180 columns, drawn with the font `latarcyrheb-sun32`. Replace them when a picture changes. The
+  script for 56 rows and 180 columns with the font `latarcyrheb-sun32`, and over it the smooth picture for 2880x1800 pixels. Replace them when a picture changes. The
   `+loginmode` VM test saves the real screen as `preset-user-prompt.png`.
 
 ## QEMU login test
