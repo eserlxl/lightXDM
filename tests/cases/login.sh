@@ -3544,7 +3544,7 @@ EOF
         "$(<"$login")" == *"$PAM_GNOME_KEYRING_AUTH"* && "$(<"$choices")" == *no_keyring=0* ]] || broken "live switch"
       is_preset || broken "files of the live switch"
       installer --status
-      [[ $rc -eq 0 && "$out" == *$'\n'"  and then: bash install.sh --login-mode preset-user --picture arch"$'\n'* &&
+      [[ $rc -eq 0 && "$out" == *$'\n'"Reproduce with: bash install.sh --de xfce --no-packages --password-login --picture arch"$'\n'* &&
         "$out" == *"TTY1 autologin: disabled"$'\n'"  preset user testuser ($dropin)" ]] || broken "--status"
       installer --status --json
       grep -Fxq '    "preset_user": "testuser",' <<<"$out" || broken "--status --json"
@@ -3581,7 +3581,7 @@ EOF
         "$(<"$login")" != *pam_gnome_keyring* && "$(<"$choices")" == *no_keyring=1* ]] || broken "live switch without a keyring"
       is_preset tux || broken "files of the live switch without a keyring"
       installer --status
-      [[ "$out" == *$'\n'"  and then: bash install.sh --login-mode preset-user --no-keyring --picture tux"$'\n'* ]] || broken "--status without a keyring"
+      [[ $rc -eq 0 && "$out" == *$'\n'"Reproduce with: bash install.sh --de xfce --no-packages --no-keyring --password-login --picture tux"$'\n'* ]] || broken "--status without a keyring"
       installer --login-mode password --non-interactive
       [[ $rc -eq 0 && "$out" == *"Login mode switched to password login with gnome keyring unlock for xfce "* && ! -e "$dropin" && ! -e "$start" ]] ||
         broken "live switch back"

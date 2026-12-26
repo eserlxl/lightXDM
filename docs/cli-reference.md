@@ -131,6 +131,7 @@ None of these options changes a file or needs `sudo`. `--sync-env` is the only o
   - **Install choices:** the saved choices, and an unfinished install or `--update` from `install-pending` (`Unfinished install: ...`; `install_choices.pending` in JSON is `null` without one, or `{"de", "update", "started"}` when readable).
   - **`Reproduce with: bash install.sh <args>`** appears when choices are saved: the install command that makes the same choices on another machine (or keeps them in a dotfiles repo). For a custom desktop, copy its `~/.config/lightxdm/` template to the other machine first: the command names the desktop id, not the template. The arguments are the ones `--update` uses (`--de`, `--no-packages`, `--keyring` for a custom desktop, `--no-keyring`), plus:
     - `--autologin` when your lightXDM TTY1 autologin drop-in is active and keyring unlock is off;
+    - `--password-login --picture <tux|arch>` when you are the machine login owner and lightXDM's TTY1 preset user is your account, using `arch` if the saved picture cannot be determined;
     - `--setup-shell <zsh|fish>` when the start block of your shell is the managed one;
     - `--setup-gpg <backend>` when the GPG block is lightXDM's, with `--gpg-ssh` when its ssh support is on;
     - `--autostart-delay <seconds>` and `--crash-window <seconds>` when their files hold a valid value, and `--session-journal on` when `~/.config/lightxdm/session-journal` is a regular, non-symlink file.

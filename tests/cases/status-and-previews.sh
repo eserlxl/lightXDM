@@ -1161,6 +1161,93 @@ else
   fail "install.sh --status:$status_cmd_report"
 fi
 
+status_preset_reproduce_case() (
+  local name="$1" de="$2" account="$3" picture="$4" saved="$5" expected="$6"
+  local root="$status_cmd_dir/preset-$name" actor_uid="$((EUID == 0 ? 1000 : EUID))"
+  local shell=/usr/bin/bash owner_uid home start out json args preview expected_picture
+  local -a argv=()
+  owner_uid="$actor_uid"
+  [[ "$name" != secondary ]] || owner_uid="$((actor_uid + 1))"
+  home="$root/home"
+  start="$root/state/tty1-login"
+  mkdir -p "$home/.local/state/lightxdm" "$home/.config/lightxdm" "$root/getty.d" "$root/state"
+  printf 'de=%s\n%b\n' "$de" "$saved" >"$home/.local/state/lightxdm/install-choices"
+  printf '%s\n' "$owner_uid" >"$root/state/owner-uid"
+  sed "s/^picture=arch$/picture=$picture/" "$REPO_ROOT/lib/tty1-login.sh" >"$start"
+  chmod +x "$start"
+  printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --skip-login --login-program %s -o '-- %s' --noclear %%I \$TERM\n" \
+    "$start" "$account" >"$root/getty.d/lightxdm-autologin.conf"
+  if [[ "$name" == tux ]]; then
+    cp "$status_cmd_dir/getty.d/lightxdm-autologin.conf" "$root/getty.d/override.conf"
+  fi
+  if [[ "$name" == fallback ]]; then
+    shell=/usr/bin/zsh
+    cp "$status_cmd_dir/managed_home/.zprofile" "$home/.zprofile"
+  fi
+  [[ "$de" != mywm ]] || printf '#!/bin/bash\nexec i3\n' >"$home/.config/lightxdm/.xinitrc-mywm"
+  : >"$status_sudo_log"
+
+  run_status_preset() {
+    env -u SUDO_USER -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u ZDOTDIR -u GNUPGHOME \
+      HOME="$home" USER=statususer SUDO_UID="$actor_uid" STATUS_LOGIN_SHELL="$shell" \
+      PATH="$status_cmd_dir/shell_bin:$STUB_BIN:$PATH" STATUS_SUDO_LOG="$status_sudo_log" \
+      LOGIN_FILE="$status_cmd_dir/sj_login" PAM_KEYRING_STATE="$root/state/pam-keyring" \
+      PAM_LOGIN_BASE_STATE="$root/state/pam-login-base" GNOME_SESSION_TYPE_DEST="$root/state/gnome-session-type.conf" \
+      DM_STATE_FILE="$root/state/disabled-display-managers" MACHINE_OWNER_FILE="$root/state/owner-uid" \
+      DISPLAY_MANAGER_LINK="$root/display-manager.service" SYSTEMD_UNIT_DIRS="$root/systemd-units" \
+      AUTOLOGIN_DROPIN_DIR="$root/getty.d" bash "$REPO_ROOT/install.sh" "$@"
+  }
+
+  out="$(run_status_preset --status)" && json="$(run_status_preset --status --json)" || return 1
+  args="$(STATUS_OUT="$out" JSON_OUT="$json" EXPECTED_ARGS="$expected" PRESET_ACCOUNT="$account" python3 -B - <<'PY'
+import json, os, shlex, sys
+
+lines = os.environ["STATUS_OUT"].splitlines()
+prefix = "Reproduce with: bash install.sh "
+commands = [line[len(prefix):] for line in lines if line.startswith(prefix)]
+if len(commands) != 1:
+    sys.exit(f"Expected one reproduce command, got {commands!r}")
+args = shlex.split(commands[0])
+status = json.loads(os.environ["JSON_OUT"])
+json_args = status["install_choices"]["reproduce_args"]
+expected = os.environ["EXPECTED_ARGS"].split()
+if status["autologin"]["preset_user"] != os.environ["PRESET_ACCOUNT"]:
+    sys.exit(f"Unexpected preset-user status {status['autologin']!r}")
+if args != json_args or args != expected:
+    sys.exit(f"Expected {expected!r}, got prose {args!r} and JSON {json_args!r}")
+if any(line.startswith("  and then:") for line in lines):
+    sys.exit("Found a second reproduce command")
+print(*args, sep="\n")
+PY
+  )" || return 1
+  mapfile -t argv <<<"$args"
+  if ! preview="$(run_status_preset "${argv[@]}" --dry-run 2>&1)" ||
+    [[ -s "$status_sudo_log" || "$preview" != *"Desktop: $de"* ]]; then
+    printf 'dry run: %s\n' "$preview"
+    return 1
+  fi
+  if [[ "$expected" == *" --picture "* ]]; then
+    expected_picture="${expected#* --picture }"
+    [[ "$preview" == *"TTY1 login: ask only for the password of statususer, picture ${expected_picture%% *} ("* ]] ||
+      { printf 'dry run picture: %s\n' "$preview"; return 1; }
+  fi
+)
+
+for status_preset_row in \
+  'arch|xfce|statususer|arch|no_packages=0|--de xfce --password-login --picture arch' \
+  'tux|i3|statususer|tux|no_packages=1\nno_keyring=1|--de i3 --no-packages --no-keyring --password-login --picture tux' \
+  'fallback|i3|statususer|invalid|no_packages=1|--de i3 --no-packages --password-login --picture arch --setup-shell zsh' \
+  'custom|mywm|statususer|tux|no_packages=1\nkeyring=gnome|--de mywm --no-packages --keyring gnome --password-login --picture tux' \
+  'other|xfce|otheruser|tux|no_packages=1|--de xfce --no-packages' \
+  'secondary|xfce|statususer|tux|no_packages=1|--de xfce --no-packages'; do
+  IFS='|' read -r -a status_preset_fields <<<"$status_preset_row"
+  if status_preset_out="$(status_preset_reproduce_case "${status_preset_fields[@]}" 2>&1)"; then
+    pass "--status reproduces preset-user settings in prose, JSON, and dry run (${status_preset_fields[0]})"
+  else
+    fail "--status reproduces preset-user settings (${status_preset_fields[0]}): $status_preset_out"
+  fi
+done
+
 # install.sh --status and --status --json report an unfinished install from install-pending without sudo or side effects
 status_install_pending_case() (
   local root="$TMP_DIR/status_install_pending"

@@ -834,8 +834,8 @@ inspect_machine_owner_status() {
 # through dynamic scope.
 status_reproduce_args() {
   # The install command that makes the saved choices again: the arguments --update reruns with
-  # (read-only preview, no sudo), plus --autologin when this user's lightXDM autologin drop-in is
-  # active and keyring unlock is off (install.sh refuses --autologin without --no-keyring),
+  # (read-only preview, no sudo), plus the owner's preset user or --autologin when this user's
+  # lightXDM autologin drop-in is active and keyring unlock is off,
   # --setup-shell <zsh|fish> when the shell hook state is managed, --setup-gpg <backend>
   # (plus --gpg-ssh when ssh support is on) when the GPG block is lightXDM-managed,
   # --autostart-delay <seconds> when ~/.config/lightxdm/autostart-delay holds a valid delay,
@@ -846,11 +846,9 @@ status_reproduce_args() {
   if [[ "$choices_kind" == readable && -n "$de" ]] &&
     reproduce_output="$(
       (
-        local status_actor_uid=""
         # shellcheck disable=SC2034  # read by saved_install_args in lib/choices.sh
         UPDATE_RESTORE_PAM="$pacnew_replaced"
-        inspect_machine_owner
-        if status_actor_uid="$(login_actor_uid 2>/dev/null)" && machine_owner_matches "$status_actor_uid"; then
+        if [[ "$MACHINE_OWNER_STATUS_CALLER" == owner ]]; then
           saved_install_args 1
         else
           shared_login=0 saved_install_args 1
@@ -861,7 +859,12 @@ status_reproduce_args() {
     for reproduce_arg in "${reproduce_args[@]}"; do
       [[ "$reproduce_arg" == --no-keyring ]] && reproduce_no_keyring=1
     done
-    if [[ $reproduce_no_keyring -eq 1 ]]; then
+    if [[ "$MACHINE_OWNER_STATUS_CALLER" == owner &&
+      $'\n'"$autologin_out" == *$'\n'"preset user $real_user ("* ]]; then
+      local preset_picture=""
+      preset_picture="$(sed -n 's/^picture=\(arch\|tux\)$/\1/p' "${MACHINE_OWNER_FILE%/*}/tty1-login" 2>/dev/null)" || true
+      reproduce_args+=(--password-login --picture "${preset_picture:-arch}")
+    elif [[ $reproduce_no_keyring -eq 1 ]]; then
       while IFS= read -r reproduce_line || [[ -n "$reproduce_line" ]]; do
         if [[ "$reproduce_line" =~ ^enabled\ for\ ([^[:space:]]+)\ \((.*)\)$ && "${BASH_REMATCH[1]}" == "$real_user" ]]; then
           reproduce_args+=(--autologin)
@@ -1105,13 +1108,6 @@ status_print_prose() {
   fi
   if [[ -n "$reproduce_text" ]]; then
     printf 'Reproduce with: bash install.sh%s\n' "$reproduce_text"
-    if [[ "$autologin_out" == *"preset user $real_user ("* ]]; then
-      local preset_args=""
-      # Without it the switch would turn the keyring unlock on.
-      [[ "$reproduce_text " != *" --no-keyring "* ]] || preset_args=" --no-keyring"
-      preset_args+="$(sed -n 's/^picture=\(arch\|tux\)$/ --picture \1/p' "${MACHINE_OWNER_FILE%/*}/tty1-login" 2>/dev/null)" || true
-      printf '  and then: bash install.sh --login-mode preset-user%s\n' "$preset_args"
-    fi
   fi
   [[ -z "$de" ]] || printf 'Session template: %s\n' "$template_text"
   printf 'TTY1 launcher: %s\n' "$launcher"
