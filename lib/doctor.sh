@@ -1614,6 +1614,16 @@ doctor_check_pam() {
   local login_content="" LOGIN_PATH_STATE="" LOGIN_PATH_REASON=""
   inspect_login_pam_path 1
   if [[ "$LOGIN_PATH_STATE" == "ok" ]] && login_content="$(read_pam_file "$LOGIN_FILE" 1 2>/dev/null)"; then
+    local login_problem="" pam_backup="${LOGIN_FILE}.lightxdm.bak"
+    if login_problem="$(printf '%s' "$login_content" | pam_auth_stack_problem)" && [[ -n "$login_problem" ]]; then
+      printf -v diag_msg '%s is %s' "$LOGIN_FILE" "$login_problem"
+      if [[ -e "$pam_backup" ]]; then
+        printf -v diag_msg '%s — restore it from the backup with: sudo cp -- %q %q' "$diag_msg" "$pam_backup" "$LOGIN_FILE"
+      fi
+      diag_record_check "$json_mode" "PAM login" "fail" "$diag_msg"
+      issues=$((issues + 1))
+    fi
+
     local missing_gnome missing_kwallet has_gnome_line=0 has_kwallet_line=0 has_gnome_session_line=0
     missing_gnome="$(pam_lines_to_add "pam_gnome_keyring.so" "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" "" 1 || true)"
     missing_kwallet="$(pam_lines_to_add "pam_kwallet5.so" "$PAM_KWALLET_AUTH" "$PAM_KWALLET_SESSION" "" 1 || true)"
@@ -1992,7 +2002,6 @@ doctor_check_pam() {
         ;;
     esac
 
-    local pam_backup="${LOGIN_FILE}.lightxdm.bak"
     if [[ -L "$pam_backup" ]]; then
       if [[ ! -e "$pam_backup" ]]; then
         printf -v diag_msg '%s is a broken symlink; lightXDM ignores symlinks' "$pam_backup"

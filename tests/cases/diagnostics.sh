@@ -3035,6 +3035,42 @@ if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM login: FAIL"* || "$doc_out" != *"brok
   doctor_report+=" sym-login-broken rc=$doc_rc out=[$doc_out];"
 fi
 
+for doc_keyring in on off; do
+  reset_doctor_gnome_fixture
+  rm -f "$doctor_home/.wayland-session" "$doctor_etc/lightxdm/pam-keyring" "$doctor_etc/lightxdm/gnome-session-type.conf"
+  printf 'de=xfce\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
+  [[ "$doc_keyring" != off ]] || printf 'no_keyring=1\n' >>"$doctor_state/lightxdm/install-choices"
+  install -m755 "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doctor_home/.xinitrc"
+  doc_login="$doctor_etc/pam.d/login"
+  write_stock_login "$doc_login"
+  doc_rc=0
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  if [[ $doc_rc -ne 0 || "$doc_out" == *"PAM login:"* ]]; then
+    doctor_ok=0
+    doctor_report+=" login-stock(keyring=$doc_keyring) rc=$doc_rc out=[$doc_out];"
+  fi
+
+  : >"$doc_login"
+  doc_rc=0
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  printf -v doc_restore 'sudo cp -- %q %q' "$doc_login.lightxdm.bak" "$doc_login"
+  if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM login: FAIL ($doc_login is empty"*"$doc_restore"* ]]; then
+    doctor_ok=0
+    doctor_report+=" login-empty(keyring=$doc_keyring) rc=$doc_rc out=[$doc_out];"
+  fi
+
+  rm -f -- "$doc_login.lightxdm.bak"
+  printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" >"$doc_login"
+  doc_rc=0
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  doc_login_row="$(grep '^PAM login:' <<<"$doc_out" || true)"
+  if [[ $doc_rc -ne 1 || "$doc_login_row" != "PAM login: FAIL ($doc_login is missing an active authentication rule"* ||
+    "$doc_login_row" == *"sudo cp"* ]]; then
+    doctor_ok=0
+    doctor_report+=" login-keyring-only(keyring=$doc_keyring) rc=$doc_rc out=[$doc_out];"
+  fi
+done
+
 # A missing login file points at its owner, util-linux (pambase ships only the system-* files).
 reset_doctor_gnome_fixture
 rm -f "$doctor_etc/pam.d/login"
