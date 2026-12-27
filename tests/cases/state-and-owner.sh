@@ -3860,6 +3860,36 @@ EOF
   fi
   rmdir -- "$h/.wayland-session"
 
+  # 4b. With startx available, a removed ~/.xinitrc still prevents the saved desktop from starting, whichever shell has
+  # lightXDM's start block.
+  local hook_shell="" hook_file=""
+  mkdir -p "$h/.config/fish"
+  for hook_shell in bash zsh fish; do
+    hook_file="$h/.zprofile"
+    [[ "$hook_shell" != fish ]] || hook_file="$h/.config/fish/config.fish"
+    if [[ "$hook_shell" != bash ]]; then
+      { printf '%s\n' "$SHELL_HOOK_BEGIN"; HOME="$h" bash "$REPO_ROOT/install.sh" --shell-snippet "$hook_shell"
+        printf '%s\n' "$SHELL_HOOK_END"; } >"$hook_file"
+    fi
+    run_uls "$h" "$h/.config" "$h/.local/state" "$with_startx" "$owner_file" "/usr/bin/$hook_shell" --update
+    if [[ $rc -ne 0 || "$out" != *"- i3 will auto-start on TTY1 for testuser"* ]]; then
+      echo "healthy X11 update summary changed for $hook_shell (rc=$rc, out=$out)"
+      return 1
+    fi
+    mv -- "$h/.xinitrc" "$root/removed-xinitrc"
+    run_uls "$h" "$h/.config" "$h/.local/state" "$with_startx" "$owner_file" "/usr/bin/$hook_shell" --update
+    if [[ $rc -ne 0 || -e "$h/.xinitrc" ||
+      "$out" == *"will auto-start on TTY1"* ||
+      "$out" == *"start automatically on TTY1"* ||
+      "$out" != *"i3 will not auto-start on TTY1 for testuser because ~/.xinitrc is missing (--update leaves it out)"* ||
+      "$out" != *"Restore ~/.xinitrc with '$CMD_INSTALL --recover' to start i3 on TTY1"* ]]; then
+      echo "removed X11 launcher update misreported for $hook_shell (rc=$rc, out=$out)"
+      return 1
+    fi
+    mv -- "$root/removed-xinitrc" "$h/.xinitrc"
+    [[ "$hook_shell" == bash ]] || rm -- "$hook_file"
+  done
+
   # 5. Disabled Wayland launcher with startx reports startx fallback and no unconditional Wayland promise.
   local w="$root/wayland_upd"
   mkdir -p "$w" "$w/.config" "$w/.local/state"
@@ -3986,7 +4016,8 @@ EOF
     return 1
   fi
 
-  # 10. Scope: custom Bash hook and zsh hook keep today's wording even when ~/.wayland-session is executable.
+  # 10. Scope: custom Bash and zsh hooks keep today's wording even when ~/.wayland-session is executable. lightXDM's own
+  # zsh block starts it like the Bash one.
   local hcust="$root/shadow_custom_bash"
   mkdir -p "$hcust" "$hcust/.config" "$hcust/.local/state"
   run_uls "$hcust" "$hcust/.config" "$hcust/.local/state" "$with_startx" "$owner_file" /bin/bash \
@@ -4031,10 +4062,9 @@ EOF
   printf '#!/bin/bash\nexec custom-wayland\n' >"$hzsh_m/.wayland-session"
   chmod 755 "$hzsh_m/.wayland-session"
   run_uls "$hzsh_m" "$hzsh_m/.config" "$hzsh_m/.local/state" "$with_startx" "$owner_file" /bin/zsh --update
-  if [[ $rc -ne 0 || "$out" != *"- i3 will auto-start on TTY1 for testuser"* ||
-    "$out" != *"No need to run 'startx'."* ||
-    "$out" == *"TTY1 will keep starting ~/.wayland-session"* ]]; then
-    echo "zsh managed hook shadowed X11 update changed (rc=$rc, out=$out)"
+  if [[ $rc -ne 0 || "$out" == *"will auto-start on TTY1"* ||
+    "$out" != *"TTY1 will keep starting ~/.wayland-session instead of startx"* ]]; then
+    echo "zsh managed hook shadowed X11 update misreported (rc=$rc, out=$out)"
     return 1
   fi
 

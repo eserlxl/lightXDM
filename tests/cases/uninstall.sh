@@ -399,6 +399,7 @@ for missing_template_mode in packages no-packages; do
 done
 
 # Case 10c: GNOME and Budgie run on Wayland when detected or explicitly selected
+cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$HOME/.bash_profile"
 for wayland_de in gnome budgie; do
   for wayland_mode in detected explicit skip-options; do
     wayland_args=()

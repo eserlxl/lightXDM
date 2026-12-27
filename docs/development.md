@@ -1805,11 +1805,13 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
 - **`apply_install`, then `print_install_summary`,** are called bare under `set -e`, so a failing step
   aborts with its own status. `apply_install` arms the `EXIT` trap and disarms it after
   `save_install_choices`.
-- **Launcher prediction:** after an `--update` with the managed Bash hook, `print_install_summary`
-  names the launcher that TTY1 will start by the test with which `dotfiles/.bash_profile` and the zsh and
-  fish hooks (`print_shell_snippet` in `lib/shell-hooks.sh`) start it: `~/.wayland-session` if it is a
-  regular executable file (`-f` and `-x`), else `startx` if the command exists. `status_collect_tty1`
-  (`lib/status.sh`) and `run_session_log` (`lib/doctor.sh`) hold the same test. Change all five together.
+- **Launcher prediction:** after an `--update` with the shipped `~/.bash_profile` or with lightXDM's zsh or
+  fish block, `print_install_summary` names the launcher that TTY1 will start by the test with which
+  `dotfiles/.bash_profile` and those blocks (`print_shell_snippet` in `lib/shell-hooks.sh`) start it:
+  `~/.wayland-session` if it is a regular executable file (`-f` and `-x`), else `startx` if the command
+  exists. `status_collect_tty1` (`lib/status.sh`) and `run_session_log` (`lib/doctor.sh`) hold the same
+  test. Change all five together. The summary suggests `--recover` for a dangling Bash profile link or a
+  missing X11 start file.
 
 #### Fenced-block helpers
 

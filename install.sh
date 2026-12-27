@@ -1447,14 +1447,20 @@ print_install_summary() {
     pause_run+=" to start $de automatically at the next TTY1 login"
   fi
 
+  local bash_recovery=""
+  if [[ "$login_shell" == *bash && ( "$SHELL_HOOK_STATUS_STATE" == @(missing|missing-trigger) ||
+    ( "$SHELL_HOOK_STATUS_STATE" == symlink && ! -e "$HOME/.bash_profile" ) ) ]]; then
+    bash_recovery=" — restore with: $(script_cmd install.sh) --recover"
+    summary_delay=""
+  fi
   if [[ $shared_login -eq 0 ]]; then
     printf 'Configured the %s home files for %s.\n' "$de" "$real_user"
     if [[ -n "$summary_delay" ]] && ! login_file_lacks_setting autostart-delay; then
       printf 'TTY1 auto-start waits %s s for a key press to open a shell (%s --autostart-delay off disables it).\n' \
         "$summary_delay" "$(script_cmd install.sh)"
     fi
-    if [[ "$SHELL_HOOK_STATUS_STATE" == ambiguous ]]; then
-      printf '%s\n' "$SHELL_HOOK_STATUS_TEXT"
+    if [[ "$SHELL_HOOK_STATUS_STATE" == ambiguous || -n "$bash_recovery" ]]; then
+      printf '%s\n' "$SHELL_HOOK_STATUS_TEXT$bash_recovery"
     elif [[ -n "$pause_run" ]]; then
       printf '%s. %s.\n' "$pause_text" "$pause_run"
     fi
@@ -1462,9 +1468,9 @@ print_install_summary() {
     warn_screen_lock
     return 0
   fi
-  if [[ "$SHELL_HOOK_STATUS_STATE" == ambiguous ]]; then
+  if [[ "$SHELL_HOOK_STATUS_STATE" == ambiguous || -n "$bash_recovery" ]]; then
     printf '\nlightXDM install complete!\n- %s is configured in ~/%s for %s\n- %s\n- %s\n' \
-      "$de" "$session_dotfile" "$real_user" "$unlock_summary" "$SHELL_HOOK_STATUS_TEXT"
+      "$de" "$session_dotfile" "$real_user" "$unlock_summary" "$SHELL_HOOK_STATUS_TEXT$bash_recovery"
   elif [[ -n "$pause_run" ]]; then
     cat <<EOF
 
@@ -1486,7 +1492,7 @@ lightXDM install complete!
 Your login shell ($login_shell) does not read ~/.bash_profile, so $de will not auto-start on TTY1 until you add the auto-start block to $shell_profile (or run '$manual_start' manually).
 EOF
   else
-    local managed_bash_update=0 effective_launcher="" wl_session="$HOME/.wayland-session"
+    local managed_update=0 effective_launcher="" wl_session="$HOME/.wayland-session"
     local bash_profile="$HOME/.bash_profile" shipped_bash_profile="$SCRIPT_DIR/dotfiles/.bash_profile"
     local bash_profile_text="" shipped_bash_profile_text="" verify_hint=""
     [[ "${UPDATE_RUN:-0}" == 1 ]] ||
@@ -1499,7 +1505,11 @@ EOF
       bash_profile_text=$'\n'"$(<"$bash_profile")"$'\n' &&
       shipped_bash_profile_text="$(<"$shipped_bash_profile")" &&
       [[ -n "$shipped_bash_profile_text" && "$bash_profile_text" == *$'\n'"$shipped_bash_profile_text"$'\n'* ]]; then
-      managed_bash_update=1
+      managed_update=1
+    fi
+    # lightXDM's zsh and fish blocks choose the launcher in the same order.
+    [[ "${UPDATE_RUN:-0}" != 1 || "$SHELL_HOOK_STATUS_STATE" != managed ]] || managed_update=1
+    if [[ $managed_update -eq 1 ]]; then
       if [[ -f "$wl_session" && -x "$wl_session" ]]; then
         effective_launcher="wayland"
       elif session_command_exists startx; then
@@ -1509,7 +1519,7 @@ EOF
       fi
     fi
 
-    if [[ $managed_bash_update -eq 1 && $is_wayland -eq 0 && "$effective_launcher" == wayland ]]; then
+    if [[ $managed_update -eq 1 && $is_wayland -eq 0 && "$effective_launcher" == wayland ]]; then
       cat <<EOF
 
 lightXDM install complete!
@@ -1519,7 +1529,7 @@ lightXDM install complete!
 
 Remove ~/.wayland-session, or make it non-executable (chmod -x ~/.wayland-session), to start $de on TTY1, then $test_summary_after_then.
 EOF
-    elif [[ $managed_bash_update -eq 1 && $is_wayland -eq 1 && "$effective_launcher" != wayland ]]; then
+    elif [[ $managed_update -eq 1 && $is_wayland -eq 1 && "$effective_launcher" != wayland ]]; then
       local wl_reason="is missing" wl_update_note="--update leaves it out" wl_remedy=""
       wl_remedy="Restore ~/.wayland-session with '$(script_cmd install.sh) --recover'"
       if [[ -f "$wl_session" ]]; then
@@ -1555,6 +1565,15 @@ lightXDM install complete!
 $wl_remedy to start $de on TTY1, then $test_summary_after_then.
 EOF
       fi
+    elif [[ $managed_update -eq 1 && $is_wayland -eq 0 && ! -e "$HOME/.xinitrc" ]]; then
+      cat <<EOF
+
+lightXDM install complete!
+- $de will not auto-start on TTY1 for $real_user because ~/.xinitrc is missing (--update leaves it out)
+- $unlock_summary
+
+Restore ~/.xinitrc with '$(script_cmd install.sh) --recover' to start $de on TTY1, then $test_summary_after_then.
+EOF
     elif [[ $is_wayland -eq 1 ]]; then
       cat <<EOF
 
@@ -1582,7 +1601,7 @@ EOF
     login_file_lacks_setting autostart-delay ||
       printf 'TTY1 auto-start waits %s s for a key press to open a shell (%s --autostart-delay off disables it).\n' \
         "$summary_delay" "$(script_cmd install.sh)"
-  else
+  elif [[ -z "$bash_recovery" ]]; then
     printf 'For a TTY1 key-press window to open a shell before the desktop starts, run: %s --autostart-delay 5\n' \
       "$(script_cmd install.sh)"
   fi

@@ -934,6 +934,7 @@ fi
 exit 2
 EOF
 chmod +x "$fish_stub_dir/getent"
+cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$HOME/.bash_profile"
 
 set +e
 out_zsh="$(USER=testuser run_main_with_stubs "$zsh_stub_dir:$sudo_pw_dir" --no-packages --de i3 2>&1)"
@@ -1091,6 +1092,7 @@ old_block_set() {
 write_v110_bash_profile "$old_block_home/v110"
 printf 'export EDITOR=vim\n' >>"$old_block_home/v110"
 cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$old_block_home/current"
+cp -- "$REPO_ROOT/dotfiles/.xinitrc-i3" "$old_block_home/.xinitrc"
 for old_block_case in "note|$bash_stub_dir|v110" "quiet|$bash_stub_dir|current" "quiet|$zsh_stub_dir|v110" "quiet|$fish_stub_dir|v110"; do
   IFS='|' read -r old_block_want old_block_stub old_block_file <<<"$old_block_case"
   cp -- "$old_block_home/$old_block_file" "$old_block_home/.bash_profile"
@@ -1134,6 +1136,7 @@ mkdir -p "$old_block_home/.config/lightxdm"
 printf '5\n' >"$old_block_home/.config/lightxdm/autostart-delay"
 printf '%s\n' "$((EUID + 2000))" >"$TMP_DIR/old_block_owner"
 chmod 644 "$TMP_DIR/old_block_owner"
+printf 'export EDITOR=vim\n' >>"$old_block_home/current"
 for old_block_case in "v110|$MACHINE_OWNER_FILE|install complete!" "current|$MACHINE_OWNER_FILE|install complete!" \
   "v110|$TMP_DIR/old_block_owner|Configured the i3 home files" "current|$TMP_DIR/old_block_owner|Configured the i3 home files"; do
   IFS='|' read -r old_block_file old_block_owner old_block_text <<<"$old_block_case"
@@ -1143,10 +1146,43 @@ for old_block_case in "v110|$MACHINE_OWNER_FILE|install complete!" "current|$MAC
   old_block_got=neither
   [[ "$old_block_out" != *"TTY1 auto-start waits 5 s for a key press"* ]] || old_block_got=current
   [[ "$old_block_out" != *"${old_block_note}autostart-delay yet"* ]] || old_block_got="v110${old_block_got#neither}"
-  if [[ $old_block_rc -ne 0 || $old_block_got != "$old_block_file" || "$old_block_out" != *"$old_block_text"* ]]; then
+  if [[ $old_block_rc -ne 0 || $old_block_got != "$old_block_file" || "$old_block_out" != *"$old_block_text"* ||
+    ( "$old_block_owner" == "$MACHINE_OWNER_FILE" && "$old_block_file" == current &&
+      "$old_block_out" != *"i3 will auto-start on TTY1 for testuser"* ) ]]; then
     old_block_report+=" [update $old_block_case: rc=$old_block_rc got=$old_block_got out=$old_block_out]"
   fi
 done
+for old_block_owner in "$MACHINE_OWNER_FILE" "$TMP_DIR/old_block_owner"; do
+  old_block_text="Configured the i3 home files for testuser."
+  [[ "$old_block_owner" != "$MACHINE_OWNER_FILE" ]] || old_block_text="i3 is configured in ~/.xinitrc for testuser"
+  rm -f "$old_block_home/.bash_profile"
+  for old_block_state in missing "missing TTY1 trigger" symlink; do
+    # shellcheck disable=SC2088  # the path as the message shows it, never expanded
+    old_block_path="~/.bash_profile"
+    case "$old_block_state" in
+      "missing TTY1 trigger") printf 'export EDITOR=vim\n' >"$old_block_home/.bash_profile" ;;
+      symlink)
+        old_block_path="$old_block_home/.bash_profile"
+        ln -sf missing "$old_block_path"
+        ;;
+    esac
+    if old_block_out="$(MACHINE_OWNER_FILE="$old_block_owner" run_hook_upd_with_stubs "$bash_stub_dir:$sudo_pw_dir" \
+      "$old_block_home" --update 2>&1)" &&
+      [[ "$old_block_out" == *"$old_block_text"*"/usr/bin/bash — $old_block_state ($old_block_path) — restore with: $CMD_INSTALL --recover"* &&
+        "$old_block_out" != *"will auto-start on TTY1"* && "$old_block_out" != *"start automatically on TTY1"* &&
+        "$old_block_out" != *"key press"* && "$old_block_out" != *"autostart-delay"* ]]; then
+      pass "--update suggests --recover for Bash ($old_block_state, $old_block_text)"
+    else
+      fail "--update suggests --recover for Bash ($old_block_state, $old_block_text, out=$old_block_out)"
+    fi
+  done
+done
+if old_block_out="$(old_block_set "$bash_stub_dir" --recover)" && [[ ! -L "$old_block_home/.bash_profile" ]] &&
+  cmp -s "$REPO_ROOT/dotfiles/.bash_profile" "$old_block_home/.bash_profile"; then
+  pass "--recover replaces a dangling Bash profile link with the shipped file"
+else
+  fail "--recover on a dangling Bash profile link (out=$old_block_out)"
+fi
 ln -sf v110 "$old_block_home/.bash_profile"
 cp "$old_block_home/current" "$old_block_home/.bash_profile.lightxdm-new"
 if old_block_out="$(run_hook_upd_with_stubs "$bash_stub_dir:$sudo_pw_dir" "$old_block_home" --update 2>&1)" &&
@@ -2382,6 +2418,7 @@ fi
 
 paused_home="$TMP_DIR/paused_home"
 mkdir -p "$paused_home/.config/lightxdm"
+cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$paused_home/.bash_profile"
 : >"$paused_home/.config/lightxdm/no-autostart"
 set +e
 out_paused="$(HOME="$paused_home" USER=testuser run_main_with_stubs "$bash_stub_dir:$sudo_pw_dir" --no-packages --de i3 2>&1)"
@@ -2408,6 +2445,7 @@ for paused_odd_case in dir read-only; do
   [[ $paused_odd_case == dir || $EUID -ne 0 ]] || continue
   rm -rf "$paused_odd_home"
   mkdir -p "${paused_odd_marker%/*}"
+  cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$paused_odd_home/.bash_profile"
   if [[ $paused_odd_case == dir ]]; then
     mkdir "$paused_odd_marker"
     printf -v paused_odd_want "Run 'mv -- %q %q' to start i3" "$paused_odd_marker" "$paused_odd_marker.lightxdm-moved"
