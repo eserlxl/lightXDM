@@ -113,6 +113,7 @@ trap end_harness EXIT
 unset SUDO_USER SUDO_UID TARGET_HOME LIGHTXDM_STRICT_TESTS LIGHTXDM_TRUSTED_ROOT XDG_STATE_HOME XDG_DATA_HOME ZDOTDIR XDG_CONFIG_HOME GNUPGHOME XDG_RUNTIME_DIR
 unset DOCTOR_RUNTIME_DIR XSESSIONS_DIR WAYLAND_SESSIONS_DIR USER_XSESSIONS_DIR USER_WAYLAND_SESSIONS_DIR
 unset XAUTHORITY XAUTHORITY_FILE
+unset PYTHONOPTIMIZE  # Optimization would drop the assertions that check JSON reports.
 export HOME="$TMP_DIR/home"
 mkdir -p "$HOME"
 # Keep git away from the host's system and global config (signing, hooks) and any inherited repo.
