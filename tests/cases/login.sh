@@ -3588,7 +3588,7 @@ EOF
       cp -- "$REPO_ROOT"/dotfiles/{.bash_profile,.gpg-agent-gnome} "$lm_case/home/"
       mkdir -p -- "$lm_case/home/.config/autostart"
       cp -- "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$lm_case/home/.config/autostart/"
-      sed -i 's/other accounts:/switch accounts:/' "$start"
+      sed -i 's/other accounts:/switch accounts:/; s|^exec /usr/bin/login "$@"$|exec /usr/bin/login -p "$@" # keep LANG|' "$start"
       installer --doctor
       [[ $rc -eq 0 && "$out" == *"disabled (TTY1 asks only for the password of testuser)"* ]] ||
         broken "--doctor with a working edited TTY1 script"

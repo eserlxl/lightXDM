@@ -247,7 +247,7 @@ show_status() {
   preset_user="$(dropin_preset_user "$OVERRIDE_FILE")" || true
   if [[ -n "$preset_user" ]] && grep -Fq -- "--login-program $TTY1_LOGIN " "$OVERRIDE_FILE" &&
     { [[ ! -f "$TTY1_LOGIN" || ! -x "$TTY1_LOGIN" ]] || ! bash -n -- "$TTY1_LOGIN" 2>/dev/null ||
-      ! grep -Fxq -- 'exec /usr/bin/login "$@"' "$TTY1_LOGIN"; }; then
+      ! grep -Eq -- '^([^#]*[[:space:]/])?login([[:space:]]|$)' "$TTY1_LOGIN"; }; then
     login_warn="Warning: $TTY1_LOGIN is missing, broken or cannot be executed, so TTY1 cannot ask for a password; switch the preset user on again."
     warnings+=("$login_warn")
   fi
