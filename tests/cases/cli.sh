@@ -2800,12 +2800,20 @@ fi
 # 3) Walk every saved (mode x option) verdict row and compare rc, sudo, and first refusal line.
 declare -A seen_fixture_opts=()
 declare -A seen_fixture_modes=()
+declare -A seen_mode_texts=() seen_pairs=()
 checked=0
 mismatches=0
 while IFS=$'\t' read -r mode_str opt_str exp_rc exp_sudo exp_msg; do
   [[ -z "$mode_str" || "$mode_str" == \#* ]] && continue
   seen_fixture_opts["$opt_str"]=1
   seen_fixture_modes["${mode_str%% *}"]=1
+  seen_mode_texts["$mode_str"]=1
+  pair="$mode_str"$'\t'"$opt_str"
+  if [[ -n "${seen_pairs[$pair]+x}" ]]; then
+    printf 'DUPLICATE_FIXTURE_PAIR: %s | %s\n' "$mode_str" "$opt_str"
+    exit 1
+  fi
+  seen_pairs["$pair"]=1
   run_verdict_row "$mode_str" "$opt_str"
 
   row_ok=1
@@ -2846,8 +2854,9 @@ for guarded_mode in "${guarded_modes[@]}"; do
   fi
 done
 
-if (( checked < 700 )); then
-  printf 'TOO_FEW_ROWS: checked=%d\n' "$checked"
+expected=$(( ${#seen_mode_texts[@]} * ${#seen_fixture_opts[@]} ))
+if (( checked != expected )); then
+  printf 'MISSING_FIXTURE_PAIR: checked=%d expected=%d\n' "$checked" "$expected"
   mismatches=$((mismatches + 1))
 fi
 
