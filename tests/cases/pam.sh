@@ -1182,6 +1182,50 @@ for pam_tp_b_nl in with without; do
   fi
 done
 
+# (b2) The original backup can already contain local rules. Only the selected keyring comes back.
+pam_tp_b2_login="$pam_tp_etc/pam.d/login"
+for pam_tp_b2_case in u2f include keyring plasma no-keyring packaged; do
+  reset_pam_tp_fixture
+  pam_tp_b2_args=(--pam-only --take-pacnew --de i3)
+  pam_tp_b2_rule="auth required pam_u2f.so"
+  case "$pam_tp_b2_case" in
+    include) pam_tp_b2_rule="account include local-account" ;;
+    keyring | plasma | no-keyring)
+      pam_tp_b2_rule=$'auth optional pam_gnome_keyring.so\nsession optional pam_gnome_keyring.so auto_start'
+      [[ "$pam_tp_b2_case" != plasma ]] || pam_tp_b2_args=(--pam-only --take-pacnew --de plasma)
+      [[ "$pam_tp_b2_case" != no-keyring ]] || pam_tp_b2_args+=(--no-keyring)
+      ;;
+  esac
+  printf '%s\n' '# auth required pam_other.so' '-auth [success=ok default=bad] /usr/lib/security/pam_nologin.so quiet' \
+    "$pam_tp_b2_rule" >>"$pam_tp_b2_login.lightxdm.bak"
+  cp -- "$pam_tp_b2_login.lightxdm.bak" "$pam_tp_b2_login"
+  if [[ "$pam_tp_b2_case" == u2f ]]; then
+    printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION" >>"$pam_tp_b2_login"
+  elif [[ "$pam_tp_b2_case" == packaged ]]; then
+    sha256sum <"$pam_tp_b2_login" | awk '{print $1}' >"$pam_tp_etc/lightxdm/pam-login-base"
+  fi
+  cp -a -- "$pam_tp_etc" "$pam_tp_dir/b2_$pam_tp_b2_case"
+  pam_tp_b2_dry_rc=0 pam_tp_b2_rc=0
+  pam_tp_b2_dry="$(run_pam_tp_install "${pam_tp_b2_args[@]}" --dry-run 2>&1)" || pam_tp_b2_dry_rc=$?
+  diff -qr -- "$pam_tp_dir/b2_$pam_tp_b2_case" "$pam_tp_etc" || fail "--take-pacnew changed files in preview"
+  pam_tp_b2_out="$(run_pam_tp_install "${pam_tp_b2_args[@]}" 2>&1)" || pam_tp_b2_rc=$?
+  pam_tp_b2_reason="Refusing --take-pacnew: $pam_tp_b2_login has rules that are older than lightXDM"
+  pam_tp_b2_reason+=" and missing in $pam_tp_b2_login.pacnew: ${pam_tp_b2_rule%%$'\n'*}"
+  if [[ "$pam_tp_b2_case" == keyring || "$pam_tp_b2_case" == packaged ]]; then
+    [[ $pam_tp_b2_dry_rc -eq 0 && "$pam_tp_b2_dry" == *"Would replace "* && $pam_tp_b2_rc -eq 0 &&
+      ! -e "$pam_tp_b2_login.pacnew" ]] && grep -Fxq "$PAM_GNOME_KEYRING_AUTH" "$pam_tp_b2_login" &&
+      grep -Fxq "$PAM_GNOME_KEYRING_SESSION" "$pam_tp_b2_login" && {
+        pass "--take-pacnew accepts an older rule it restores or the package supplied ($pam_tp_b2_case)"
+        continue
+      }
+  elif [[ $pam_tp_b2_dry_rc -eq 1 && $pam_tp_b2_rc -eq 1 && "$pam_tp_b2_dry" == *"$pam_tp_b2_reason"* &&
+    "$pam_tp_b2_out" == *"$pam_tp_b2_reason"* ]] && diff -qr -- "$pam_tp_dir/b2_$pam_tp_b2_case" "$pam_tp_etc"; then
+    pass "--take-pacnew names an older rule it would drop and leaves files unchanged ($pam_tp_b2_case)"
+    continue
+  fi
+  fail "--take-pacnew older rule ($pam_tp_b2_case) dry=$pam_tp_b2_dry_rc live=$pam_tp_b2_rc $pam_tp_b2_dry / $pam_tp_b2_out"
+done
+
 # (c) Missing, symlinked, or unreadable backup: refuses with "cannot tell" and leaves files unchanged
 reset_pam_tp_fixture
 rm -f -- "$pam_tp_etc/pam.d/login.lightxdm.bak"

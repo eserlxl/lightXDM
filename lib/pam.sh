@@ -1349,7 +1349,8 @@ packaged_login_pam_sha256() {
 # Check whether $LOGIN_FILE differs from its backup (or recorded PAM_LOGIN_BASE_STATE) only by
 # lightXDM's exact keyring lines and complete 4-line GNOME blocks, and whether ${LOGIN_FILE}.pacnew
 # is a regular non-symlink file with a valid auth stack matching the owning package's mtree sha256.
-# Uses sudo only when preview ($1) is 0.
+# Uses sudo only when preview ($1) is 0. The desktop, keyring and --no-keyring flag ($2 to $4)
+# determine which keyring module this run puts back.
 # On success, return 0 and print the raw login snapshot's SHA-256 only on live runs.
 # For user edits, print a unified diff against the backup and return 1.
 # For other refusals, print the reason and return 2.
@@ -1558,23 +1559,15 @@ login_pacnew_takeover_check() (
     printf '%s\n' "${sum%% *}"
   }
 
-  if [[ "$stripped_sum" == "$backup_sum" ]]; then
-    print_checked_login_sum
-    return
-  fi
   last="$(tail -c 1 -- "$backup_tmp")" || {
     printf 'cannot tell: failed to inspect %s\n' "$backup"
     return 2
   }
-  if [[ -n "$last" ]]; then
+  if [[ -n "$last" && "$stripped_sum" != "$backup_sum" ]]; then
     backup_nl_sum="$(set -o pipefail; { cat -- "$backup_tmp" && printf '\n'; } | sha256sum)" || {
       printf 'cannot tell: failed to hash %s\n' "$backup"
       return 2
     }
-    if [[ "$stripped_sum" == "${backup_nl_sum%% *}" ]]; then
-      print_checked_login_sum
-      return
-    fi
   fi
 
   if [[ $preview -eq 1 ]] && pam_path_needs_sudo "$PAM_LOGIN_BASE_STATE" 1; then
@@ -1607,6 +1600,40 @@ login_pacnew_takeover_check() (
         return
       fi
     fi
+  fi
+
+  if [[ "$stripped_sum" == "$backup_sum" || "$stripped_sum" == "${backup_nl_sum%% *}" ]]; then
+    # The first backup can already contain local rules. Package updates can reorder rules or change options.
+    local module="" auth_line session_line backend missing
+    [[ ${4:-1} -eq 1 ]] || select_keyring_pam_rules "$2" "$3"
+    if ! missing="$(awk -v restore="$module" '
+      FNR == 1 { continued = "" }
+      {
+        sub(/#.*/, "")
+        sub(/[[:space:]]+$/, "")
+        $0 = continued $0
+        continued = ""
+        if (sub(/\\$/, "")) { continued = $0; next }
+        rule = $0
+        if (tolower($1) == "@include") name = $2
+        else if (tolower($1) ~ /^-?(auth|account|password|session)$/) {
+          if ($2 ~ /^\[/) sub(/\[[^]]+\]/, "[]")
+          name = $3
+          sub(/^.*\//, "", name)
+        } else next
+        if (NR == FNR) seen[name] = 1
+        else if (name != "" && name != restore && !(name in seen)) { print rule; exit }
+      }
+    ' "$pacnew_tmp" "$stripped_tmp")"; then
+      printf 'cannot tell: could not compare rules in %s and %s\n' "$LOGIN_FILE" "$pacnew"
+      return 2
+    fi
+    if [[ -n "$missing" ]]; then
+      printf '%s has rules that are older than lightXDM and missing in %s: %s\n' "$LOGIN_FILE" "$pacnew" "$missing"
+      return 2
+    fi
+    print_checked_login_sum
+    return
   fi
 
   if command -v diff >/dev/null 2>&1; then

@@ -165,7 +165,7 @@ preview_pam_only() {
   local PAM_PREVIEW_LOGIN_SRC="" UPDATE_LOGIN_SUM=""
   if [[ $take_pacnew -eq 1 ]]; then
     local takeover_out="" takeover_rc=0
-    takeover_out="$(login_pacnew_takeover_check 1)" || takeover_rc=$?
+    takeover_out="$(login_pacnew_takeover_check 1 "$de" "$keyring" "$no_keyring")" || takeover_rc=$?
     if [[ $takeover_rc -eq 0 ]]; then
       check_pacnew_rollback_copy 0 || return 1
       printf 'Would replace %s with %s.pacnew\n' "$LOGIN_FILE" "$LOGIN_FILE"
@@ -928,8 +928,9 @@ Options:
                     An explicit built-in --de with --no-keyring works without a home directory
   --take-pacnew     with --pam-only, replace /etc/pam.d/login with /etc/pam.d/login.pacnew, put
                     lightXDM's lines back and remove the .pacnew last, only when the login file differs
-                    from its original backup (or recorded base) solely by lightXDM's lines; refuses with
-                    a diff or reason otherwise (preview with --pam-only --take-pacnew --dry-run).
+                    from its original backup (or recorded base) solely by lightXDM's lines.
+                    For a backup match alone, it also refuses to drop an older module or include
+                    target unless it restores that keyring module. Preview with --dry-run.
                     For the saved desktop, keyring unlock stays off while it is switched off
                     Verifies .pacnew against the owning package's mtree sha256 and keeps the previous login file at /etc/pam.d/login.lightxdm-pre-pacnew
   --status          show the current lightXDM configuration, login-shell hook state, dotfile state, PAM state (including
@@ -2768,7 +2769,7 @@ install_main() {
     if [[ $take_pacnew -eq 1 ]]; then
       local takeover_out="" takeover_rc=0 pacnew_tmp="" pacnew_sum=""
       local rollback_copy="${LOGIN_FILE}.lightxdm-pre-pacnew" rollback_dir_target=""
-      takeover_out="$(login_pacnew_takeover_check 0)" || takeover_rc=$?
+      takeover_out="$(login_pacnew_takeover_check 0 "$de" "$keyring" "$no_keyring")" || takeover_rc=$?
       if [[ $takeover_rc -eq 1 ]]; then
         log "Refusing --take-pacnew: $LOGIN_FILE has edits outside lightXDM's lines; merge ${LOGIN_FILE}.pacnew by hand (for example with pacdiff), then run lightxdm-update (or $(script_cmd install.sh) --update)."
         [[ -z "$takeover_out" ]] || printf '%s\n' "$takeover_out" >&2
