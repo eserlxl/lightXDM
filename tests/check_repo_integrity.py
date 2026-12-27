@@ -35,7 +35,7 @@ LAUNCHER_SCRIPTS = {
     "lightxdm-uninstall": "uninstall.sh",
     "lightxdm-autologin": "enable-autologin.sh",
 }
-MANDATORY_POST_PACKAGE_FILES = set(LAUNCHER_SCRIPTS.values()) | {"README.md"}
+MANDATORY_POST_PACKAGE_FILES = set(LAUNCHER_SCRIPTS.values()) | {"README.md", FROZEN_LICENSE_PATH}
 # aurgen's source filter drops hidden files and docs; package.keep must re-admit these paths.
 # A trailing slash makes aurgen keep a directory prefix, so "docs" alone would keep nothing.
 MANDATORY_KEEP_ENTRIES = ("README.md", "docs/", "dotfiles/")

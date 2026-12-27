@@ -11,7 +11,7 @@ lightxdm-install   # as your regular user, not root
 
 If your login shell is zsh or fish, run `lightxdm-install --setup-shell auto` before your next TTY1 login.
 
-The [`lightxdm`](https://aur.archlinux.org/packages/lightxdm) package installs only the tool: the scripts and templates in `/usr/share/lightxdm`, the README in `/usr/share/doc/lightxdm` and these guides in `/usr/share/doc/lightxdm/docs`, tab completion scripts for bash (`/usr/share/bash-completion/completions`), zsh (`/usr/share/zsh/site-functions/_lightxdm`), and fish (`/usr/share/fish/vendor_completions.d`), and four commands. It changes no setting by itself; pacman prints a note that tells you to run `lightxdm-install`.
+The [`lightxdm`](https://aur.archlinux.org/packages/lightxdm) package installs only the tool: the scripts and templates in `/usr/share/lightxdm`, the README and the license in `/usr/share/doc/lightxdm` and these guides in `/usr/share/doc/lightxdm/docs`, tab completion scripts for bash (`/usr/share/bash-completion/completions`), zsh (`/usr/share/zsh/site-functions/_lightxdm`), and fish (`/usr/share/fish/vendor_completions.d`), and four commands. It changes no setting by itself; pacman prints a note that tells you to run `lightxdm-install`.
 
 | Command | Runs |
 |---------|------|

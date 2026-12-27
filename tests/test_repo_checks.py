@@ -32,7 +32,7 @@ package:
   keep: [README.md, docs/, dotfiles/]
   post_package:
     - 'install -Dm644 -t "$pkgdir/usr/share/$pkgname" install.sh uninstall.sh enable-autologin.sh'
-    - 'install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md'
+    - 'install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md LICENSE'
 
 executables:
   source: bin
@@ -450,6 +450,7 @@ class RepoIntegrityTests(unittest.TestCase):
                     " enable-autologin.sh'",
                     "'",
                 ),
+                f"{manifest} package.post_package missing target: LICENSE": (manifest, " LICENSE'", "'"),
                 # Without a pam section the hook's script path is looked up as it stands.
                 f"{manifest} missing ALPM hook Exec = target: /usr/share/lightxdm/pam/login-pacnew-note.sh\n": (
                     manifest,
@@ -917,7 +918,7 @@ class RepoIntegrityTests(unittest.TestCase):
             self.assertNotEqual(broken.returncode, 0)
             self.assertIn("docs/guide.md links to drafts/local.md", broken.stderr)
 
-            yaml = BASE_YAML.replace(" README.md'", " README.md docs/drafts/local.md'")
+            yaml = BASE_YAML.replace(" README.md ", " README.md docs/drafts/local.md ")
             (root / "aur" / "aurgen.install.yaml").write_text(yaml, encoding="utf-8")
             guide.write_text("See [the draft](../local.md).\n", encoding="utf-8")
             explicit_install = _run_integrity(root)

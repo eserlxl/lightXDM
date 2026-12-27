@@ -31,7 +31,7 @@ package:
   # The scripts live at the repository root, which a copy section cannot use as its source.
   post_package:
     - 'install -Dm644 -t "$pkgdir/usr/share/$pkgname" install.sh uninstall.sh enable-autologin.sh'
-    - 'install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md'
+    - 'install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md LICENSE'
 
 # Launchers: lightxdm-install, lightxdm-update, lightxdm-uninstall, lightxdm-autologin
 executables:
