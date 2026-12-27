@@ -1248,6 +1248,12 @@ status_collect_dotfiles() {
   if [[ -n "$session_dotfile" ]]; then
     dotfile_targets+=("$session_dotfile")
     dotfile_sources+=("$session_source")
+    local other="$HOME/.wayland-session"
+    [[ "$session_dotfile" != "$other" ]] || other="$HOME/.xinitrc"
+    if [[ -e "$other.lightxdm.bak" || -L "$other.lightxdm.bak" ]]; then
+      dotfile_targets+=("$other")
+      dotfile_sources+=("")
+    fi
   else
     if [[ -e "$HOME/.wayland-session" || -L "$HOME/.wayland-session" ]]; then
       dotfile_targets+=("$HOME/.wayland-session")

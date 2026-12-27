@@ -2954,6 +2954,50 @@ PY
   fi
 done
 
+# An X11 install moves the Wayland launcher aside. A Wayland install leaves ~/.xinitrc in place.
+for wl_case in none file link gnome x11 x11-link; do
+  wl_home="$js_dir/backup_$wl_case"
+  wl_path="$wl_home/.wayland-session"
+  mkdir -p "$wl_home/.local/state/lightxdm"
+  wl_de=i3
+  case "$wl_case" in
+    file) : >"$wl_path.lightxdm.bak" ;;
+    link) ln -s missing "$wl_path.lightxdm.bak" ;;
+    gnome)
+      wl_de=gnome
+      : >"$wl_path.lightxdm.bak"
+      install -m755 "$REPO_ROOT/dotfiles/.wayland-session-gnome" "$wl_path"
+      ;;
+    x11 | x11-link)
+      wl_de=gnome
+      wl_path="$wl_home/.xinitrc"
+      if [[ "$wl_case" == x11 ]]; then
+        printf 'exec dwm\n' >"$wl_path"
+        ( export HOME="$wl_home"; unset XDG_STATE_HOME XDG_CONFIG_HOME; copy_dotfiles i3 && copy_dotfiles gnome )
+      else
+        ln -s missing "$wl_path.lightxdm.bak"
+      fi
+      ;;
+  esac
+  printf 'de=%s\nno_packages=1\n' "$wl_de" >"$wl_home/.local/state/lightxdm/install-choices"
+  if wl_text="$(run_js_markers "$wl_home" --status)" && wl_json="$(run_js_markers "$wl_home" --status --json)" &&
+    TEXT="$wl_text" JSON_OUT="$wl_json" python3 -B - "$wl_path" "$wl_case" <<'PY'
+import json, os, sys
+path, case = sys.argv[1:]
+state = {"gnome": "up-to-date", "x11": "matches-recorded"}.get(case, "missing")
+label = "matches recorded install" if case == "x11" else state
+want = [] if case == "none" else [(state, path + ".lightxdm.bak")]
+lines = [s for s in os.environ["TEXT"].splitlines() if s.startswith(f"  {path}:")]
+rows = [(d["state"], d["backup"]) for d in json.loads(os.environ["JSON_OUT"])["dotfiles"] if d["path"] == path]
+assert rows == want and lines == [f"  {path}: {label} (backup present: {b})" for _, b in want], (rows, lines)
+PY
+  then
+    pass "Session launcher backup in --status and --status --json ($wl_case)"
+  else
+    fail "Session launcher backup in --status and --status --json ($wl_case)"
+  fi
+done
+
 # 3e) lightxdm.autostart=0 on the kernel command line makes the login hooks skip every launch, so --status says so in
 # text and JSON. Only that whole word counts: near-miss words leave both outputs as they are, and a pause marker wins.
 ks_skip="TTY1 auto-start: skipped for this boot (lightxdm.autostart=0 is on the kernel command line)"
