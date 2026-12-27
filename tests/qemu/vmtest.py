@@ -1386,6 +1386,10 @@ def run_vm(port_lock):
             f.write(f"FAIL: {DESKTOP}: {os.path.basename(RUN)} belongs to a running VM "
                     "(kept with LIGHTXDM_VM_KEEP=1?)\nDONE pass=0 fail=1\n")
         return 0
+    # A machine that does not boot must not leave the logs and pictures of the run before.
+    for name in os.listdir(RUN):
+        if name.endswith((".log", ".png")):
+            os.remove(os.path.join(RUN, name))
     with open(RESULT, "w"), open(os.path.join(RUN, "driver.log"), "w"):
         pass
     pin_host_key()

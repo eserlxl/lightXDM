@@ -1112,7 +1112,8 @@ class HelpersAndMainBoundaryTests(unittest.TestCase):
         with open(os.path.join(self.vm_dir, "host_key.pub"), "w", encoding="utf-8") as f:
             f.write("ssh-ed25519 AAAATESTKEY\n")
         kept_files = {name: f"the kept VM's {name}\n"
-                      for name in ("qmp.sock", "qemu.log", "serial.log", "driver.log", "known_hosts")}
+                      for name in ("qmp.sock", "qemu.log", "serial.log", "driver.log", "install.log", "login1.png",
+                                   "known_hosts")}
         for name, text in kept_files.items():
             with open(os.path.join(vmtest.RUN, name), "w", encoding="utf-8") as f:
                 f.write(text)
@@ -1138,7 +1139,7 @@ class HelpersAndMainBoundaryTests(unittest.TestCase):
         with open(os.path.join(self.vm_dir, "host_key.pub"), "w", encoding="utf-8") as f:
             f.write("ssh-ed25519 AAAATESTKEY\n")
         kept_files = {name: f"the kept VM's {name}\n"
-                      for name in ("qemu.log", "serial.log", "driver.log", "known_hosts")}
+                      for name in ("qemu.log", "serial.log", "driver.log", "install.log", "login1.png", "known_hosts")}
         for name, text in kept_files.items():
             with open(os.path.join(vmtest.RUN, name), "w", encoding="utf-8") as f:
                 f.write(text)
@@ -1305,6 +1306,10 @@ exit "$VMTEST_SSH_RC"''',
     def test_main_starts_each_driver_log_fresh(self):
         with open(os.path.join(self.vm_dir, "host_key.pub"), "w", encoding="utf-8") as f:
             f.write("ssh-ed25519 AAAATESTKEY\n")
+        for name in ("install.log", "install-xfce.log", "uninstall.log", "update-hand-edit.log", "login1.png",
+                     "preset-user-prompt.png"):
+            with open(os.path.join(vmtest.RUN, name), "w", encoding="utf-8") as f:
+                f.write("old run\n")
         for _ in range(2):
             with mock.patch("vmtest.boot", return_value=mock.MagicMock(**{"poll.return_value": None})), \
                     mock.patch("vmtest.Qmp"), \
@@ -1315,6 +1320,8 @@ exit "$VMTEST_SSH_RC"''',
         with open(os.path.join(vmtest.RUN, "driver.log"), encoding="utf-8") as f:
             self.assertEqual([line.split(" ", 1)[1] for line in f.read().splitlines()],
                              ["FAIL: xfce: VM boots and answers SSH"])
+        self.assertEqual(sorted(name for name in os.listdir(vmtest.RUN) if name.endswith((".log", ".png"))),
+                         ["driver.log"])
 
     def test_main_turns_a_signal_into_a_failure_that_still_stops_qemu(self):
         with open(os.path.join(self.vm_dir, "host_key.pub"), "w", encoding="utf-8") as f:
@@ -3574,6 +3581,8 @@ class MainModeOrchestrationTests(unittest.TestCase):
         with open(vmtest.RESULT, encoding="utf-8") as f:
             self.assertEqual(f.read().splitlines()[-1], "DONE pass=2 fail=1")
 
+        source_log = os.path.join(vmtest.RUN, "install-xfce.log")
+        os.remove(source_log)
         cmds_ok = []
 
         def ok_ssh(cmd, timeout=600, stdin=None):
@@ -3600,7 +3609,8 @@ class MainModeOrchestrationTests(unittest.TestCase):
         kept_proc.kill.assert_not_called()
         self.assertTrue(any("install.sh --de xfce" in c for c in cmds_ok))
         self.assertTrue(any("install.sh --de plasma" in c for c in cmds_ok))
-        self.assertTrue(os.path.isfile(os.path.join(vmtest.RUN, "install-xfce.log")))
+        with open(source_log, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "ok")
         self.assertTrue(os.path.isfile(os.path.join(vmtest.RUN, "install.log")))
         # A kept run skips every check after login1, so it must not read as a pass.
         self.assertIn("FAIL: xfce:plasma: scenario finished (LIGHTXDM_VM_KEEP=1 left the VM running after login1)",
@@ -3769,13 +3779,16 @@ class MainModeOrchestrationTests(unittest.TestCase):
             vmtest.results,
         )
 
+        source_log = os.path.join(vmtest.RUN, "install-xfce.log")
+        os.remove(source_log)
         cmds_ok, _ = self._run_lane("xfce:plasma+package", _package_guest("plasma"))
         self.assertFalse(any("~/lightXDM" in c or "/lightXDM/" in c or "install.sh" in c for c in cmds_ok))
         self.assertIn("su - tester -s /bin/bash -c 'lightxdm-install --de xfce' 2>&1", cmds_ok)
         self.assertIn("su - tester -s /bin/bash -c 'lightxdm-install --de plasma' 2>&1", cmds_ok)
         self.assertIn("PASS: xfce:plasma+package: lightxdm-install --de xfce exits 0", vmtest.results)
         self.assertIn("PASS: xfce:plasma+package: lightxdm-install --de plasma exits 0", vmtest.results)
-        self.assertTrue(os.path.isfile(os.path.join(vmtest.RUN, "install-xfce.log")))
+        with open(source_log, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "installed\n")
         self.assertTrue(os.path.isfile(os.path.join(vmtest.RUN, "install.log")))
         with open(vmtest.RESULT, encoding="utf-8") as f:
             lines = f.read().splitlines()
