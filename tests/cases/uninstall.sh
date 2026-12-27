@@ -1185,7 +1185,12 @@ assert d["warnings"] == [] and d["notes"] == [], d
 fi
 
 # 2b) Account recheck in --status --json: missing (rc 2), renamed, nologin, uid 0 warn; rc 3 adds a Note only
-mkdir -p "$auto_json_dir/account.d"
+mkdir -p "$auto_json_dir/account.d" "$auto_json_dir/preset.d"
+cat >"$auto_json_dir/preset.d/lightxdm-autologin.conf" <<'EOF'
+[Service]
+ExecStart=
+ExecStart=-/usr/bin/agetty --skip-login -o '-- checkuser' --noclear %I $TERM
+EOF
 # shellcheck disable=SC2016  # $TERM is literal systemd syntax
 printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin checkuser --noclear %%I $TERM\n' >"$auto_json_dir/account.d/lightxdm-autologin.conf"
 for auto_acct_spec in \
@@ -1220,6 +1225,31 @@ else:
 ' "$auto_acct_out" "$auto_acct_kind" "$auto_acct_msg"; then
     auto_json_report+=" [account-$auto_acct_mode: rc=$auto_acct_rc err=$(cat "$auto_json_dir/acct.err") out=$auto_acct_out]"
   fi
+
+  preset_msg="${auto_acct_msg/autologin account/preset user}"
+  if [[ "$auto_acct_kind" == warn ]]; then
+    preset_msg="${preset_msg%%;*}, so TTY1 cannot log it in; repair the account or switch the preset user on again."
+  fi
+  for preset_script in enable-autologin.sh install.sh; do
+    preset_cmd=(env PATH="$status_getent_bin:$PATH" STUB_AUTOLOGIN_GETENT="$auto_acct_mode"
+      OVERRIDE_DIR="$auto_json_dir/preset.d" AUTOLOGIN_DROPIN_DIR="$auto_json_dir/preset.d"
+      LOGIN_FILE="$auto_json_dir/login_plain" bash "$REPO_ROOT/$preset_script" --status)
+    if preset_out="$("${preset_cmd[@]}" 2>&1)" && preset_json="$("${preset_cmd[@]}" --json)" &&
+      [[ "$preset_out" == *"preset user checkuser ("*"$preset_msg"* ]] &&
+      python3 -B - "$preset_json" "$auto_acct_kind" "$preset_msg" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+auto = d.get("autologin", d)
+assert auto["state"] == "disabled" and auto["user"] is None and auto["preset_user"] == "checkuser", auto
+assert auto["warnings"] == ([sys.argv[3]] if sys.argv[2] == "warn" else []), auto
+assert auto["notes"] == ([sys.argv[3]] if sys.argv[2] == "note" else []), auto
+PY
+    then
+      pass "$preset_script --status checks the preset user in text and JSON ($auto_acct_mode)"
+    else
+      fail "$preset_script --status preset user ($auto_acct_mode, out=$preset_out, json=${preset_json:-})"
+    fi
+  done
 done
 
 # 3) Unreadable OVERRIDE_DIR, drop-in, and unsearchable LOGIN_FILE -> unknown-needs-root / null keyring, empty stderr
@@ -5582,6 +5612,10 @@ assert any(f"Note: cannot read {unread};" in n for n in d["notes"]), d["notes"]
       return 1
     fi
   fi
+  printf "ExecStart=-/usr/bin/agetty --skip-login -o '-- testuser' --noclear %%I\n" >"$dropin"
+  txt_out="$(run_un_acct_dry --dry-run 2>&1)" || return 1
+  [[ "$txt_out" == *"Would make TTY1 ask for the user name again"* && "$txt_out" != *"preset user"* ]] ||
+    { echo "dry-run with preset user ($mode): $txt_out"; return 1; }
 )
 for un_acct_mode in missing rc3; do
   if un_acct_out="$(uninstall_dry_run_autologin_account_case "$un_acct_mode" 2>&1)"; then

@@ -260,18 +260,23 @@ show_status() {
     [[ -z "$preset_user" ]] || echo "preset user $preset_user ($OVERRIDE_FILE)"
     [[ -z "$login_warn" ]] || echo "$login_warn"
   fi
-  if [[ -n "$status_file" ]]; then
+  if [[ -n "$status_file$preset_user" ]]; then
     local account_problem="" account_rc=0
-    autologin_account_problem "$target_user" account_problem || account_rc=$?
+    autologin_account_problem "${target_user:-$preset_user}" account_problem || account_rc=$?
     if [[ $account_rc -eq 1 ]]; then
       local account_warn=""
-      account_warn="Warning: autologin account '$target_user' $account_problem; TTY1 cannot log in — disable with: sudo $(script_cmd enable-autologin.sh) --disable"
+      if [[ -n "$status_file" ]]; then
+        account_warn="Warning: autologin account '$target_user' $account_problem; TTY1 cannot log in — disable with: sudo $(script_cmd enable-autologin.sh) --disable"
+      else
+        account_warn="Warning: preset user '$preset_user' $account_problem, so TTY1 cannot log it in; repair the account or switch the preset user on again."
+      fi
       warnings+=("$account_warn")
       if [[ $json_mode -eq 0 ]]; then
         echo "$account_warn"
       fi
     elif [[ $account_rc -ne 0 ]]; then
       local account_note="Note: $account_problem"
+      [[ -n "$status_file" ]] || account_note="${account_note/autologin account/preset user}"
       notes+=("$account_note")
       if [[ $json_mode -eq 0 ]]; then
         echo "$account_note" >&2

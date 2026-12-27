@@ -372,7 +372,7 @@ preview_shared_uninstall() {
           [[ $skip_warn -eq 1 ]] && continue
           dry_warn_out "$status_line"
         elif [[ "$status_line" == Note:* ]]; then
-          if [[ "$status_line" == "Note: could not verify autologin account "* ]]; then
+          if [[ "$status_line" == "Note: could not verify "@("autologin account"|"preset user")" "* ]]; then
             continue
           fi
           dry_note "$status_line"

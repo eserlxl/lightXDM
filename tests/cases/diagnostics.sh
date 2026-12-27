@@ -46,6 +46,10 @@ if [[ "${1:-}" == passwd ]]; then
   if [[ -n "${DOCTOR_GETENT_FAIL_USER:-}" && "${2:-}" == "$DOCTOR_GETENT_FAIL_USER" ]]; then
     exit "${DOCTOR_GETENT_FAIL_RC:-2}"
   fi
+  case "${2:-}" in
+    oldname) set -- passwd newname ;;
+    nologinuser) FAKE_SHELL=/usr/bin/nologin ;;
+  esac
   printf '%s:x:1000:1000::%s:%s\n' "${2:-testuser}" "${HOME:-/tmp}" "${FAKE_SHELL:-/bin/bash}"
 fi
 EOF
@@ -2114,6 +2118,41 @@ if [[ $doc_rc -ne 0 ||
   doctor_ok=0
   doctor_report+=" autologin-getent-rc3 rc=$doc_rc out=[$doc_out];"
 fi
+
+doc_preset_dir="$doctor_etc/getty@tty1.service.d"
+for doc_preset_case in "missinguser|2|FAIL|does not exist" "oldname|0|FAIL|does not match passwd entry 'newname'" \
+  "nologinuser|0|FAIL|has non-interactive shell '/usr/bin/nologin'" "missinguser|3|WARN|" "testuser|0|ok|"; do
+  IFS='|' read -r doc_user doc_getent_rc doc_level doc_problem <<<"$doc_preset_case"
+  cat >"$doc_preset_dir/lightxdm-autologin.conf" <<EOF
+[Service]
+ExecStart=
+ExecStart=-/usr/bin/agetty --skip-login -o '-- $doc_user' --noclear %I \$TERM
+EOF
+  doc_detail="disabled (TTY1 asks only for the password of $doc_user)"
+  doc_want_rc=0
+  if [[ "$doc_level" == FAIL ]]; then
+    doc_detail="disabled — preset user '$doc_user' $doc_problem, so TTY1 cannot log it in; repair the account or switch the preset user on again."
+    doc_want_rc=1
+  elif [[ "$doc_level" == WARN ]]; then
+    doc_detail="disabled — could not verify preset user '$doc_user' (getent exited 3)."
+  fi
+  doc_rc=0 doc_js_rc=0
+  doc_out="$(DOCTOR_GETENT_FAIL_USER=missinguser DOCTOR_GETENT_FAIL_RC="$doc_getent_rc" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  doc_js_out="$(DOCTOR_GETENT_FAIL_USER=missinguser DOCTOR_GETENT_FAIL_RC="$doc_getent_rc" run_doctor_cmd --doctor --json)" || doc_js_rc=$?
+  if [[ $doc_rc -eq $doc_want_rc && $doc_js_rc -eq $doc_want_rc && "$doc_out" == *"Autologin: $doc_level ($doc_detail)"* ]] &&
+    python3 -B - "$doc_js_out" "$doc_level" "$doc_detail" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+row = next(c for c in d["checks"] if c["name"] == "Autologin")
+assert row["status"] == sys.argv[2].lower() and row["detail"] == sys.argv[3], row
+assert d["issues"] == int(row["status"] == "fail") and d["warnings"] == int(row["status"] == "warn"), d
+PY
+  then
+    pass "--doctor checks the preset user in text and JSON ($doc_user, $doc_level)"
+  else
+    fail "--doctor preset user ($doc_user, $doc_level, rc=$doc_rc/$doc_js_rc, out=$doc_out, json=$doc_js_out)"
+  fi
+done
 
 # Root-only unreadable PAM/autologin degrade softly to unknown (needs root)
 if [[ $EUID -ne 0 ]]; then
