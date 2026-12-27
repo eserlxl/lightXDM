@@ -32,7 +32,7 @@ package:
   keep: [README.md, docs/, dotfiles/]
   post_package:
     - 'install -Dm644 -t "$pkgdir/usr/share/$pkgname" install.sh uninstall.sh enable-autologin.sh'
-    - 'install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md LICENSE'
+    - 'install -Dm644 -t "${pkgdir}/usr/share/doc/$pkgname" README.md LICENSE'
 
 executables:
   source: bin
@@ -225,7 +225,7 @@ Run as root, the script exits with an error (only `--set-owner <user>` requires 
 `--dotfile-updates diff`, `--dotfile-updates <...> --dry-run`, `--install-session <path> --dry-run` and \
 `--dry-run` work without the root check; `--session-log` refuses root; `--preflight` and `--doctor` must be run \
 as your regular user; `--guided` and `--guided --dry-run` stop at the preflight `User/sudo` blocker; also run \
-`--update`, `--pam-only`, `--recover`, `--login-mode`, `--dotfile-updates`, `--install-session` and `--dry-run` \
+`--status`, `--update`, `--pam-only`, `--recover`, `--login-mode`, `--dotfile-updates`, `--install-session` and `--dry-run` \
 as your regular user).
 """
 VALID_FEATURES_DOC = """\
@@ -451,6 +451,12 @@ class RepoIntegrityTests(unittest.TestCase):
                     "'",
                 ),
                 f"{manifest} package.post_package missing target: LICENSE": (manifest, " LICENSE'", "'"),
+                f"{manifest} package.post_package target outside $pkgdir: /usr/share/$pkgname": (
+                    manifest, '"$pkgdir/usr/share/$pkgname"', '"/usr/share/$pkgname"',
+                ),
+                f"{manifest} package.post_package target outside $pkgdir: $pkgdirusr/share/$pkgname": (
+                    manifest, '"$pkgdir/usr/share/$pkgname"', '"$pkgdirusr/share/$pkgname"',
+                ),
                 # Without a pam section the hook's script path is looked up as it stands.
                 f"{manifest} missing ALPM hook Exec = target: /usr/share/lightxdm/pam/login-pacnew-note.sh\n": (
                     manifest,
@@ -727,10 +733,11 @@ class RepoIntegrityTests(unittest.TestCase):
             self.assertNotEqual(missing.returncode, 0)
             self.assertIn("package.keep is missing", missing.stderr)
 
-            yaml_path.write_text(BASE_YAML.replace(full_keep, "  keep: README.md\n"), encoding="utf-8")
-            scalar = _run_integrity(root)
-            self.assertNotEqual(scalar.returncode, 0)
-            self.assertIn("package.keep is not a list: 'README.md'", scalar.stderr)
+            for value in ("README.md", '"[README.md, docs/, dotfiles/]"'):
+                yaml_path.write_text(BASE_YAML.replace(full_keep, f"  keep: {value}\n"), encoding="utf-8")
+                scalar = _run_integrity(root)
+                self.assertNotEqual(scalar.returncode, 0)
+                self.assertIn("package.keep is not a list: " + repr(value.strip('"')), scalar.stderr)
 
             block_keep = "  keep:\n    - README.md\n    - 'docs/'\n    - dotfiles/\n"
             yaml_path.write_text(BASE_YAML.replace(full_keep, block_keep), encoding="utf-8")
@@ -1390,6 +1397,11 @@ class RepoIntegrityTests(unittest.TestCase):
     def test_wrapper_path_option_and_subshell_python_invocations(self):
         bad_lines = [
             "env -u SUDO_USER python3 tests/helper.py",
+            "PYTHONDONTWRITEBYTECODE=1 python3 -I -m unittest discover -s tests",
+            "PYTHONDONTWRITEBYTECODE=1 python3 -E tests/helper.py",
+            "PYTHONDONTWRITEBYTECODE=1 env -u PYTHONDONTWRITEBYTECODE python3 tests/helper.py",
+            "PYTHONDONTWRITEBYTECODE=1 env --unset=PYTHONDONTWRITEBYTECODE python3 tests/helper.py",
+            "PYTHONDONTWRITEBYTECODE=1 env -i python3 tests/helper.py",
             "command -p python3 tests/helper.py",
             "/usr/bin/python3 -m unittest discover -s tests",
             "python3 -Ximporttime tests/helper.py",
@@ -1421,6 +1433,8 @@ class RepoIntegrityTests(unittest.TestCase):
 
         good_lines = [
             'PYTHONDONTWRITEBYTECODE="1" python3 tests/helper.py',
+            "PYTHONDONTWRITEBYTECODE=1 python3 -IB -m unittest discover -s tests",
+            "PYTHONDONTWRITEBYTECODE=1 env -u SUDO_USER python3 tests/helper.py",
             "env -u SUDO_USER PYTHONDONTWRITEBYTECODE=1 python3 tests/helper.py",
             "command -p -v python3",
             "command -pv python3",
@@ -1450,7 +1464,6 @@ class RepoIntegrityTests(unittest.TestCase):
             proc_ok = _run_integrity(root)
             self.assertEqual(proc_ok.returncode, 0, proc_ok.stderr)
 
-    @unittest.skipUnless(shutil.which("git"), "git required for checkout fixture")
     def test_module_docs_list_every_lib_module(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
@@ -1582,6 +1595,7 @@ class RepoIntegrityTests(unittest.TestCase):
                 "shared_printer() {\n"
                 "  echo override\n"
                 "}\n"
+                "main() { install_main; }\n"
                 "install_main() {\n"
                 "  if [[ $sudo_ready -ne 1 && ( $shared_login -eq 1 || $EUID -eq 0 ) ]]; then\n"
                 "    check_root\n"
@@ -1655,7 +1669,7 @@ lightXDM/
 | `dup_helper` | `uninst_run` | None |
 | `uninst_run` | `main` (`uninstall.sh`) | None |
 """
-                + FIXTURE_SCRIPT_TABLES.replace("| `install_main` |", "| `shared_printer` |\n| `install_main` |")
+                + FIXTURE_SCRIPT_TABLES.replace("| `install_main` |", "| `main` / `shared_printer` |\n| `install_main` |")
                 + """
 | Function | Reason |
 | --- | --- |
@@ -1857,6 +1871,11 @@ lightXDM/
             # Parenthesized caller module qualifiers verify the named module defines the caller.
             with self.subTest(case="caller_module_wrong"):
                 wrong_cases = (
+                    (
+                        "| `uninst_run` | `main` (`uninstall.sh`) | None |",
+                        "| `uninst_run` | `main` (`install.sh`) | None |",
+                        "lib/uninst.sh function 'uninst_run' has stale caller(s): main (install.sh)",
+                    ),
                     (
                         "| `sub_helper` (subshell) | `show_status_view` (`lib/status.sh`) | None |",
                         "| `sub_helper` (subshell) | `show_status_view` (`lib/common.sh`) | None |",
@@ -2213,6 +2232,10 @@ lightXDM/
                     "if ! true; then",
                 ),
                 f"{rules} does not name --list-packages": ("docs/cli-reference.md", "`--list-packages`, ", ""),
+                f"{rules} does not name --status": ("docs/cli-reference.md", "`--help`, `--status`, ", "`--help`, "),
+                f"{rules} lists `--list-packages` as root-refusing, which the no-check rule of --list-packages forbids": (
+                    "docs/cli-reference.md", "`--session-log` refuses root", "`--session-log` and `--list-packages` refuse root",
+                ),
                 f"{rules} lists `--session-log` as root-exempt, which the root-refused rule of --session-log "
                 "forbids": (
                     "docs/cli-reference.md",

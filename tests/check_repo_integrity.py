@@ -168,7 +168,8 @@ ROOT_RULE_KINDS: dict[str, tuple[set[tuple[str, str]], set[tuple[str, str | None
     ),
     "guided": ({(ROOT_REFUSING, ""), (ROOT_REFUSING, "--dry-run")}, {(ROOT_REQUIRED, None), (ROOT_EXEMPT, None)}),
     "install": ({(ROOT_EXEMPT, "")}, {(ROOT_REQUIRED, None)}),
-    "no-check": (set(), {(ROOT_REQUIRED, None)}),
+    "no-check": ({(ROOT_EXEMPT, "")}, {(ROOT_REQUIRED, None), (ROOT_REFUSING, None)}),
+    "doctor": (set(), {(ROOT_REQUIRED, None)}),
 }
 # run_install_mode guards whose next line is `log "Do not run --<mode>`, and the rule each sets for <mode>.
 ROOT_GUARD_PATTERNS = {
@@ -199,7 +200,7 @@ ROOT_RULE_ANCHORS: tuple[tuple[str, tuple[str, ...], dict[str, str]], ...] = (
     ),
     ("run_guided_wizard", ("if ! run_preflight_checks; then",), {"--guided": "guided"}),
 )
-ROOT_CHECK_FREE_MODES = ("--help", "--status", "--list-sessions", "--list-packages", "--shell-snippet", "--doctor")
+ROOT_CHECK_FREE_MODES = ("--help", "--status", "--list-sessions", "--list-packages", "--shell-snippet")
 
 
 def _strip_yaml_comment(raw: str) -> str:
@@ -281,7 +282,7 @@ def parse_aurgen_yaml(yaml_path: Path) -> tuple[dict[str, dict[str, str]], dict[
                     active_list_key = key
                     active_list_indent = indent
                     section_lists[current_section].setdefault(key, [])
-                elif (items := _parse_flow_list(cleaned_val)) is not None:
+                elif val.startswith("[") and (items := _parse_flow_list(cleaned_val)) is not None:
                     section_lists[current_section][key] = items
                 else:
                     sections[current_section][key] = cleaned_val
@@ -555,6 +556,9 @@ def check_installed_paths(
         # shortcut: only `install -t DIR` lines are mapped, the only form post_package uses.
         target_idx = next((i + 1 for i, tok in enumerate(tokens[:-1]) if tok in ("-t", "--target-directory")), None)
         if target_idx is None:
+            continue
+        if not tokens[target_idx].startswith(("$pkgdir/", "${pkgdir}/")):
+            errors.append(f"aur/aurgen.install.yaml package.post_package target outside $pkgdir: {tokens[target_idx]}")
             continue
         target_dir = tokens[target_idx].removeprefix("${pkgdir}").removeprefix("$pkgdir")
         for src_file in _extract_post_package_sources([cmd]):
@@ -982,11 +986,17 @@ def _check_statement_python_invocation(tokens: list[str]) -> str | None:
         if tok == "env":
             idx += 1
             while idx < len(tokens):
-                env_tok = tokens[idx]
+                env_tok = _strip_matching_quotes(tokens[idx])
                 if env_tok == "--":
                     idx += 1
                     break
+                if env_tok in ("-", "-i", "--ignore-environment", "-uPYTHONDONTWRITEBYTECODE",
+                               "--unset=PYTHONDONTWRITEBYTECODE"):
+                    has_env_guard = False
                 if env_tok in ENV_OPTIONS_TAKE_VALUE:
+                    if (env_tok in ("-u", "--unset") and idx + 1 < len(tokens)
+                            and _strip_matching_quotes(tokens[idx + 1]) == "PYTHONDONTWRITEBYTECODE"):
+                        has_env_guard = False
                     idx += 2
                     continue
                 if env_tok.startswith("-"):
@@ -1040,6 +1050,8 @@ def _check_statement_python_invocation(tokens: list[str]) -> str | None:
                 i += 1
                 continue
             flags = arg[1:]
+            if "E" in flags or "I" in flags:
+                has_env_guard = False
             if "B" in flags:
                 has_b_flag = True
             if "c" in flags:
@@ -1432,6 +1444,11 @@ def _check_module_function_tables(
             actual_files = {caller_rel for caller_rel, _ in actual_callers}
             stale = sorted(
                 (doc_funcs - actual_names - indirect_funcs)
+                | {
+                    f"{caller_fn} ({caller_mod})"
+                    for caller_fn, caller_mod in doc_func_modules
+                    if caller_fn in actual_names - indirect_funcs and (caller_mod, caller_fn) not in actual_callers
+                }
                 | {
                     pat
                     for pat in doc_file_pats - indirect_file_pats
@@ -1866,6 +1883,7 @@ def check_root_rules_doc(root: Path, errors: list[str]) -> None:
             )
 
     rules: dict[str, str] = dict.fromkeys(ROOT_CHECK_FREE_MODES, "no-check")
+    rules["--doctor"] = "doctor"
     if bodies["run_install_mode"] is not None:
         rel, lines = bodies["run_install_mode"]
         anchored = {guard[0] for func, guard, _ in ROOT_RULE_ANCHORS if func == "run_install_mode"}
@@ -1903,6 +1921,9 @@ def check_root_rules_doc(root: Path, errors: list[str]) -> None:
         for span in BACKTICK_SPAN_RE.findall(clause):
             if span.startswith("--"):
                 mode, *rest = span.split()
+                # The advice to run --status for one's own home says nothing about its root check.
+                if mode in ROOT_CHECK_FREE_MODES and clause.lstrip().startswith("also run "):
+                    continue
                 rest = [tok.strip("[]") for tok in rest]
                 variant = "--dry-run" if "--dry-run" in rest else "diff" if "diff" in rest else ""
                 forms.setdefault(mode, set()).add((cls, variant))
