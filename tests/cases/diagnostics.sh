@@ -872,7 +872,7 @@ for doc_pause_branch in wayland journal x11 x11-nodesk x11-journal wayland-nodes
       cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$doc_pause_home/.xinitrc"
     fi
     case $doc_pause_branch in
-      x11-nodesk | plasma | gnome) rm -f "$doc_pause_home/.wayland-session" ;;
+      x11 | x11-nodesk | plasma | gnome) rm -f "$doc_pause_home/.wayland-session" ;;
       x11-journal) chmod a-x "$doc_pause_home/.wayland-session" ;;
       plasma-nodesk) cp "$REPO_ROOT/dotfiles/.wayland-session-plasma" "$doc_pause_home/.wayland-session" ;;
       uwsm-nodesk) printf '#!/bin/bash\nexec uwsm start default\n' >"$doc_pause_home/.wayland-session" ;;
@@ -943,7 +943,8 @@ printf 'STUB_JOURNAL: %s\n' "$*"
 EOF
   cat >"$bin/tail" <<'EOF'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >>"$SL_TAIL_LOG"
+# Without a file it only takes the last line of a pipe.
+[[ $# -le 2 ]] || printf '%s\n' "$*" >>"$SL_TAIL_LOG"
 command -p tail "$@"
 EOF
   cat >"$bin/startx" <<'EOF'
@@ -1107,6 +1108,21 @@ EOF
     echo "(c5) Budgie without a launcher failed: rc=$rc out=[$out] err=[$err]"
     return 1
   fi
+
+  # (c6) After a recovery to another Wayland desktop its launcher decides: Budgie writes to no journal, Plasma to the user's.
+  for extra_case in gnome:budgie xfce:plasma; do
+    printf 'de=%s\nno_packages=1\n' "${extra_case%:*}" >"$state/lightxdm/install-choices"
+    install -m755 "$REPO_ROOT/dotfiles/.wayland-session-${extra_case#*:}" "$home/.wayland-session"
+    run_sl --session-log
+    if [[ "$extra_case" == *:plasma ]]; then
+      [[ $rc -eq 0 && "$(<"$jctl_log")" == "--user "* && -z "$err" ]]
+    else
+      [[ $rc -eq 1 && ! -s "$jctl_log" && "$err" == *"No session log source applies"* ]]
+    fi || {
+      echo "(c6) $extra_case failed: rc=$rc out=[$out] err=[$err] jctl=[$(<"$jctl_log")]"
+      return 1
+    }
+  done
 
   # (d) No marker gives the current-boot form (-b -n 50 for journalctl; last 50 lines for Xorg.0.log)
   reset_sl_home

@@ -3088,6 +3088,18 @@ PY
     assert_psl_row "paused-$kind-recovered" "Auto-start pause" "fail" 1 "$pause_head — $want_detail$resume_tail" || return 1
   done
 
+  # The same after a recovery to a Wayland desktop. Budgie writes to no journal, also while Plasma is the saved desktop.
+  for kind in xfce:plasma xfce:budgie plasma:budgie; do
+    setup_psl_fixture "${kind%:*}"
+    install -m755 "$REPO_ROOT/dotfiles/.wayland-session-${kind#*:}" "$home/.wayland-session"
+    stamp_psl_attempts
+    want_detail="session journal capture is off (enable for next start: $CMD_INSTALL --session-journal on)"
+    [[ "$kind" == *:budgie ]] || want_detail="$user_hint$want_detail$log_alt"
+    assert_psl_row "recent-$kind" "Auto-start status" "warn" 1 "2 launch attempt(s) in last 30s — $want_detail" || return 1
+    : >"$home/.config/lightxdm/no-autostart"
+    assert_psl_row "paused-$kind" "Auto-start pause" "fail" 1 "$pause_head — $want_detail$resume_tail" || return 1
+  done
+
   # 3. Refused symlinked HOME appends home_wait to --session-log across all paused and recent branches,
   #    while kind=none sway still omits --session-log.
   check_home_wait_branch() {

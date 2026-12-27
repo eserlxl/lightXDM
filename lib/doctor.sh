@@ -262,10 +262,20 @@ session_log_source() {
   fi
 }
 
-# Whether TTY1 starts ~/.xinitrc through startx, whatever desktop is saved: --recover --de leaves the saved one as it is.
-tty1_starts_xinitrc() {
-  [[ -f "$HOME/.xinitrc" && ! ( -f "$HOME/.wayland-session" && -x "$HOME/.wayland-session" ) ]] &&
-    command -v startx >/dev/null 2>&1
+# Set the caller's de, active_launcher and expected_mode to the desktop whose start file TTY1 runs now. The saved one can be
+# another: --recover --de leaves it as it is. Without a start file nothing changes.
+tty1_started_desktop() {
+  local named=""
+  if [[ -f "$HOME/.wayland-session" && -x "$HOME/.wayland-session" ]]; then
+    active_launcher="$HOME/.wayland-session"
+    expected_mode="wayland"
+    named="$(start_script_de "$active_launcher" 2>/dev/null)" || named=""
+    de="${named:-$de}"
+  elif [[ -f "$HOME/.xinitrc" ]] && command -v startx >/dev/null 2>&1; then
+    active_launcher="$HOME/.xinitrc"
+    expected_mode="x11"
+    de=""
+  fi
 }
 
 # Print the log of the last TTY1 desktop start from the source this setup writes to,
@@ -298,14 +308,8 @@ run_session_log() {
 
   local de="" template="" expected_mode="" active_launcher=""
   de="$(saved_install_de 2>/dev/null)" || de=""
-  if tty1_starts_xinitrc; then
-    de=""
-    active_launcher="startx"
-    expected_mode="x11"
-  elif [[ -f "$HOME/.wayland-session" && -x "$HOME/.wayland-session" ]]; then
-    active_launcher="$HOME/.wayland-session"
-    expected_mode="wayland"
-  elif command -v startx >/dev/null 2>&1; then
+  tty1_started_desktop
+  if [[ -z "$active_launcher" ]] && command -v startx >/dev/null 2>&1; then
     active_launcher="startx"
   fi
   if [[ -z "$expected_mode" && -n "$de" ]] && template="$(xinitrc_template "$de" 2>/dev/null)"; then
@@ -445,11 +449,8 @@ run_session_log() {
 doctor_check_autostart() {
   # shellcheck disable=SC2034  # session_log_source also sets SESSION_LOG_PATH, which only --session-log reads
   local SESSION_LOG_KIND="" SESSION_LOG_PATH="" SESSION_LOG_USER_JOURNAL=0 pause_user_log="" pause_log_alt=""
-  local de="$de" expected_mode="$expected_mode"
-  if tty1_starts_xinitrc; then
-    de=""
-    expected_mode="x11"
-  fi
+  local de="$de" active_launcher="$active_launcher" expected_mode="$expected_mode"
+  tty1_started_desktop
   session_log_source "$de" "$active_launcher" "$expected_mode"
   if [[ $SESSION_LOG_USER_JOURNAL -eq 1 ]]; then
     pause_user_log="check journalctl --user -b (-b -1 after a reboot); "
