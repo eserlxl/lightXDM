@@ -98,9 +98,9 @@ set --
 REPO_ROOT="$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT" || exit 1
 # The command each script prints to run another one from this checkout: bash and its escaped path.
-printf -v CMD_INSTALL 'bash %q' "$REPO_ROOT/install.sh"
-printf -v CMD_UNINSTALL 'bash %q' "$REPO_ROOT/uninstall.sh"
-printf -v CMD_AUTOLOGIN 'bash %q' "$REPO_ROOT/enable-autologin.sh"
+LC_ALL=C.UTF-8 printf -v CMD_INSTALL 'bash %q' "$REPO_ROOT/install.sh"
+LC_ALL=C.UTF-8 printf -v CMD_UNINSTALL 'bash %q' "$REPO_ROOT/uninstall.sh"
+LC_ALL=C.UTF-8 printf -v CMD_AUTOLOGIN 'bash %q' "$REPO_ROOT/enable-autologin.sh"
 
 TMP_DIR="$(mktemp -d)"
 # Resolved: install.sh resolves display-manager.service link targets before comparing them with fixture unit
