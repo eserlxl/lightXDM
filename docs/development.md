@@ -365,8 +365,10 @@ the bundled X11 launchers (`dotfiles/.xinitrc-*`), has no section of its own.
   module makes home cleanup fail after the shared rollback has already run.
 - **Path checks (`tests/check_repo_integrity.py`):** `check_launcher_paths` verifies that all four
   `/usr/bin/lightxdm-*` launchers (`bin/`), the entry script each one runs under
-  `/usr/share/lightxdm/` and every `lib/` module those scripts source are packaged at their runtime
-  paths. `check_alpm_hook` verifies that `alpm/lightxdm-login-pacnew.hook` is packaged to
+  `/usr/share/lightxdm/`, every `lib/` module those scripts source and the preset-user template
+  `lib/tty1-login.sh` are packaged at their runtime paths. `check_installed_paths` checks relative
+  links to Markdown pages and local images in the installed guides and README.
+  `check_alpm_hook` verifies that `alpm/lightxdm-login-pacnew.hook` is packaged to
   `/usr/share/libalpm/hooks/lightxdm-login-pacnew.hook`, its `[Trigger]` (`Operation = Upgrade`,
   `Type = Path`, `Target = etc/pam.d/login`) and `[Action]` (`When = PostTransaction`, `Exec =`)
   sections, and that the `Exec =` script exists under `pam/` and is packaged under

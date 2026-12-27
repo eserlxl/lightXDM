@@ -65,6 +65,8 @@ CHILD_KEY_RE = re.compile(r"^([A-Za-z0-9_.-]+):\s*(.*)$")
 LIST_ITEM_RE = re.compile(r"^-\s+(.*)$")
 HEREDOC_RE = re.compile(r"(?<!<)<<(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
 MARKDOWN_LINK_RE = re.compile(r"\]\(([^)\s]+)")
+MARKDOWN_IMAGE_RE = re.compile(r"!\[[^\]]*\]\(([^)\s]+)")
+HTML_IMAGE_RE = re.compile(r"""<img\b[^>]*?\ssrc\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
 MARKDOWN_FENCE_RE = re.compile(
     r"^[ \t]*(`{3,}|~{3,})[^`\n]*\n.*?(?:^[ \t]*\1[`~]*[ \t]*$|\Z)",
     re.MULTILINE | re.DOTALL,
@@ -490,7 +492,8 @@ def check_launcher_paths(root: Path, installs: dict[str, str], errors: list[str]
             continue
         if script not in sourced_cache:
             sourced_cache[script] = _extract_sourced_lib_modules(root / script)
-        for src in (script, *sourced_cache[script]):
+        templates = ("lib/tty1-login.sh",) if script == "enable-autologin.sh" else ()
+        for src in (script, *sourced_cache[script], *templates):
             required[os.path.normpath(os.path.join(match.group(1), src))] = src
 
     for dest, src in required.items():
@@ -569,16 +572,19 @@ def check_installed_paths(
         doc = root / rel
         if not rel.endswith(".md") or not doc.is_file():
             continue
-        for target in dict.fromkeys(MARKDOWN_LINK_RE.findall(doc.read_text(encoding="utf-8"))):
+        text = doc.read_text(encoding="utf-8")
+        images = MARKDOWN_IMAGE_RE.findall(text) + HTML_IMAGE_RE.findall(text)
+        for target in dict.fromkeys(MARKDOWN_LINK_RE.findall(text) + images):
             link_path, _, anchor = target.partition("#")
             if link_path and (
-                not link_path.endswith(".md") or link_path.startswith("/") or URL_SCHEME_RE.match(link_path)
+                link_path.startswith("/") or URL_SCHEME_RE.match(link_path)
+                or (not link_path.endswith(".md") and target not in images)
             ):
                 continue
             resolved = os.path.normpath(os.path.join(os.path.dirname(inst), link_path)) if link_path else inst
             if resolved not in installs:
                 errors.append(f"{rel} links to {target}, but the package installs no {resolved}")
-            elif anchor and anchor not in anchors[resolved]:
+            elif anchor and resolved in anchors and anchor not in anchors[resolved]:
                 errors.append(f"{rel} links to {target}, but {installs[resolved]} has no heading for #{anchor}")
     return installs
 

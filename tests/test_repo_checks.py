@@ -119,13 +119,13 @@ VALID_MODULE_DOCS = (
 ## Project Structure
 ```
 lightXDM/
-├── lib/                     # modules sourced beside the scripts (common.sh, status.sh)
+├── lib/                     # modules sourced beside the scripts (common.sh, status.sh) and tty1-login.sh
 """
     + FIXTURE_DOCS_TREE
     + """\
 ```
 
-- **Lint entries:** `lib/common.sh` and `lib/status.sh` are listed
+- **Lint entries:** `lib/tty1-login.sh`, `lib/common.sh` and `lib/status.sh` are listed
   in `scripts=()` in `lint.sh`; `lint.sh` checks each `lib/*.sh` standalone.
 
 ### `lib/common.sh` (shared helpers)
@@ -250,6 +250,7 @@ def _create_valid_fixture(root: Path) -> None:
     (root / "aur" / "aurgen.install.yaml").write_text(BASE_YAML, encoding="utf-8")
     (root / "lib" / "common.sh").write_text(VALID_COMMON_SH, encoding="utf-8")
     (root / "lib" / "status.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+    (root / "lib" / "tty1-login.sh").touch()
     (root / "install.sh").write_text(
         '#!/usr/bin/env bash\n'
         '. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"\n'
@@ -614,6 +615,13 @@ class RepoIntegrityTests(unittest.TestCase):
                     self.assertNotIn("lib/common.sh", excluded.stderr)
 
             yaml_path.write_text(
+                BASE_YAML.replace(lib_block, lib_block + "  exclude: [tty1-login.sh]\n"), encoding="utf-8"
+            )
+            preset = _run_integrity(root)
+            self.assertNotEqual(preset.returncode, 0)
+            self.assertIn("missing runtime path: /usr/share/lightxdm/lib/tty1-login.sh", preset.stderr)
+
+            yaml_path.write_text(
                 BASE_YAML.replace(lib_block, lib_block + '  exclude: ["*.sh"]\n'),
                 encoding="utf-8",
             )
@@ -809,9 +817,12 @@ class RepoIntegrityTests(unittest.TestCase):
             _create_valid_fixture(root)
             (root / "README.md").write_text(
                 "# lightXDM\nSee [the guide](docs/guide.md#setup), the [LICENSE](LICENSE) and "
-                "[upstream notes](https://example.org/notes.md).\n## Uninstall\n",
+                "[upstream notes](https://example.org/notes.md).\n## Uninstall\n"
+                '<img src="docs/images/tty1-arch.png" width="560">\n',
                 encoding="utf-8",
             )
+            (root / "docs" / "images").mkdir()
+            (root / "docs" / "images" / "tty1-arch.png").touch()
             (root / "docs" / "guide.md").write_text(
                 "## Setup\nRead [the README](../README.md#uninstall) before [this guide](guide.md).\n", encoding="utf-8"
             )
@@ -836,6 +847,11 @@ class RepoIntegrityTests(unittest.TestCase):
                 proc_flat.stderr,
             )
             self.assertNotIn("links to guide.md", proc_flat.stderr)
+
+            yaml_path.write_text(BASE_YAML + "  exclude: [images/]\n", encoding="utf-8")
+            no_image = _run_integrity(root)
+            self.assertNotEqual(no_image.returncode, 0)
+            self.assertIn("README.md links to docs/images/tty1-arch.png", no_image.stderr)
 
             yaml_path.write_text(BASE_YAML, encoding="utf-8")
             (root / "docs" / "guide.md").write_text("See [the missing page](missing.md).\n", encoding="utf-8")
@@ -1594,13 +1610,13 @@ class RepoIntegrityTests(unittest.TestCase):
 ## Project Structure
 ```
 lightXDM/
-├── lib/                     # modules sourced beside the scripts (common.sh, status.sh, uninst.sh)
+├── lib/                     # modules sourced beside the scripts (common.sh, status.sh, uninst.sh) and tty1-login.sh
 """
                 + FIXTURE_DOCS_TREE
                 + """\
 ```
 
-- **Lint entries:** `lib/common.sh`, `lib/status.sh` and `lib/uninst.sh` are listed
+- **Lint entries:** `lib/tty1-login.sh`, `lib/common.sh`, `lib/status.sh` and `lib/uninst.sh` are listed
   in `scripts=()` in `lint.sh`; `lint.sh` checks each `lib/*.sh` standalone.
 
 ### `lib/common.sh` (shared helpers)
