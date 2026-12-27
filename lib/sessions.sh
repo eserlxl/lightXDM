@@ -1402,11 +1402,15 @@ check_template_not_self() {
   fi
 }
 
-# Print the last literal exec line's command and arguments without running the template.
+# Print the last literal exec command and its arguments, continued lines included, without running the template.
 template_session_exec() {
-  local line session_line=""
+  local line next session_line=""
   while IFS= read -r line || [[ -n "$line" ]]; do
-    [[ "$line" != "exec "* ]] || session_line="${line#exec }"
+    [[ "$line" == exec[[:blank:]]* ]] || continue
+    while [[ "$line" == *\\ ]] && { IFS= read -r next || [[ -n "$next" ]]; }; do
+      line="${line%\\}$next"
+    done
+    session_line="${line#exec[[:blank:]]}"
   done < "$1" || return 1
   printf '%s\n' "$session_line"
 }

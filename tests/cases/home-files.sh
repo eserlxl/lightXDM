@@ -2500,11 +2500,13 @@ check_gnome_session_import() (
     return 1
   fi
   local line
-  for line in 'exec "/usr/bin/gnome-session"' "exec 'env' \"A=1\" 'gnome-session'"; do
-    printf '%s\n' "$line" >"$template"
+  for line in 'exec "/usr/bin/gnome-session"' "exec 'env' \"A=1\" 'gnome-session'" \
+    $'exec\t/usr/bin/gnome-session' $'exec env \\\n  FOO=1 \\\n  /usr/bin/gnome-session'; do
+    printf '%s' "$line" >"$template"
     installing_template="$template" needs_gnome_session_type work || { echo "missed $line"; return 1; }
   done
-  for line in 'export XDG_CURRENT_DESKTOP="GNOMEX"' "export XDG_CURRENT_DESKTOP=\$GNOME" "exec sway -c 'gnome-session'"; do
+  for line in 'export XDG_CURRENT_DESKTOP="GNOMEX"' "export XDG_CURRENT_DESKTOP=\$GNOME" \
+    "exec sway -c 'gnome-session'" $'exec sway \\\n  gnome-session-x'; do
     printf '%s\n' "$line" >"$template"
     if installing_template="$template" needs_gnome_session_type work; then echo "matched $line"; return 1; fi
   done

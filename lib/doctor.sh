@@ -226,21 +226,19 @@ session_log_source() {
   local de="${1:-}" active_launcher="${2:-}" expected_mode="${3:-}"
   local wl="$HOME/.wayland-session" xi="$HOME/.xinitrc"
   local journal_marker="$HOME/.config/lightxdm/session-journal"
-  local line="" exec_line="" words=() names=""
+  local exec_line="" words=() names=""
 
   SESSION_LOG_KIND="none"
   SESSION_LOG_PATH=""
   SESSION_LOG_USER_JOURNAL=0
 
   # Plasma, GNOME and a uwsm-managed compositor run as systemd user services, so a crash is in the user journal
-  # already. The saved desktop or the active launcher's last exec line tells: a bundled launcher's command names
+  # already. The saved desktop or the active launcher's last exec command tells: a bundled launcher's command names
   # its desktop when none is saved, and uwsm start counts with any target (unwrap_uwsm_start_exec fails on default
   # and select). As in the other exec-line parsers, read -a joins a path's printf %q escapes as the shell does
   # (it fails on a trailing backslash, but keeps the words).
   if [[ "$active_launcher" == "$wl" && -f "$wl" && -r "$wl" ]]; then
-    while IFS= read -r line || [[ -n "$line" ]]; do
-      [[ "$line" != "exec "* ]] || exec_line="${line#exec }"
-    done <"$wl"
+    exec_line="$(template_session_exec "$wl")"
   fi
   # shellcheck disable=SC2162
   read -a words <<<"$exec_line" || :
