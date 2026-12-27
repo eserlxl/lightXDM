@@ -78,6 +78,8 @@ bash install.sh
 
 If your login shell is zsh or fish, run `bash install.sh --setup-shell auto` before your next TTY1 login.
 
+You can also install inside `arch-chroot`, before the first boot of a new system: switch to your user first (`su - <user>`). lightXDM then checks the TTY1 login in the unit files on the disk, because systemd has not loaded them yet.
+
 Other ways to start:
 
 ```sh

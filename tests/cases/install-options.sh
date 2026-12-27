@@ -2578,6 +2578,7 @@ EOF
   log_u_foreign="$(cat "$STUB_LOG")"
 
   # Also test when lightxdm-autologin.conf and a customized/near-match override.conf both exist
+  env OVERRIDE_DIR="$dropin_test_dir/getty.d" LOGIN_FILE="$dropin_test_dir/login" unshare -r bash "$REPO_ROOT/enable-autologin.sh" "$real_test_user" >/dev/null 2>&1
   cat >"$foreign_override" <<'EOF'
 [Service]
 ExecStart=
@@ -2585,7 +2586,6 @@ ExecStart=-/usr/bin/agetty --autologin customuser --noclear %I $TERM
 TTYVTDisallocate=no
 EOF
   mixed_hash="$(sha256sum < "$foreign_override")"
-  env OVERRIDE_DIR="$dropin_test_dir/getty.d" LOGIN_FILE="$dropin_test_dir/login" unshare -r bash "$REPO_ROOT/enable-autologin.sh" "$real_test_user" >/dev/null 2>&1
   : >"$STUB_LOG"
   set +e
   out_u_both="$(env OVERRIDE_DIR="$dropin_test_dir/getty.d" POLKIT_RULE="$dropin_test_dir/polkit" LOGIN_FILE="$dropin_test_dir/login" DM_STATE_FILE="$dropin_test_dir/dm" TARGET_HOME="$dropin_test_dir/home" unshare -r bash "$REPO_ROOT/uninstall.sh" 2>&1)"
@@ -3143,6 +3143,7 @@ EOF
     fail "enable-autologin.sh --disable expanded-\$TERM override.conf:$dis_expanded_report"
   fi
 
+  env OVERRIDE_DIR="$dis_legacy_dir/getty.d" LOGIN_FILE="$dis_legacy_dir/login" unshare -r bash "$REPO_ROOT/enable-autologin.sh" "$real_test_user" >/dev/null 2>&1
   cat >"$dis_override" <<'EOF'
 [Service]
 ExecStart=
@@ -3150,7 +3151,6 @@ ExecStart=-/usr/bin/agetty --autologin customuser --noclear %I $TERM
 TTYVTDisallocate=no
 EOF
   near_hash="$(sha256sum < "$dis_override")"
-  env OVERRIDE_DIR="$dis_legacy_dir/getty.d" LOGIN_FILE="$dis_legacy_dir/login" unshare -r bash "$REPO_ROOT/enable-autologin.sh" "$real_test_user" >/dev/null 2>&1
   : >"$STUB_LOG"
   set +e
   out_dis_near="$(env OVERRIDE_DIR="$dis_legacy_dir/getty.d" LOGIN_FILE="$dis_legacy_dir/login" unshare -r bash "$REPO_ROOT/enable-autologin.sh" --disable 2>&1)"

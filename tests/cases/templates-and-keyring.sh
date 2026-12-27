@@ -3425,7 +3425,7 @@ EOF
     return 1
   fi
 
-  # 6. daemon-reload failure aborts before systemctl show (both with systemd running and offline/retry).
+  # 6. daemon-reload failure aborts before systemctl show. Without a running systemd nothing is loaded and nothing asked.
   case_dir="$root/reload_fail"
   dropins="$case_dir/getty.d"
   log="$case_dir/systemctl.log"
@@ -3443,10 +3443,8 @@ EOF
   fi
 
   RP_RELOAD_RC=1 run_rp root "$dropins" "$case_dir/login" "$case_dir/no-run" "$log" --disable --require-password
-  if [[ $rc -ne 1 ||
-    "$err" != *"Error: Cannot verify TTY1 password login for getty@tty1.service because systemctl daemon-reload failed."* ||
-    "$log_lines" != "daemon-reload" ]]; then
-    echo "reload fail offline retry: rc=$rc out=$out err=$err log=$log_lines"
+  if [[ $rc -ne 0 || "$err" == *Error* || "$log_lines" != "daemon-reload" ]]; then
+    echo "offline retry: rc=$rc out=$out err=$err log=$log_lines"
     return 1
   fi
 
@@ -3704,7 +3702,7 @@ EOF
 
   # 4. Positive controls: owner actor and direct root both succeed for the recorded owner account.
   run_ai 1001 alice alice
-  if [[ $rc -ne 0 || "$out" != *"Autologin enabled for user alice in $dropins/lightxdm-autologin.conf"* ||
+  if [[ $rc -ne 0 || "$out" != *"Autologin enabled for user alice on tty1. "* ||
     -n "$err" || "$log_lines" != $'is-enabled getty@tty1.service\ndaemon-reload' ]] ||
     ! grep -Fq -- '--autologin alice ' "$dropins/lightxdm-autologin.conf"; then
     echo "owner actor -> owner target control: rc=$rc out=$out err=$err log=$log_lines"
@@ -3712,7 +3710,7 @@ EOF
   fi
 
   run_ai "" "" alice
-  if [[ $rc -ne 0 || "$out" != *"Autologin enabled for user alice in $dropins/lightxdm-autologin.conf"* ||
+  if [[ $rc -ne 0 || "$out" != *"Autologin enabled for user alice on tty1. "* ||
     -n "$err" || "$log_lines" != $'is-enabled getty@tty1.service\ndaemon-reload' ]] ||
     ! grep -Fq -- '--autologin alice ' "$dropins/lightxdm-autologin.conf"; then
     echo "direct root -> owner target control: rc=$rc out=$out err=$err log=$log_lines"

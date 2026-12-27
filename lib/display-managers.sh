@@ -403,6 +403,9 @@ disable_display_managers() {
       break
     fi
   done < <(recorded_dm_units "$recorded_units")
+  # Before the first boot nothing runs, and in a chroot is-active answers 0 for every unit.
+  # shellcheck disable=SC2034  # install_main's local, read only in install.sh
+  ! system_is_offline || display_manager_disabled=0
 }
 
 # Emit enabled display manager ids checked via systemctl (one per line).

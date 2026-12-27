@@ -1327,9 +1327,9 @@ else
   fail "enable-autologin.sh --status --json:$auto_json_report"
 fi
 
-# Case 15b: only later drop-ins with an active ExecStart setting warn about overriding autologin
+# Case 15b: before the first boot only a later drop-in with an active ExecStart setting stops autologin
 if [[ $can_unshare -eq 0 ]]; then
-  skip "enable-autologin.sh warns about later ExecStart drop-ins (unshare -r unavailable)"
+  skip "enable-autologin.sh stops at a later ExecStart drop-in before the first boot (unshare -r unavailable)"
 else
   warning_dir="$TMP_DIR/autologin_warning"
   mkdir -p "$warning_dir"
@@ -1342,14 +1342,14 @@ else
     set -e
     if [[ "$override_setting" == '#'* ]]; then
       if [[ $status -eq 0 && "$output" != *"Warning:"* ]]; then
-        pass "enable-autologin.sh does not warn for earlier or commented ExecStart settings"
+        pass "enable-autologin.sh accepts earlier or commented ExecStart settings before the first boot"
       else
         fail "enable-autologin.sh unexpected override warning (status=$status, output=$output)"
       fi
-    elif [[ $status -eq 0 && "$output" == *"Warning: $warning_dir/override.conf overrides autologin"* && "$output" != *"Warning: $warning_dir/00-earlier.conf"* ]]; then
-      pass "enable-autologin.sh warns by name when a later drop-in overrides autologin"
+    elif [[ $status -eq 1 && "$output" == *"Error: Cannot verify TTY1 autologin for $real_test_user"*"$warning_dir/override.conf"* ]]; then
+      pass "enable-autologin.sh stops before the first boot when a later drop-in overrides autologin"
     else
-      fail "enable-autologin.sh missing override warning (status=$status, output=$output)"
+      fail "enable-autologin.sh with a later drop-in before the first boot (status=$status, output=$output)"
     fi
   done
 fi
@@ -1402,7 +1402,7 @@ exit 1
 EOF
   chmod +x "$bin/getent" "$bin/systemctl"
 
-  for mode in match-standard match-short match-login-opts fail-password fail-dot-user fail-unreadable offline; do
+  for mode in match-standard match-short match-login-opts fail-password fail-dot-user fail-unreadable offline fail-offline; do
     case_dir="$root/$mode"
     dropins="$case_dir/getty.d"
     log="$case_dir/systemctl.log"
@@ -1421,7 +1421,7 @@ EOF
         printf '# %s\n' "$dropins/zz-password.conf"
         cat -- "$dropins/zz-password.conf"
       } >"$case_dir/getty.cat"
-    elif [[ "$mode" == offline ]]; then
+    elif [[ "$mode" == fail-offline ]]; then
       printf '[Service]\nExecStart=/usr/bin/agetty tty1\n' >"$dropins/zz-later.conf"
     fi
     if [[ -d "$dropins" ]]; then
@@ -1494,24 +1494,23 @@ EOF
           return 1
         fi
         ;;
-      offline)
+      offline | fail-offline)
         out="$(env PATH="$bin:$PATH" OVERRIDE_DIR="$dropins" LOGIN_FILE="$case_dir/login" SYSTEMD_RUN_DIR="$case_dir/no-run" \
           AUTO_SYSCTL_LOG="$log" AUTO_RELOAD_RC=1 AUTO_SHOW_RC=1 \
           bash "$sim_autologin" test.user 2>&1)" || rc=$?
-        [[ $rc -eq 0 && -f "$dropins/lightxdm-autologin.conf" && ! -e "$dropins/override.conf" &&
-          "$(cat "$log")" == $'is-enabled getty@tty1.service\ndaemon-reload' &&
-          "$out" == *"Warning: $dropins/zz-later.conf overrides autologin"* &&
-          "$out" == *"$dropins/lightxdm-autologin.conf"* &&
-          "$out" == *"systemd is not running"* &&
-          "$out" == *"written to disk"* &&
-          "$out" == *"not verified"* &&
-          "$out" != *"on tty1. Change will take effect at the next login or reboot."* ]] || { echo "$mode: rc=$rc log=$(cat "$log") out=$out"; return 1; }
+        if [[ "$mode" == offline ]]; then
+          [[ $rc -eq 0 && -f "$dropins/lightxdm-autologin.conf" && ! -e "$dropins/override.conf" &&
+            "$(cat "$log")" == $'is-enabled getty@tty1.service\ndaemon-reload' && "$out" == *"Autologin enabled for user test.user on tty1."* ]]
+        else
+          [[ $rc -ne 0 && "$out" == *"Cannot verify TTY1 autologin for test.user"*"$dropins/zz-later.conf"* ]] &&
+            diff -r --no-dereference -- "$case_dir/getty.before" "$dropins"
+        fi || { echo "$mode: rc=$rc log=$(cat "$log") out=$out"; return 1; }
         ;;
     esac
   done
 )
 if output="$(auto_live_case 2>&1)"; then
-  pass "standalone enable-autologin.sh verifies live effective account with rollback and describes offline disk writes"
+  pass "standalone enable-autologin.sh verifies the effective account with rollback, the loaded one and before the first boot that of the disk"
 else
   fail "standalone enable-autologin.sh live/offline verification: $output"
 fi
@@ -3779,7 +3778,7 @@ chmod +x "$dm_stub_dir/systemctl"
 : >"$STUB_LOG"
 set +e
 output="$(
-  export PATH="$dm_stub_dir:$PATH"
+  export PATH="$dm_stub_dir:$PATH" SYSTEMD_RUN_DIR="$TMP_DIR"
   display_manager_disabled=0
   disable_display_managers 2>&1
   # main reads this flag to tell the user to reboot rather than log out.
@@ -3952,7 +3951,7 @@ for dm_active in 1 0; do
   set +e
   # DM_STATE_FILE is readonly once install.sh is sourced, so pass it to a child shell.
   # shellcheck disable=SC2016  # expand inside the child shell
-  output="$(env PATH="$dm_rerun_stub_dir:$PATH" STUB_DM_ACTIVE="$dm_active" DM_STATE_FILE="$TMP_DIR/dm_rerun_state" \
+  output="$(env PATH="$dm_rerun_stub_dir:$PATH" SYSTEMD_RUN_DIR="$TMP_DIR" STUB_DM_ACTIVE="$dm_active" DM_STATE_FILE="$TMP_DIR/dm_rerun_state" \
     bash -c 'source "$1/install.sh" && display_manager_disabled=0 && disable_display_managers 2>&1 &&
       echo "display_manager_disabled=$display_manager_disabled"' bash "$REPO_ROOT")"
   status=$?
@@ -3983,7 +3982,7 @@ EOF
   chmod +x "$dm_protected_stub_dir/sudo"
   set +e
   # shellcheck disable=SC2016  # expand inside the child shell
-  output="$(env PATH="$dm_protected_stub_dir:$dm_rerun_stub_dir:$PATH" STUB_DM_ACTIVE=1 DM_STATE_FILE="$dm_protected_dir/state" \
+  output="$(env PATH="$dm_protected_stub_dir:$dm_rerun_stub_dir:$PATH" SYSTEMD_RUN_DIR="$TMP_DIR" STUB_DM_ACTIVE=1 DM_STATE_FILE="$dm_protected_dir/state" \
     bash -c 'source "$1/install.sh" && display_manager_disabled=0 && disable_display_managers 2>&1 &&
       echo "display_manager_disabled=$display_manager_disabled"' bash "$REPO_ROOT")"
   status=$?

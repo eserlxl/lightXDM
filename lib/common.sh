@@ -8,6 +8,20 @@ log() {
   echo "=> $1" >&2
 }
 
+# True before the first boot of this system, when its units are on the disk but none is loaded. arch-chroot shares /run
+# with the installation medium, so a / other than that of PID 1 tells as well.
+system_is_offline() {
+  local boot_root
+  [[ -d "${SYSTEMD_RUN_DIR:-/run/systemd/system}" ]] || return 0
+  boot_root="$(findmnt -N 1 -nro MAJ:MIN,FSROOT / 2>/dev/null)" &&
+    [[ "$boot_root" != "$(findmnt -nro MAJ:MIN,FSROOT / 2>/dev/null)" ]]
+}
+
+# In a chroot systemctl asks the medium's systemd for an ordinary user. With this it reads the units of this disk.
+if [[ -d "${SYSTEMD_RUN_DIR:-/run/systemd/system}" ]] && system_is_offline; then
+  export SYSTEMD_OFFLINE=1
+fi
+
 # Succeed when LINK resolves, through symlinks and directories only root can change, to a directory owned
 # by uid WANT_UID (or any readable owner when WANT_UID is "any"): the directory above the resolved one,
 # each directory holding a symlink met on the way, and each directory a '..' on the way returns to (the

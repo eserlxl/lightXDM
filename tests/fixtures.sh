@@ -341,7 +341,9 @@ done <<<"$entries"
 exit "$rc"
 EOF
 
-chmod +x "$STUB_BIN/sudo" "$STUB_BIN/pacman" "$STUB_BIN/systemctl" "$STUB_BIN/id" "$STUB_BIN/chown" "$STUB_BIN/homectl" "$STUB_BIN/getent" "$STUB_BIN/stat" "$STUB_BIN/setpriv" "$STUB_BIN/dbus-update-activation-environment"
+# lib/common.sh compares the / of PID 1 with its own to notice a chroot; keep every run off the one the suite runs in.
+printf '#!/usr/bin/env bash\necho "0:30 /"\n' >"$STUB_BIN/findmnt"
+chmod +x "$STUB_BIN/findmnt" "$STUB_BIN/sudo" "$STUB_BIN/pacman" "$STUB_BIN/systemctl" "$STUB_BIN/id" "$STUB_BIN/chown" "$STUB_BIN/homectl" "$STUB_BIN/getent" "$STUB_BIN/stat" "$STUB_BIN/setpriv" "$STUB_BIN/dbus-update-activation-environment"
 for startup_command in startx X startxfce4 startlxqt startlxde mate-session cinnamon-session i3 dwm; do
   cp "$STUB_BIN/chown" "$STUB_BIN/$startup_command"
 done
@@ -405,6 +407,9 @@ export DISPLAY_MANAGER_LINK="$TMP_DIR/display-manager.service"
 # install.sh also looks a display-manager.service link's unit up by name in systemd's unit path; keep every run off
 # the host's unit directories.
 export SYSTEMD_UNIT_DIRS="$TMP_DIR/systemd-unit-path"
+mkdir -p "$SYSTEMD_UNIT_DIRS"
+# shellcheck disable=SC2016  # systemd expands the variable of its unit.
+printf '[Service]\nExecStart=-agetty --noreset --noclear - ${TERM}\n' >"$SYSTEMD_UNIT_DIRS/getty@.service"
 export DM_STATE_FILE="$TMP_DIR/lightxdm/disabled-display-managers"
 export PAM_KEYRING_STATE="$TMP_DIR/lightxdm/pam-keyring"
 export PAM_LOGIN_BASE_STATE="$TMP_DIR/lightxdm/pam-login-base"

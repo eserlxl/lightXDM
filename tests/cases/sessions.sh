@@ -31,6 +31,7 @@ if [[ $can_unshare -eq 0 ]]; then
 else
   dis_warn_dir="$TMP_DIR/disable_autologin_warning"
   mkdir -p "$dis_warn_dir"
+  env OVERRIDE_DIR="$dis_warn_dir" LOGIN_FILE="$dis_warn_dir/login" unshare -r bash "$REPO_ROOT/enable-autologin.sh" "$real_test_user" >/dev/null 2>&1
   cat >"$dis_warn_dir/10-plain.conf" <<'EOF'
 [Service]
 # ExecStart=-/usr/bin/agetty --autologin commented --noclear %I $TERM
@@ -52,7 +53,6 @@ ExecStart=
 ExecStart=-/usr/bin/agetty --autologin customuser --noclear %I $TERM
 TTYVTDisallocate=no
 EOF
-  env OVERRIDE_DIR="$dis_warn_dir" LOGIN_FILE="$dis_warn_dir/login" unshare -r bash "$REPO_ROOT/enable-autologin.sh" "$real_test_user" >/dev/null 2>&1
   set +e
   out_dis_warn="$(env OVERRIDE_DIR="$dis_warn_dir" LOGIN_FILE="$dis_warn_dir/login" unshare -r bash "$REPO_ROOT/enable-autologin.sh" --disable 2>&1)"
   st_dis_warn=$?

@@ -438,7 +438,8 @@ the bundled X11 launchers (`dotfiles/.xinitrc-*`), has no section of its own.
   shell, so `lib/common.sh` can be sourced more than once in the same shell.
 - **Shared settings & constants:** Declares `MACHINE_OWNER_FILE` (env-overridable,
   default `/etc/lightxdm/owner-uid`), `LIGHTXDM_OLD_POLKIT_HASHES` and `AUTOLOGIN_EXEC_RE` (systemd `ExecStart=` autologin regex) without
-  `readonly` so re-sourcing `lib/common.sh` stays safe. Also reads `SCRIPT_DIR`, `LOGIN_FILE`,
+  `readonly` so re-sourcing `lib/common.sh` stays safe. Exports `SYSTEMD_OFFLINE=1` inside a chroot
+  (`system_is_offline`), so that an ordinary user's `systemctl` reads the units of the disk too. Also reads `SCRIPT_DIR`, `LOGIN_FILE`,
   `EUID`, `SUDO_UID`, `SUDO_USER`, `PWD`, and test seam `LIGHTXDM_TRUSTED_ROOT`.
 - **Package & lint:** `/usr/share/lightxdm/lib/common.sh` (world-readable `0644`, required when
   `uninstall.sh` re-sources it after dropping root); listed in `lint.sh` `scripts=()` and followed
@@ -447,6 +448,7 @@ the bundled X11 launchers (`dotfiles/.xinitrc-*`), has no section of its own.
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
 | `log` | `install.sh`, `main` (`uninstall.sh`), `lib/*` modules, `lib/common.sh` (`check_state_file_parents`, `lock_machine_owner`, `require_machine_owner`, `check_tty1_getty`, `check_root`) | None |
+| `system_is_offline` | Every script that sources the library, at once; `verify_tty1_login` and `reload_autologin` (`enable-autologin.sh`), `disable_display_managers` (`lib/display-managers.sh`) | Reads `SYSTEMD_RUN_DIR`; runs `findmnt` to compare its `/` with that of PID 1, because `arch-chroot` shares `/run` with the installation medium |
 | `home_link_is_trusted` | `follow_home_link` and `home_link_refusal` (`lib/paths.sh`), `main` (`uninstall.sh`) | Reads `PWD`, `LIGHTXDM_TRUSTED_ROOT`; writes `HOME_LINK_REAL`, `HOME_LINK_ISSUE` |
 | `is_past_lightxdm_template` | `preserve_dotfile`, `holds_template_text`, `dotfile_match_state` and `dotfile_update_needs_preservation` (`lib/dotfiles.sh`), `configure_gnome_session_type` (`lib/pam.sh`), `shell_file_has_trigger` (`lib/status.sh`), `matches_lightxdm_template` and `cleanup_home_dotfiles` (`lib/uninstall-home.sh`) | Reads `SCRIPT_DIR` |
 | `is_lightxdm_polkit_rule` | `machine_login_is_fresh` (`lib/owner.sh`), `polkit_rule_match_status` (`uninstall.sh`, called by `shared_login_state_present` and `plan_polkit_rollback`) | Reads `LIGHTXDM_OLD_POLKIT_HASHES` to identify regular, readable, non-symlink rules (returns `0` match, `1` non-match, `2` hashing failure) |
@@ -2086,8 +2088,9 @@ whether TTY1 logs in without a password keeps answering no, and the PAM keyring 
   `\u`, `--autologin`, the short `-n` and every `--login-program` except lightXDM's own start script while it is an executable
   regular file. The password form accepts a preset user too and
   names the account; the autologin form says that TTY1 still requests a password.
-- **No offline setup:** autologin can be prepared for a system that is not running. A preset user cannot:
-  without a reload and this check the switch fails and puts the old files back.
+- **Before the first boot** (inside `arch-chroot`, or without a running systemd) no unit is loaded. Every login mode is
+  then written to the disk, and `show_tty1_unit_on_disk` answers in place of `systemctl show`: it reads the unit and its
+  drop-ins from the folders of `SYSTEMD_UNIT_DIRS` in the order in which systemd does, so the same rules hold there.
 - **On a fresh install** `--password-login --picture <tux|arch>` switches the mode on in the same run.
 - **Checked by hand in a VM** (systemd 263, util-linux 2.42), beside the `+loginmode` test: after a wrong or empty
   password `login` asks for the user name and the password, and the owner or another account can log in there;

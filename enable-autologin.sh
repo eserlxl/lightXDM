@@ -81,7 +81,57 @@ warn_keyring_unlock() {
   fi
 }
 
-# Check the loaded TTY1 login command: no argument expects a password login, <user> autologin,
+# Before the first boot no unit is loaded. Say what systemctl show would say about TTY1, from the units on the disk:
+# a file in /etc hides one with the same name below /usr, and the drop-ins count in the order of their names.
+show_tty1_unit_on_disk() {
+  local unit dir file
+  local -a unit_dirs=() dropins=("$OVERRIDE_DIR"/*.conf)
+  IFS=: read -r -a unit_dirs <<<"${SYSTEMD_UNIT_DIRS:-/etc/systemd/system:/run/systemd/system:/usr/local/lib/systemd/system:/usr/lib/systemd/system}"
+  # /run is not on the disk. In a chroot it is that of the installation medium.
+  for dir in "${!unit_dirs[@]}"; do
+    [[ "${unit_dirs[dir]}" != "${SYSTEMD_RUN_DIR:-/run/systemd/system}" ]] || unset "unit_dirs[dir]"
+  done
+  for unit in "${unit_dirs[@]/%//getty@tty1.service}" "${unit_dirs[@]/%//getty@.service}"; do
+    [[ ! -e "$unit" && ! -L "$unit" ]] || break
+  done
+  # An empty unit file, or a link to /dev/null, masks the unit.
+  [[ -s "$unit" ]] || return 1
+  for dir in "${unit_dirs[@]}"; do dropins+=("$dir"/getty@{tty1,}.service.d/*.conf); done
+  for dir in "${unit_dirs[@]}"; do dropins+=("$dir"/service.d/*.conf); done
+  mapfile -t dropins < <(
+    for file in "${dropins[@]}"; do
+      [[ ! -e "$file" ]] || printf '%s\t%s\n' "${file##*/}" "$file"
+    done | LC_ALL=C sort -t $'\t' -k1,1 -u | cut -f2-
+  )
+  printf 'LoadState=loaded\nFragmentPath=%s\nDropInPaths=%s\n' "$unit" "${dropins[*]}"
+  # A backslash continues a line, a comment line inside it notwithstanding.
+  awk '
+    function take() {
+      sub(/^[[:space:]]+/, "", text)
+      if (text ~ /^\[/) service = (text ~ /^\[Service\][[:space:]]*$/)
+      else if (service && sub(/^ExecStart[[:space:]]*=[[:space:]]*/, "", text)) {
+        if (text == "") count = 0
+        else start[++count] = text
+      }
+      text = ""
+    }
+    FNR == 1 { take(); service = 0 }
+    /^[[:space:]]*[#;]/ { next }
+    { text = text $0 }
+    /(^|[^\\])(\\\\)*\\$/ { sub(/\\$/, " ", text); next }
+    { take() }
+    END {
+      take()
+      for (i = 1; i <= count; i++) {
+        $0 = start[i]
+        sub(/^-/, ""); gsub(/["\047]/, ""); gsub(/\\\\/, "\\"); gsub(/%[iI]/, "tty1"); $1 = $1
+        print "ExecStart={ path=" $1 " ; argv[]=" $0 " ; ignore_errors=yes ; pid=0 }"
+      }
+    }
+  ' "$unit" "${dropins[@]}"
+}
+
+# Check the TTY1 login command that systemd has loaded or will load: no argument expects a password login, <user> autologin,
 # and --preset <user> a login that asks only for the password of <user>.
 verify_tty1_login() {
   local want_user="${1:-}" want_preset="" preset_user="" start_script="" preset_args_re
@@ -90,7 +140,11 @@ verify_tty1_login() {
   fi
   local unit=getty@tty1.service properties line name value load_state="" fragment="" dropins query_ok=1 LC_ALL=C
   local -a starts=()
-  properties="$(systemctl show --all --property=LoadState,FragmentPath,DropInPaths,ExecStart "$unit")" || query_ok=0
+  if system_is_offline; then
+    properties="$(show_tty1_unit_on_disk)" || query_ok=0
+  else
+    properties="$(systemctl show --all --property=LoadState,FragmentPath,DropInPaths,ExecStart "$unit")" || query_ok=0
+  fi
   while IFS= read -r line; do
     if [[ "$line" != *=* ]]; then
       query_ok=0
@@ -492,7 +546,7 @@ disable_autologin() {
   fi
   if [[ $require_password -eq 1 ]]; then
     # Also reload on retry when the managed drop-in has already been removed.
-    if ! systemctl daemon-reload; then
+    if ! reload_autologin; then
       echo "Error: Cannot verify TTY1 password login for getty@tty1.service because systemctl daemon-reload failed." >&2
       return 1
     fi
@@ -531,13 +585,8 @@ disable_autologin() {
   return 0
 }
 
-autologin_is_offline() {
-  # Standalone enable also supports preparing an offline system.
-  [[ -z "${1:-}" && ! -d "${SYSTEMD_RUN_DIR:-/run/systemd/system}" ]]
-}
-
 reload_autologin() {
-  systemctl daemon-reload || autologin_is_offline "${1:-}"
+  systemctl daemon-reload || system_is_offline
 }
 
 restore_autologin_file() {
@@ -591,7 +640,7 @@ finish_autologin_switch() {
     }
   fi
   if [[ $rc -ne 0 && $restore_count -gt 0 && $getty_restored -eq 1 ]]; then
-    if ! reload_autologin "$mode"; then
+    if ! reload_autologin; then
       echo "Error: Autologin rollback failed to reload the previous getty configuration." >&2
       return
     fi
@@ -683,14 +732,12 @@ publish_autologin() (
   fi
   # Set first, because a signal during the reload runs the rollback before the next line.
   reloaded=1
-  if ! reload_autologin "$mode"; then
+  if ! reload_autologin; then
     reloaded=0
     echo "Error: Could not reload the TTY1 login configuration." >&2
     return 1
   fi
-  if ! autologin_is_offline "$mode"; then
-    verify_tty1_login "${verify_args[@]}" || return 1
-  fi
+  verify_tty1_login "${verify_args[@]}" || return 1
   [[ "$mode" == --preset-user ]] || remove_tty1_picture "$(tty1_login_dropin "$OVERRIDE_DIR")" || true
   if [[ -n "$unproven_lines" ]]; then
     echo "$unproven_lines" >&2
@@ -812,18 +859,7 @@ change_autologin() {
     echo "TTY1 asks only for the password of $target_user. Change will take effect at the next login or reboot."
     return 0
   fi
-  if autologin_is_offline "${2:-}"; then
-    local drop_in LC_ALL=C
-    for drop_in in "$OVERRIDE_DIR"/*.conf; do
-      if [[ -f "$drop_in" && "$drop_in" > "$OVERRIDE_FILE" ]] &&
-        grep -Eq '^[[:space:]]*ExecStart[[:space:]]*=' "$drop_in"; then
-        echo "Warning: $drop_in overrides autologin with a later ExecStart= setting."
-      fi
-    done
-    echo "Autologin enabled for user $target_user in $OVERRIDE_FILE (systemd is not running; drop-in written to disk, effective getty@tty1.service command not verified)."
-  else
-    echo "Autologin enabled for user $target_user on tty1. Change will take effect at the next login or reboot."
-  fi
+  echo "Autologin enabled for user $target_user on tty1. Change will take effect at the next login or reboot."
   # publish_autologin has just removed lightXDM's keyring lines and warned about any other.
   if [[ "${2:-}" != --remove-keyring ]]; then
     warn_keyring_unlock

@@ -2080,7 +2080,7 @@ autologin_switch_failure_case() (
   local pam="$lm_case/etc/pam.d" record_dir="$lm_case/etc/lightxdm" dropins="$lm_case/getty.d"
   local choices="$lm_case/home/.local/state/lightxdm/install-choices"
   mkdir -p "$pam" "$record_dir" "$dropins" "${choices%/*}" "$lm_case/bin"
-  [[ "$fault" == offline-reload ]] || mkdir "$lm_case/systemd_run"
+  mkdir "$lm_case/systemd_run"
   ln -s "$original/sim" "$lm_case/sim"
   ln -s "$original/bin/"{sudo,id,getent} "$lm_case/bin/"
   printf 'de=xfce\nno_packages=1\n' >"$choices"
@@ -2188,7 +2188,7 @@ EOF
     [[ "$pam/stack" -ef "$lm_case/original-stack" && "$(stat -c %a -- "$pam/stack")" == 640 ]] &&
     cmp -- "$choices" "$lm_case/choices.before"
 )
-for lm_fault in stage rename pam-rename pam reload offline-reload rollback restore restore-login rmdir sigterm second-signal; do
+for lm_fault in stage rename pam-rename pam reload rollback restore restore-login rmdir sigterm second-signal; do
   if output="$(autologin_switch_failure_case "$lm_fault" 2>&1)"; then
     if [[ "$lm_fault" == restore ]]; then
       pass "autologin rollback reports the saved original when it cannot restore the drop-in"
@@ -2199,6 +2199,167 @@ for lm_fault in stage rename pam-rename pam reload offline-reload rollback resto
     fi
   else
     fail "autologin switch with $lm_fault failure (output=$output)"
+  fi
+done
+
+# "<answer for PID 1>|<answer for this shell>|<folder of the running systemd>|<offline><SYSTEMD_OFFLINE>": hidepid= can hide
+# PID 1 from an ordinary user, and a chroot into a folder that is no mount point has no / of its own. "real" asks the
+# installed findmnt about this process in both calls and adds the first field to the answer for PID 1.
+system_offline_case() {
+  local item="" init="" own="" run="" want="" got="" dir="$TMP_DIR/system-offline"
+  mkdir -p "$dir/bin" "$dir/run"
+  cat >"$dir/bin/findmnt" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$OWN_ROOT" == real ]]; then
+  [[ "$1" == -N ]] || exec "$REAL_FINDMNT" "$@"
+  reply="$("$REAL_FINDMNT" -N "$$" "${@:3}")" && echo "$reply$INIT_ROOT"
+  exit
+fi
+[[ "$1" == -N ]] && reply="$INIT_ROOT" || reply="$OWN_ROOT"
+[[ -n "$reply" ]] && echo "$reply"
+EOF
+  chmod +x "$dir/bin/findmnt"
+  for item in "0:30 /|0:30 /|run|no" "0:30 /@|0:30 /@old|run|yes1" "0:30 /|0:56 /|run|yes1" "0:30 /||run|yes1" "|0:56 /|run|no" \
+    "0:30 /|0:30 /|none|yes" "|real|run|no" "x|real|run|yes1"; do
+    IFS='|' read -r init own run want <<<"$item"
+    # shellcheck disable=SC2016  # the child shell expands it.
+    got="$(env -u SYSTEMD_OFFLINE INIT_ROOT="$init" OWN_ROOT="$own" REAL_FINDMNT="$(PATH=/usr/bin:/bin type -P findmnt)" \
+      PATH="$dir/bin:$PATH" SYSTEMD_RUN_DIR="$dir/$run" \
+      bash -c 'source "$1/lib/common.sh"; if system_is_offline; then echo "yes${SYSTEMD_OFFLINE:-}"; else echo "no${SYSTEMD_OFFLINE:-}"; fi' _ "$REPO_ROOT")"
+    [[ "$got" == "$want" ]] || { echo "[$item]: $got"; return 1; }
+  done
+}
+if output="$(system_offline_case 2>&1)"; then
+  pass "a system counts as not booted when its / is not that of PID 1, and systemctl then reads its disk"
+else
+  fail "system_is_offline (output=$output)"
+fi
+
+# The command of the first boot comes from the files on the disk, read as systemd does.
+# "<expected account, or - for a password login>|<status> <part of the answer>|<file>=<lines>|..."; @ stands for the command that logs root in.
+offline_unit_case() {
+  local item="" part="" want="" out="" rc=0 dir="$TMP_DIR/offline-unit" root_login='ExecStart=-/usr/bin/agetty --autologin root - linux'
+  local -a parts=() argv=()
+  for item in \
+    '-|0 ' \
+    '-|1 still enables autologin|etc/getty@tty1.service.d/a.conf=[Service]\nExecStart=\n@' \
+    '-|1 still enables autologin|etc/getty@.service.d/a.conf=[Service]\nExecStart=\n@' \
+    '-|1 still enables autologin|lib/service.d/a.conf=[Service]\nExecStart=\n@' \
+    '-|1 still enables autologin|etc/getty@tty1.service=[Service]\n@' \
+    '-|1 still enables autologin|etc/getty@tty1.service.d/a.conf=[Service]\nExecStart=\nExecStart=-/usr/bin/agetty \\\n# note\n  --autologin root - linux' \
+    '-|1 still enables autologin|etc/getty@tty1.service.d/a.conf=[Service]\nExecStart=\n# note \\\n@' \
+    '-|1 still enables autologin|etc/getty@tty1.service.d/a.conf=[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin root - linux \\\n' \
+    '-|0 |etc/getty@tty1.service.d/a.conf=[Service]\nEnvironment=A=b \\\n@' \
+    '-|0 |etc/getty@tty1.service.d/a.conf=[Install]\nExecStart=\n@' \
+    '-|0 |etc/getty@tty1.service.d/a.conf=ExecStart=\n@' \
+    '-|0 |etc/getty@tty1.service.d/a.conf=[Service]\nExecStart=\n@|lib/getty@.service.d/b.conf=[Service]\nExecStart=\nExecStart=-/sbin/agetty -o "-p -- \\\\u" --noclear %i linux' \
+    '-|0 |lib/getty@tty1.service.d/a.conf=[Service]\nExecStart=\n@|etc/getty@.service.d/a.conf=[Service]' \
+    '-|1 still enables autologin|lib/getty@.service.d/a.conf=[Service]\nExecStart=\n@|etc/service.d/a.conf=[Service]' \
+    '-|0 |run/getty@tty1.service.d/a.conf=[Service]\nExecStart=\n@|run/getty@tty1.service=[Service]\n@' \
+    '-|1 Cannot verify TTY1 password login|etc/getty@tty1.service.d/a.conf=[Service]\nExecStart=\nExecStart=/usr/local/bin/tty-login tty1' \
+    '-|1 Cannot verify TTY1 password login|etc/getty@tty1.service.d/a.conf=[Service]\nExecStart=-/usr/bin/agetty --noclear - linux' \
+    '-|1 could not inspect|etc/getty@.service=' \
+    'testuser|0 |etc/getty@tty1.service.d/a.conf=[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser - linux' \
+    'testuser|1 for root instead of testuser|etc/getty@tty1.service.d/a.conf=[Service]\nExecStart=\n@' \
+    '--preset testuser|1 does not ask only for the password|etc/getty@tty1.service.d/a.conf=[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --skip-login -o "-- testuser" - linux|etc/getty@tty1.service.d/b.conf=[Service]\nExecStart=\n@'; do
+    rm -rf -- "$dir"
+    mkdir -p "$dir"/{etc,run,lib}/{getty@tty1.service.d,getty@.service.d,service.d}
+    cp -- "$SYSTEMD_UNIT_DIRS/getty@.service" "$dir/lib/"
+    IFS='|' read -r -a parts <<<"$item"
+    want="${parts[1]}"
+    for part in "${parts[@]:2}"; do
+      printf '%b' "${part#*=}" >"$dir/${part%%=*}"
+      sed -i "s,^@,$root_login," "$dir/${part%%=*}"
+    done
+    read -r -a argv <<<"${parts[0]#-}"
+    [[ "${parts[0]}" != --preset* ]] || argv=(--preset testuser)
+    rc=0
+    # shellcheck disable=SC2016  # the child shell expands it.
+    out="$(SYSTEMD_RUN_DIR="$dir/run" SYSTEMD_UNIT_DIRS="$dir/etc:$dir/run:$dir/lib" OVERRIDE_DIR="$dir/etc/getty@tty1.service.d" \
+      bash -c 'source "$1/enable-autologin.sh"; system_is_offline() { :; }; shift; verify_tty1_login "$@"' _ "$REPO_ROOT" "${argv[@]}" 2>&1)" || rc=$?
+    [[ "$rc" == "${want%% *}" && ( "$out" == *"${want#* }"* && -n "${want#* }" || "$out$want" == "0 " ) ]] || { echo "[$item]: $rc $out"; return 1; }
+  done
+}
+if output="$(offline_unit_case 2>&1)"; then
+  pass "before the first boot the TTY1 command is read from the units on the disk as systemd reads them"
+else
+  fail "TTY1 command on the disk (output=$output)"
+fi
+
+# Before the first boot no unit is loaded, so every mode is written to the disk and checked there. arch-chroot shares /run
+# with the installation medium: there the / of PID 1 tells, systemctl answers root with nothing and status 0, and an ordinary user
+# with the units of the medium unless SYSTEMD_OFFLINE is set.
+offline_login_mode_case() (
+  local original="$lm_case" where="$1" lm_case="$TMP_DIR/offline-login-mode-$1" mode="" out="" want="" foreign=""
+  local login="$lm_case/etc/pam.d/login" dropins="$lm_case/getty.d" lm_sudo_log="$lm_case/sudo.log"
+  mkdir -p "${login%/*}" "$dropins" "$lm_case/etc/lightxdm" "$lm_case/home/.local/state/lightxdm" "$lm_case/bin"
+  chmod 755 "$lm_case/etc/lightxdm"
+  ln -s "$original/sim" "$lm_case/sim"
+  ln -s "$original/bin/"{sudo,id,getent} "$lm_case/bin/"
+  if [[ "$where" == chroot ]]; then
+    mkdir "$lm_case/systemd_run"
+    # shellcheck disable=SC2016  # the stand-in expands its own argument.
+    printf '#!/usr/bin/env bash\n[[ "$1" == -N ]] && echo "0:30 /" || echo "0:56 /"\n' >"$lm_case/bin/findmnt"
+    chmod +x "$lm_case/bin/findmnt"
+  fi
+  export OFFLINE_CASE="$where"
+  cat >"$lm_case/bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  "is-enabled getty@tty1.service") echo enabled ;;
+  list-unit-files | "is-enabled sddm.service")
+    if [[ "$OFFLINE_CASE" == chroot && "${SYSTEMD_OFFLINE:-}" != 1 ]]; then echo not-found && exit 1; fi
+    [[ "$1" == is-enabled ]] && echo enabled || echo "sddm.service enabled disabled"
+    ;;
+  is-enabled*) echo not-found && exit 1 ;;
+  "disable sddm.service") ;;
+  *)
+    [[ "$OFFLINE_CASE" == chroot ]] || exit 1
+    echo "Running in chroot, ignoring command '$1'" >&2
+    ;;
+esac
+EOF
+  chmod +x "$lm_case/bin/systemctl"
+  cp "$TMP_DIR/gnome-original" "$login"
+  cp "$login" "$login.lightxdm.bak"
+  printf 'de=xfce\nno_packages=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+  out="$(run_lm_cmd --de xfce --no-packages --password-login --dry-run 2>&1)" || { echo "preview: $out"; return 1; }
+  [[ "$out" == *"sddm"* && "$out" != *"would stop here"* ]] || { echo "preview: $out"; return 1; }
+  # Nothing runs yet, so the summary must not send the user back to a display manager that keeps running.
+  # shellcheck disable=SC2016  # the child shell expands it.
+  out="$(env PATH="$lm_case/bin:$PATH" SYSTEMD_RUN_DIR="$lm_case/systemd_run" DM_STATE_FILE="$lm_case/etc/lightxdm/disabled-display-managers" \
+    bash -c 'source "$1/install.sh"; disable_display_managers; echo "running=$display_manager_disabled"' _ "$REPO_ROOT" 2>&1)" &&
+    [[ "$out" == *"Disabled display manager(s): sddm"* && "$out" == *"running=0" ]] || { echo "display manager: $out"; return 1; }
+  for mode in autologin preset-user password; do
+    out="$(run_lm_sim_cmd --login-mode "$mode" --non-interactive 2>&1)" || { echo "$mode: $out"; return 1; }
+    want=2
+    case "$mode" in
+      autologin) want=0 && grep -q -- '--autologin testuser ' "$dropins/lightxdm-autologin.conf" ;;
+      preset-user) grep -q -- "--skip-login .*-- testuser' " "$dropins/lightxdm-autologin.conf" ;;
+      password) [[ ! -e "$dropins/lightxdm-autologin.conf" ]] ;;
+    esac && [[ "$(grep -c pam_gnome_keyring "$login")" == "$want" ]] || { echo "$mode: $out"; cat "$login" "$dropins"/*; return 1; }
+  done
+  # Another drop-in that sorts later still logs somebody in without a password: no mode may promise its own login.
+  foreign="$dropins/zz-admin.conf"
+  printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin admin tty1\n' >"$foreign"
+  cp "$login" "$lm_case/login.before"
+  out="$(run_lm_sim_cmd --login-mode password --dry-run 2>&1)" && [[ "$out" == *"would stop here"*"still enables autologin."*"$foreign"* ]] ||
+    { echo "preview beside $foreign: $out"; return 1; }
+  for mode in autologin preset-user password; do
+    if out="$(run_lm_sim_cmd --login-mode "$mode" --non-interactive 2>&1)" ||
+      [[ "$out" != *"Error: The effective ExecStart of getty@tty1.service "*"$foreign"* ||
+        -e "$dropins/lightxdm-autologin.conf" || -e "$lm_case/etc/lightxdm/tty1-login" ]] || ! cmp -s "$login" "$lm_case/login.before"; then
+      echo "$mode beside $foreign: $out"
+      ls "$dropins"
+      return 1
+    fi
+  done
+)
+for lm_where in no-systemd chroot; do
+  if output="$(offline_login_mode_case "$lm_where" 2>&1)"; then
+    pass "every login mode is written to the disk of a system that has not booted ($lm_where)"
+  else
+    fail "login modes before the first boot ($lm_where) (output=$output)"
   fi
 done
 
@@ -3413,7 +3574,7 @@ EOF
             LM_GETTY_DROPINS="$custom" getty --disable --require-password
           [[ "$out" == *"asks only for the password of otheruser."* ]] || broken "loaded preset user"
           ;;
-        keep-autologin) LM_RUN_DIR="$lm_case/none" getty testuser ;;
+        keep-autologin) LM_GETTY_EXEC="/usr/bin/agetty --autologin testuser tty1" getty testuser ;;
         keep-preview)
           for args in "--login-mode password" "--login-mode autologin" "--de xfce --no-packages --no-keyring --autologin"; do
             read -r -a argv <<<"$args"
@@ -3475,7 +3636,7 @@ EOF
         fi
         cp -a -- "$dropins" "$lm_case/getty.$item"
         cp -a -- "$state" "$lm_case/state.$item"
-        for cmd in command reload offline rename; do
+        for cmd in command reload rename; do
           case "$cmd" in
             command)
               # shellcheck disable=SC2317,SC2329  # called by the preset-user script
@@ -3485,8 +3646,6 @@ EOF
               unset -f ln
               ;;
             reload) LM_GETTY_RELOAD_RC=1 getty --preset-user testuser ;;
-            # Autologin can be prepared for a system that does not run. This login needs the check of the loaded command.
-            offline) LM_GETTY_RELOAD_RC=1 LM_RUN_DIR="$lm_case/none" getty --preset-user testuser ;;
             rename)
               [[ "$item" == edited ]] || continue
               # shellcheck disable=SC2317,SC2329  # called by the preset-user script
@@ -3570,7 +3729,7 @@ EOF
         want="$rc $want"
         rc=0
         # shellcheck disable=SC2016  # Expanded in the child shell.
-        out="$(LM_GETTY_EXEC="$cmd" PATH="$lm_case/bin:$PATH" bash -c 'source "$1"; shift; verify_tty1_login "$@"' _ "$REPO_ROOT/enable-autologin.sh" "${argv[@]}" 2>&1)" || rc=$?
+        out="$(LM_GETTY_EXEC="$cmd" SYSTEMD_RUN_DIR="$lm_case/systemd_run" PATH="$lm_case/bin:$PATH" bash -c 'source "$1"; shift; verify_tty1_login "$@"' _ "$REPO_ROOT/enable-autologin.sh" "${argv[@]}" 2>&1)" || rc=$?
         [[ "$rc" == "${want%% *}" && ( "$out" == *"${want#* }"* && -n "${want#* }" || "$out$want" == "0 " ) ]] || broken "$item"
       done
       for item in file executable link; do
@@ -3581,7 +3740,7 @@ EOF
         esac
         rc=0
         # shellcheck disable=SC2016  # Expanded in the child shell.
-        out="$(LM_GETTY_EXEC="/usr/bin/agetty --skip-login --login-program $start -o -- testuser tty1 linux" PATH="$lm_case/bin:$PATH" bash -c 'source "$1"; verify_tty1_login --preset testuser' _ "$REPO_ROOT/enable-autologin.sh" 2>&1)" || rc=$?
+        out="$(LM_GETTY_EXEC="/usr/bin/agetty --skip-login --login-program $start -o -- testuser tty1 linux" SYSTEMD_RUN_DIR="$lm_case/systemd_run" PATH="$lm_case/bin:$PATH" bash -c 'source "$1"; verify_tty1_login --preset testuser' _ "$REPO_ROOT/enable-autologin.sh" 2>&1)" || rc=$?
         [[ $rc -eq 1 ]] || broken "start script: $item"
       done
       ;;
