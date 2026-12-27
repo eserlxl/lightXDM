@@ -3882,7 +3882,7 @@ PY
   if [[ $rc -ne 0 || $jrc -ne 0 || $grc -ne 0 || -n "$err" || -s "$preflight_log" ||
     "$base_out" != *"Existing setup: recorded for xfce — run: $CMD_INSTALL --update --dry-run (or $CMD_INSTALL --status / --doctor)"* ||
     "$base_out" != *"Next step: $CMD_INSTALL --update --dry-run   (or $CMD_INSTALL --dry-run --de xfce)"* ||
-    "$base_guided" != *"Note: existing lightXDM setup detected for xfce (press 'q' to quit if you meant --update)."* ]]; then
+    "$base_guided" != *"Note: existing lightXDM setup detected for xfce (press 'q' to quit and use the command in the \"Existing setup\" line above instead)."* ]]; then
     echo "baseline failed: rc=$rc/$jrc/$grc err=$err out=$base_out guided=$base_guided"
     return 1
   fi

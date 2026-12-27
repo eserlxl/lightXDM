@@ -54,7 +54,7 @@ run_guided_wizard() {
       log "Note: an install for de=$pending_de did not finish; press 'q' to quit and finish: $pending_cmd $PENDING_OPTIONS_NOTE."
     fi
   elif [[ -n "$existing_de" ]]; then
-    log "Note: existing lightXDM setup detected for $existing_de (press 'q' to quit if you meant --update)."
+    log "Note: existing lightXDM setup detected for $existing_de (press 'q' to quit and use the command in the \"Existing setup\" line above instead)."
   fi
 
   local chosen_kind="" chosen_de="" chosen_entry="" chosen_type=""
