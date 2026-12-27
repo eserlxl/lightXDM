@@ -44,7 +44,9 @@ Environment:
                     an existing directory is used only when it is yours and empty or holds .run.lock from an earlier run,
                     and is then made 0700; \$HOME, sticky directories such as /tmp, mount points and ancestors of the checkout are refused
   LIGHTXDM_VM_JOBS  VMs run at once, 4 GiB of memory each (default: 2)
-  LIGHTXDM_VM_KEEP  set to 1 to leave each VM running after its first login, for debugging
+  LIGHTXDM_VM_KEEP  set to 1 to leave each VM running for debugging after all checks in +recovery, +custom and +uwsm,
+                    after tester2's login in +multiuser or after the first login in other modes
+                    (stopping early fails the 'scenario finished' check)
 EOF
 }
 
