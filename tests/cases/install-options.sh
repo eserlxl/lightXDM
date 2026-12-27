@@ -1156,19 +1156,21 @@ for old_block_owner in "$MACHINE_OWNER_FILE" "$TMP_DIR/old_block_owner"; do
   old_block_text="Configured the i3 home files for testuser."
   [[ "$old_block_owner" != "$MACHINE_OWNER_FILE" ]] || old_block_text="i3 is configured in ~/.xinitrc for testuser"
   rm -f "$old_block_home/.bash_profile"
-  for old_block_state in missing "missing TTY1 trigger" symlink; do
+  for old_block_state in missing "missing TTY1 trigger" "symlink to a file" symlink; do
     # shellcheck disable=SC2088  # the path as the message shows it, never expanded
     old_block_path="~/.bash_profile"
     case "$old_block_state" in
       "missing TTY1 trigger") printf 'export EDITOR=vim\n' >"$old_block_home/.bash_profile" ;;
-      symlink)
+      symlink*)
         old_block_path="$old_block_home/.bash_profile"
+        printf 'export EDITOR=vim\n' >"$old_block_home/mine"
         ln -sf missing "$old_block_path"
+        [[ "$old_block_state" == symlink ]] || ln -sf mine "$old_block_path"
         ;;
     esac
     if old_block_out="$(MACHINE_OWNER_FILE="$old_block_owner" run_hook_upd_with_stubs "$bash_stub_dir:$sudo_pw_dir" \
       "$old_block_home" --update 2>&1)" &&
-      [[ "$old_block_out" == *"$old_block_text"*"/usr/bin/bash — $old_block_state ($old_block_path) — restore with: $CMD_INSTALL --recover"* &&
+      [[ "$old_block_out" == *"$old_block_text"*"/usr/bin/bash — ${old_block_state% to a file} ($old_block_path) — restore with: $CMD_INSTALL --recover"* &&
         "$old_block_out" != *"will auto-start on TTY1"* && "$old_block_out" != *"start automatically on TTY1"* &&
         "$old_block_out" != *"key press"* && "$old_block_out" != *"autostart-delay"* ]]; then
       pass "--update suggests --recover for Bash ($old_block_state, $old_block_text)"
@@ -1187,6 +1189,7 @@ ln -sf v110 "$old_block_home/.bash_profile"
 cp "$old_block_home/current" "$old_block_home/.bash_profile.lightxdm-new"
 if old_block_out="$(run_hook_upd_with_stubs "$bash_stub_dir:$sudo_pw_dir" "$old_block_home" --update 2>&1)" &&
   [[ "$old_block_out" == *"${old_block_note}autostart-delay yet"*"merge"*"keep"*"--dotfile-updates interactive"* &&
+    "$old_block_out" == *"i3 will auto-start on TTY1 for testuser"* &&
     "$old_block_out" != *"--dotfile-updates accept"* && "$old_block_out" != *"or accept/dismiss/interactive"* ]]; then
   pass "--update suggests a manual merge for a linked Bash profile"
 else

@@ -1448,9 +1448,10 @@ print_install_summary() {
     pause_run+=" to start $de automatically at the next TTY1 login"
   fi
 
-  local bash_recovery=""
-  if [[ "$login_shell" == *bash && ( "$SHELL_HOOK_STATUS_STATE" == @(missing|missing-trigger) ||
-    ( "$SHELL_HOOK_STATUS_STATE" == symlink && ! -e "$HOME/.bash_profile" ) ) ]]; then
+  # The state of a link says nothing about the file behind it, which Bash reads all the same.
+  local bash_recovery="" link_rc=0
+  [[ "$SHELL_HOOK_STATUS_STATE" != symlink ]] || shell_has_tty1_hook bash || link_rc=$?
+  if [[ "$login_shell" == *bash && ( "$SHELL_HOOK_STATUS_STATE" == @(missing|missing-trigger) || $link_rc -eq 1 ) ]]; then
     bash_recovery=" — restore with: $(script_cmd install.sh) --recover"
     summary_delay=""
   fi
