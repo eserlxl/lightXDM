@@ -2343,7 +2343,7 @@ fi
 # is held and leaves no temp file; the same command then completes.
 pam_tp_o_report=""
 for pam_tp_o_seam in publish configure_pam restore update_install_choices_keyring configure_gnome_session_type \
-  term one-signal two-signals failed-check record_login_base; do
+  term one-signal two-signals lost-stderr failed-check failed-check-lost-stderr record_login_base; do
   pam_tp_o_row="$pam_tp_dir/o_$pam_tp_o_seam"
   mkdir -p "$pam_tp_o_row/tmp"
   reset_pam_tp_fixture
@@ -2386,14 +2386,15 @@ for pam_tp_o_seam in publish configure_pam restore update_install_choices_keyrin
             : >"$PAM_TP_MARK"
             return 1
           fi
-          orig_publish_login_pam_file "$@"
+          orig_publish_login_pam_file "$@" || return
+          [[ "$PAM_TP_FAIL" != *lost-stderr ]] || exec 2>/dev/full
         }
         case "$PAM_TP_FAIL" in
           publish) ;;
-          restore) configure_pam() { return 23; } ;;
+          restore | lost-stderr) configure_pam() { return 23; } ;;
           term) configure_pam() { probe; kill -s TERM $$; } ;;
           one-signal | two-signals) export PAM_TP_INSTALLER=$$ ;;
-          failed-check) export PAM_TP_INSTALLER=$$ PAM_TP_SUDO_CORRUPT=1 ;;
+          failed-check*) export PAM_TP_INSTALLER=$$ PAM_TP_SUDO_CORRUPT=1 ;;
           configure_gnome_session_type)
             # check_install_login_paths runs its --check mode before any change; fail only the live call in the tail.
             eval "orig_$(declare -f configure_gnome_session_type)"
@@ -2426,7 +2427,9 @@ for pam_tp_o_seam in publish configure_pam restore update_install_choices_keyrin
     continue
   fi
   pam_tp_o_problem=""
-  [[ $pam_tp_o_rc -eq 1 ]] || pam_tp_o_problem+=" rc=$pam_tp_o_rc"
+  pam_tp_o_expected_rc=1
+  [[ "$pam_tp_o_seam" != lost-stderr ]] || pam_tp_o_expected_rc=23
+  [[ $pam_tp_o_rc -eq $pam_tp_o_expected_rc ]] || pam_tp_o_problem+=" rc=$pam_tp_o_rc"
   pam_tp_o_diff="$(diff -r --no-dereference -- "$pam_tp_o_row/before" "$pam_tp_etc" 2>&1)" || pam_tp_o_problem+=" diff=$pam_tp_o_diff"
   [[ "$(stat -c %a -- "$pam_tp_o_L")" == "$pam_tp_o_mode" ]] || pam_tp_o_problem+=" mode=$(stat -c %a -- "$pam_tp_o_L")"
   pam_tp_o_strays="$(find "$pam_tp_etc" -name '.lightxdm-*')"
@@ -2438,6 +2441,8 @@ for pam_tp_o_seam in publish configure_pam restore update_install_choices_keyrin
   if [[ "$pam_tp_o_seam" == publish ]]; then
     [[ "$pam_tp_o_out" == *"ERROR: could not update $pam_tp_o_L."* && "$pam_tp_o_out" != *"stopped after replacing"* ]] ||
       pam_tp_o_problem+=" out=$pam_tp_o_out"
+  elif [[ "$pam_tp_o_seam" == *lost-stderr ]]; then
+    [[ "$pam_tp_o_out" != *"stopped after replacing"* ]] || pam_tp_o_problem+=" out=$pam_tp_o_out"
   elif [[ "$pam_tp_o_seam" == failed-check ]]; then
     [[ -e "$pam_tp_o_row/mark" ]] || pam_tp_o_problem+=" no signal sent"
     [[ "$pam_tp_o_out" == *"ERROR: Post-write check failed ($pam_tp_o_L is empty); restored $pam_tp_o_L from $pam_tp_o_L.lightxdm-pre-pacnew and kept $pam_tp_o_L.pacnew."* && "$pam_tp_o_out" != *"stopped after replacing"* ]] ||

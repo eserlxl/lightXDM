@@ -139,6 +139,8 @@ take_pacnew_exit() {
   local status=$? rollback_copy="${LOGIN_FILE}.lightxdm-pre-pacnew"
   # Ignored, not caught: the commands of the rollback inherit it, so a second Ctrl-C to the foreground group stops nothing.
   trap '' HUP INT TERM
+  # A message to a closed terminal must not stop cleanup or change the exit status.
+  set +e
   if [[ $TAKE_PACNEW_STAGE -eq 2 ]]; then
     if take_pacnew_restore; then
       log "ERROR: --take-pacnew stopped after replacing $LOGIN_FILE; restored it from $rollback_copy and kept ${LOGIN_FILE}.pacnew. Fix the error above, then run $(script_cmd install.sh) $TAKE_PACNEW_ARGS --take-pacnew again."
@@ -2831,8 +2833,10 @@ install_main() {
         post_write_reason="$LOGIN_FILE is $post_write_problem"
       fi
       if [[ $post_write_ok -eq 0 ]]; then
-        # As in take_pacnew_exit, which a signal would start here: a second rollback would publish the earlier copy.
+        # As in take_pacnew_exit, which a signal or a message to a closed terminal would start here: a second rollback
+        # would publish the earlier copy.
         trap '' HUP INT TERM
+        set +e
         if take_pacnew_restore; then
           log "ERROR: Post-write check failed ($post_write_reason); restored $LOGIN_FILE from $rollback_copy and kept ${LOGIN_FILE}.pacnew."
         else
