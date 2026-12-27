@@ -163,6 +163,7 @@ def _doctor_reply(cmd, desktop):
 
 LOGIN_START = 1766500000
 ONE_START = (0, f"{LOGIN_START}\n", "")  # the attempt counter after a healthy login
+SHOW_SESSION = "loginctl show-session $s -p TTY -p Service -p Active"
 
 
 def _session_replies(session):
@@ -170,12 +171,12 @@ def _session_replies(session):
     wayland, plasma = session.session_type == "wayland", session.desktop == "plasma"
     backend, collection = ("kwallet", "kdewallet") if plasma else ("gnome", "login")
     return {
-        "loginctl list-sessions": (0, "TTY=tty1\nService=login\nActive=yes\n", ""),
+        SHOW_SESSION: (0, "TTY=tty1\nService=login\nActive=yes\n", ""),
         f"grep -x XDG_SESSION_TYPE={session.session_type}": (0, "", ""),
         "pgrep -x Xorg": (1, "", "") if wayland else (0, "99\n", ""),
         **({"gpg-connect-agent": (0, "D DISPLAY=:1\0\nD WAYLAND_DISPLAY=wayland-0\0\nOK\n", "")} if wayland else {}),
         **({"ksecretd --pam-login": (0, "42\n", "")} if plasma else {}),
-        "org.freedesktop.Secret.Collection Locked": (0, "b false\n", ""),
+        f"/org/freedesktop/secrets/collection/{collection} org.freedesktop.Secret.Collection Locked": (0, "b false\n", ""),
         f"--check-keyring {backend}": (0, f"collection '{collection}' is unlocked\n", ""),
         "pkcheck": (0, "rc=124\n", ""),
         "grep -E 'polkit|policykit|lxpolkit'": (0, "polkit-gnome-authentication-agent-1\n", ""),
@@ -506,12 +507,16 @@ def _custom_guest(mode, answers=None):
     return guest
 
 
+SHARED_FILES = {"/etc/pam.d/login": "login", "/etc/lightxdm/owner-uid": "1000", "/etc/lightxdm/pam-keyring": "gnome"}
+SHARED_SUMS = "sha256sum " + " ".join(SHARED_FILES)
+
+
 def _multiuser_guest(answers=None):
     """Return the stand-in guest of run_vm() for xfce+multiuser; answers replace single replies.
 
     Its attribute state holds what stands for the three shared files, and whether each account's install is in place.
     """
-    state = {"shared": "installed", "second": False, "owner": False}
+    state = {"shared": SHARED_FILES.copy(), "second": False, "owner": False}
     owner = "=> Machine login owner: UID 1000 (tester)."
     note = f"{owner} Shared login configuration is skipped for tester2 (UID 1001)."
     second = "su - tester2 -s /bin/bash -c 'bash /home/tester2/lightXDM/install.sh"
@@ -529,7 +534,8 @@ def _multiuser_guest(answers=None):
 
     guest = _LaneGuest({
         _as_user("--de xfce"): change(owner=True),
-        "sha256sum /etc/pam.d/login ": lambda cmd, stdin: (0, f"{state['shared']}  /etc/pam.d/login\n", ""),
+        SHARED_SUMS: lambda cmd, stdin: (0, "".join(f"{hashlib.sha256(text.encode()).hexdigest()}  {path}\n"
+                                                  for path, text in state["shared"].items()), ""),
         "useradd -m -s /bin/bash tester2 && chpasswd": (0, "", ""),
         "id -nG tester2": (0, "tester2\n", ""),
         "su - tester2 -s /bin/bash -c 'sudo -n true'": (1, "", "sudo: a password is required\n"),
@@ -617,13 +623,13 @@ def _package_guest(desktop, answers=None):
                    "Run sudo systemctl disable lxdm.service to disable it.\n", "")
 
     return _LaneGuest({
-        "cat > /root/lightxdm.pkg.tar.zst": (0, "", ""),
+        "cat > /root/lightxdm.pkg.tar.zst": lambda cmd, stdin: (0 if stdin == b"fake-lightxdm-pkg" else 1, "", ""),
         "pacman -U --noconfirm /root/lightxdm.pkg.tar.zst": install_package,
         "'lightxdm-install --de ": (0, "installed\n", ""),
         f"stat -c %a {session}": (0, "755\n", ""),
         "echo '# a line an older util-linux shipped'": change(merged=True),
         "pacman -Q util-linux | cut -d' ' -f2": (0, "2.40.2-1\n", ""),
-        "cat > /root/util-linux.pkg.tar.zst": (0, "", ""),
+        "cat > /root/util-linux.pkg.tar.zst": lambda cmd, stdin: (0 if stdin == b"fake-util-linux-pkg" else 1, "", ""),
         "cp /etc/pam.d/login /etc/pam.d/login.pacnew": (0, "login.pacnew is waiting; run lightxdm-update\n", ""),
         "pacman -U --noconfirm /root/util-linux.pkg.tar.zst": (
             0, ":: Running post-transaction hooks...\n(1/1) Note (lightXDM)...\n", ""),
@@ -636,8 +642,9 @@ def _package_guest(desktop, answers=None):
         "systemctl is-enabled lxdm.service": (0, "enabled\n", ""),
         "systemctl disable lxdm.service": (0, "", ""),
         "sed -i -E": change(keyring_lines="0", gnome_blocks="0"),
-        "grep -cE ": lambda cmd, stdin: (0, f"{state['keyring_lines']}\n", ""),
-        "grep -c 'lightXDM: GNOME on TTY1'": lambda cmd, stdin: (0, f"{state['gnome_blocks']}\n", ""),
+        "grep -cE ": lambda cmd, stdin: (1 if state["keyring_lines"] == "0" else 0, f"{state['keyring_lines']}\n", ""),
+        "grep -c 'lightXDM: GNOME on TTY1'": lambda cmd, stdin: (
+            1 if state["gnome_blocks"] == "0" else 0, f"{state['gnome_blocks']}\n", ""),
         f"'lightxdm-install --pam-only --de {desktop}'": change(**in_place),
         "test -s /etc/lightxdm/pam-login-base": (0, "", ""),
         "'sudo lightxdm-uninstall'": change(keyring_lines="0", gnome_blocks="0"),
@@ -2235,6 +2242,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
         def plasma_ssh(cmd, timeout=600, stdin=None):
             nonlocal gpg_calls, pkcheck_calls
             if "loginctl list-sessions" in cmd:
+                self.assertIn(SHOW_SESSION, cmd)
                 return (0, "TTY=tty1\nService=login\nActive=yes\n", "")
             if "XDG_SESSION_TYPE=wayland" in cmd:
                 return (0, "", "")
@@ -2245,7 +2253,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
                 return (0, "WAYLAND_DISPLAY=wayland-0\n" if gpg_calls >= 2 else "WAYLAND_DISPLAY=wayland-1\n", "")
             if "ksecretd --pam-login" in cmd:
                 return (0, "42\n", "")
-            if "org.freedesktop.Secret.Collection Locked" in cmd:
+            if "/org/freedesktop/secrets/collection/kdewallet org.freedesktop.Secret.Collection Locked" in cmd:
                 return (0, "b false\n", "")
             if "--check-keyring kwallet" in cmd:
                 return (0, "collection 'kdewallet' is unlocked\n", "")
@@ -2287,12 +2295,13 @@ class VmPhaseHelpersTests(unittest.TestCase):
             if "session.conf" in cmd:
                 return (0, "[General]\nwindow_manager=/usr/bin/openbox\n", "")
             if "loginctl list-sessions" in cmd:
+                self.assertIn(SHOW_SESSION, cmd)
                 return (0, "TTY=tty1\nService=login\nActive=yes\n", "")
             if "XDG_SESSION_TYPE=x11" in cmd:
                 return (0, "", "")
             if cmd == "pgrep -x Xorg":
                 return (0, "99\n", "")
-            if "org.freedesktop.Secret.Collection Locked" in cmd:
+            if "/org/freedesktop/secrets/collection/login org.freedesktop.Secret.Collection Locked" in cmd:
                 return (0, "b false\n", "")
             if "--check-keyring gnome" in cmd:
                 return (0, "collection 'login' is unlocked\n", "")
@@ -2327,6 +2336,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
             if "Secret" in cmd or "--check-keyring" in cmd or "ksecretd" in cmd:
                 raise AssertionError(f"autologin must skip keyring checks: {cmd}")
             if "loginctl list-sessions" in cmd:
+                self.assertIn(SHOW_SESSION, cmd)
                 return (0, sessions, "")
             if "XDG_SESSION_TYPE=x11" in cmd or cmd == "pgrep -x Xorg":
                 return (0, "", "")
@@ -2436,8 +2446,9 @@ class VmPhaseHelpersTests(unittest.TestCase):
                 vmtest.results.clear()
                 with mock.patch("vmtest.wait_proc", return_value=True), mock.patch("vmtest.time.sleep"), \
                         mock.patch("vmtest.ssh", return_value=(0, "", "")), \
-                        mock.patch("vmtest.run_in_session", return_value=(0, "", "")):
+                        mock.patch("vmtest.run_in_session", return_value=(0, "", "")) as run:
                     vmtest.session_checks("login3", mock.Mock())
+                run.assert_any_call(f"{vmtest.INSTALLER} --verify-session")
                 self.assertIn(f"PASS: {spec}: login3: {tool} --verify-session exits 0", vmtest.results)
 
     def test_session_checks_fails_on_wrong_sync_env_output_and_restores_the_display(self):
@@ -2529,6 +2540,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
         def plasma_ssh(cmd, timeout=600, stdin=None):
             commands.append(cmd)
             if "loginctl list-sessions" in cmd:
+                self.assertIn(SHOW_SESSION, cmd)
                 return (0, "TTY=tty1\nService=login\nActive=yes\n", "")
             if "XDG_SESSION_TYPE=wayland" in cmd or "ksecretd --pam-login" in cmd:
                 return (0, "", "")
@@ -2536,7 +2548,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
                 return (1, "", "")
             if "gpg-connect-agent" in cmd:
                 return (0, "WAYLAND_DISPLAY=wayland-0\n", "")
-            if "org.freedesktop.Secret.Collection Locked" in cmd:
+            if "/org/freedesktop/secrets/collection/kdewallet org.freedesktop.Secret.Collection Locked" in cmd:
                 return (0, "b false\n", "")
             if "--check-keyring kwallet" in cmd:
                 return (0, "collection 'kdewallet' is unlocked\n", "")
@@ -3159,7 +3171,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
             return guest
 
         # Only the first read answers: that one records the files, and the lane stops when it fails.
-        shared = iter([(0, "installed  /etc/pam.d/login\n", "")])
+        shared = iter([_multiuser_guest()(SHARED_SUMS)])
         for spec, make_guest, *others in (
             ("gnome+package", lambda answers=None: _package_guest("gnome", answers)),
             ("xfce+lightdm", _lightdm_guest),
@@ -3169,7 +3181,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
             ("xfce+multiuser", _multiuser_guest, {
                 # The same wrong answer fails this check after every later step.
                 "tester2's install leaves the shared login files unchanged":
-                    {"answers": {"sha256sum /etc/pam.d/login ": lambda cmd, stdin: next(shared, (1, "", ""))}},
+                    {"answers": {SHARED_SUMS: lambda cmd, stdin: next(shared, (1, "", ""))}},
             }),
         ):
             with self.subTest(spec=spec):
@@ -3296,7 +3308,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
             ("budgie+uwsm", f"--uwsm {install}", without("--uwsm only shapes a new template"), [2], refused),
             ("budgie+uwsm", sums, says("changed\n"), [5], refused),
             ("budgie+uwsm", "echo '# a line the user wrote' >> ", failed, [], kept, refused),
-            ("xfce+multiuser", "sha256sum /etc/pam.d/login ", failed, [2],
+            ("xfce+multiuser", SHARED_SUMS, failed, [2],
              "tester2's install leaves the shared login files unchanged"),
             ("xfce+multiuser", "id -nG tester2", failed, [], no_rights),
             ("xfce+multiuser", "id -nG tester2", says("tester2 wheel\n"), [], no_rights),
@@ -3489,7 +3501,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
         key = "--pam-only --de xfce --non-interactive'"
 
         def write(cmd, stdin):
-            guest.state["shared"] = "changed"
+            guest.state["shared"]["/etc/lightxdm/pam-keyring"] = "changed"
             return next(reply for part, reply in guest.replies.items() if part.endswith(key))
 
         guest = _multiuser_guest({key: write})
@@ -3637,13 +3649,14 @@ class MainModeOrchestrationTests(unittest.TestCase):
                         steps.append("PAM lines")
                         return (0, f"auth\t[default=ignore] {module}\nsession  optional {module} {option}\n", "")
                     elif "loginctl list-sessions" in cmd:
+                        self.assertIn(SHOW_SESSION, cmd)
                         steps.append("TTY1 session")
                         return (0, "TTY=tty1\nService=login\nActive=yes\n", "")
                     elif cmd == "pgrep -x Xorg":
                         return (0 if desktop == "xfce" else 1, "", "")
                     elif "gpg-connect-agent" in cmd:
                         return (0, "WAYLAND_DISPLAY=wayland-0\n", "")
-                    elif "org.freedesktop.Secret.Collection Locked" in cmd:
+                    elif f"/org/freedesktop/secrets/collection/{collection} org.freedesktop.Secret.Collection Locked" in cmd:
                         steps.append("keyring unlock")
                         return (0, "b false\n", "")
                     elif "--check-keyring" in cmd:
