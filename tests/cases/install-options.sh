@@ -1147,6 +1147,16 @@ for old_block_case in "v110|$MACHINE_OWNER_FILE|install complete!" "current|$MAC
     old_block_report+=" [update $old_block_case: rc=$old_block_rc got=$old_block_got out=$old_block_out]"
   fi
 done
+ln -sf v110 "$old_block_home/.bash_profile"
+cp "$old_block_home/current" "$old_block_home/.bash_profile.lightxdm-new"
+if old_block_out="$(run_hook_upd_with_stubs "$bash_stub_dir:$sudo_pw_dir" "$old_block_home" --update 2>&1)" &&
+  [[ "$old_block_out" == *"${old_block_note}autostart-delay yet"*"merge"*"keep"*"--dotfile-updates interactive"* &&
+    "$old_block_out" != *"--dotfile-updates accept"* && "$old_block_out" != *"or accept/dismiss/interactive"* ]]; then
+  pass "--update suggests a manual merge for a linked Bash profile"
+else
+  fail "--update advice for a linked Bash profile (out=$old_block_out)"
+fi
+rm -f "$old_block_home/.bash_profile" "$old_block_home/.bash_profile.lightxdm-new"
 # A ~/.bash_profile that never reads the session journal gets the note too, but not in a preview: an install may replace it.
 printf 'export EDITOR=vim\n' >"$old_block_home/.bash_profile"
 for old_block_args in "on --dry-run" "on"; do

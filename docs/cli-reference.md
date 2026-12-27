@@ -213,7 +213,7 @@ None of these options changes a file or needs `sudo`. `--sync-env` is the only o
   - On acceptance, lightXDM saves your edited file as `*.lightxdm-edited*`, installs the new template atomically with its expected mode (`644`/`744`/`755`, or `700` for the launcher from a private template), updates its hash in `installed-dotfiles`, and removes the `*.lightxdm-new`. A waiting file into which you merged your own lines counts as edited afterwards, so later updates leave it alone.
   - `dismiss` removes the `*.lightxdm-new` files and leaves your dotfiles untouched.
   - `interactive` asks for each file: `[a]dopt / [k]eep current / [s]kip / [q]uit`.
-  - Symlinks, other non-regular files and unsafe parent directories are refused.
+  - lightXDM refuses unsafe parent directories and will not replace symlinks or other non-regular files. For a linked dotfile, `diff` names the link target. Compare and merge the changes by hand, then choose `keep` for that file in `--dotfile-updates interactive`.
   - With `--update` it runs only after the update exits `0`, and `interactive` cannot combine with `--non-interactive`.
 
 ## Repair

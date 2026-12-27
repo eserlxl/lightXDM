@@ -670,6 +670,8 @@ login_file_lacks_setting() {
   if [[ "$SHELL_HOOK_STATUS_KIND" == bash ]]; then
     [[ $preview -eq 0 ]] || return 1
     remedy="run: $install_cmd --update (if the file has your own edits, then also: $install_cmd --dotfile-updates accept; without saved install choices, run instead: $install_cmd --recover --de <id>; <id> is the installed desktop)."
+    [[ ! -L "$SHELL_HOOK_STATUS_PATH" ]] ||
+      remedy="compare and merge $SCRIPT_DIR/dotfiles/.bash_profile by hand, then choose keep for any pending update in $install_cmd --dotfile-updates interactive."
   else
     # lightXDM writes no zsh or fish file unasked: one that starts nothing has nothing to remove.
     shell_has_tty1_hook "$SHELL_HOOK_STATUS_KIND" || [[ $? -eq 2 ]] || return 1

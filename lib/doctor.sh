@@ -963,16 +963,18 @@ doctor_check_login_hooks() {
 # and GPG agent setup), updating run_doctor's locals through dynamic scope.
 doctor_check_dotfiles() {
   local pending_files=() candidates=() candidate_dot gpg_entry entry_error=""
+  local review="or accept/dismiss/interactive"
   gpg_entry="$(gpg_autostart_file 2>&1)" || { entry_error="${gpg_entry#=> }"; gpg_entry=""; }
   dotfile_update_targets candidates "${HOME%/}" "$gpg_entry"
   for candidate_dot in "${candidates[@]}"; do
     home_target_parent_is_safe "$candidate_dot" || continue
     if [[ -e "${candidate_dot}.lightxdm-new" || -L "${candidate_dot}.lightxdm-new" ]]; then
       pending_files+=("${candidate_dot}.lightxdm-new")
+      [[ ! -L "$candidate_dot" ]] || review="for links, compare and merge by hand, then choose keep in --dotfile-updates interactive"
     fi
   done
   if [[ ${#pending_files[@]} -gt 0 ]]; then
-    printf -v diag_msg '%s — review with: %s --dotfile-updates diff%s (or accept/dismiss/interactive)' "${pending_files[*]}" "$install_cmd" "$home_wait"
+    printf -v diag_msg '%s — review with: %s --dotfile-updates diff%s (%s)' "${pending_files[*]}" "$install_cmd" "$home_wait" "$review"
     diag_record_check "$json_mode" "Pending dotfile updates" "warn" "$diag_msg"
     warnings=$((warnings + 1))
   fi

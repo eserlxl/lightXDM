@@ -3198,23 +3198,56 @@ PY
   fi
 done
 
-# Warning-only state (status=warn, healthy=true, rc=0)
-: >"$doctor_home/.bash_profile.lightxdm-new"
-doc_rc=0
-doc_js_warn="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_warn.err")" || doc_rc=$?
-if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_warn.err" ]] ||
-  ! JSON_OUT="$doc_js_warn" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+# A pending update is only a warning. A linked dotfile needs a manual merge even in a mixed review.
+doc_regular="$doctor_home/.bash_profile.lightxdm-new"
+doc_link="$doctor_home/.xinitrc"
+doc_original="$doctor_dir/xinitrc"
+for doc_pending in regular linked mixed; do
+  doc_files="" doc_answers="" doc_choices="or accept/dismiss/interactive"
+  if [[ "$doc_pending" != linked ]]; then
+    : >"$doc_regular"
+    doc_files="$doc_regular"
+    doc_answers=$'skip\n'
+  fi
+  if [[ "$doc_pending" != regular ]]; then
+    printf '# local\n' >"$doc_original"
+    ln -s "$doc_original" "$doc_link"
+    printf 'exec startxfce4\n' >"$doc_link.lightxdm-new"
+    doc_files="${doc_files:+$doc_files }$doc_link.lightxdm-new"
+    doc_choices="for links, compare and merge by hand, then choose keep in --dotfile-updates interactive"
+  fi
+  doc_detail="$doc_files — review with: $CMD_INSTALL --dotfile-updates diff ($doc_choices)"
+  if doc_out="$(run_doctor_cmd --doctor 2>&1)" &&
+    doc_js_warn="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_warn.err")" &&
+    [[ ! -s "$doctor_dir/doc_js_warn.err" && "$doc_out" == *"Pending dotfile updates: WARN ($doc_detail)"* ]] &&
+    JSON_OUT="$doc_js_warn" WANT="$doc_detail" python3 -B - <<'PY'
 import json, os
 d = json.loads(os.environ["JSON_OUT"])
 assert d["healthy"] is True and d["status"] == "warn"
 assert d["issues"] == 0 and d["warnings"] == 1
-assert any(c["name"] == "Pending dotfile updates" and c["status"] == "warn" for c in d["checks"])
+row = next(c for c in d["checks"] if c["name"] == "Pending dotfile updates")
+assert row["status"] == "warn" and row["detail"] == os.environ["WANT"], row
 PY
-then
-  doctor_ok=0
-  doctor_report+=" doc-json-warn rc=$doc_rc err=$(cat "$doctor_dir/doc_js_warn.err") out=[$doc_js_warn];"
-fi
-rm -f "$doctor_home/.bash_profile.lightxdm-new"
+  then
+    pass "--doctor gives matching text and JSON advice for $doc_pending dotfile updates"
+  else
+    fail "--doctor advice for $doc_pending dotfile updates (out=$doc_out, json=$doc_js_warn)"
+  fi
+  if [[ "$doc_pending" != regular ]]; then
+    doc_diff="$(run_doctor_cmd --dotfile-updates diff 2>&1)"
+    cat "$doc_link.lightxdm-new" >>"$doc_original"
+    if [[ "$doc_diff" == *"symlink -> $doc_original"* ]] &&
+      run_doctor_cmd --dotfile-updates interactive <<<"${doc_answers}keep" >/dev/null 2>&1 &&
+      [[ -L "$doc_link" && "$(readlink "$doc_link")" == "$doc_original" && ! -e "$doc_link.lightxdm-new" &&
+        "$(<"$doc_original")" == $'# local\nexec startxfce4' && ( "$doc_pending" != mixed || -f "$doc_regular" ) ]]; then
+      pass "--dotfile-updates interactive keeps the merged link ($doc_pending)"
+    else
+      fail "--dotfile-updates interactive keep ($doc_pending, diff=$doc_diff)"
+    fi
+    rm -f "$doc_link"
+  fi
+  rm -f "$doc_regular"
+done
 
 # A session wrapper, autostart-delay, or crash-window file the login hooks ignore gets one warn row with its remedy
 # (text and JSON); a usable, absent or valid one adds none, and the run still passes either way.
