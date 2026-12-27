@@ -914,7 +914,8 @@ Options:
                     interactive cannot combine with --non-interactive)
   --pam-only        add lightXDM's lines (for --de <id>, or the saved desktop) to /etc/pam.d/login
                     (keyring unlock and GNOME's session-type block). For GNOME, also restore the shipped
-                    /etc/lightxdm/gnome-session-type.conf, replacing any edits. With --no-keyring, only
+                    /etc/lightxdm/gnome-session-type.conf and save readable regular files with edits as
+                    /etc/lightxdm/gnome-session-type.conf.lightxdm-edited first. With --no-keyring, only
                     GNOME's block and settings file are set up. No packages, dotfiles or display managers
                     change. Saved choices record only the keyring it turns on for the saved desktop.
                     An explicit built-in --de with --no-keyring works without a home directory

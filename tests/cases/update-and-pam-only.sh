@@ -1866,15 +1866,24 @@ fi
 # packages, dotfiles, display managers or saved choices change, and its preview shows only that.
 po_dir="$TMP_DIR/pam_only"
 po_home="$po_dir/home"
-mkdir -p "$po_home"
+po_conf="$po_dir/gnome-session-type.conf"
+po_src="$REPO_ROOT/pam/gnome-session-type.conf"
+po_env=(HOME="$po_home" STUB_LOG="$po_dir/stub.log" LOGIN_FILE="$po_dir/login"
+  PAM_KEYRING_STATE="$po_dir/pam-keyring" PAM_LOGIN_BASE_STATE="$po_dir/pam-login-base"
+  GNOME_SESSION_TYPE_DEST="$po_conf" DM_STATE_FILE="$po_dir/dm-state"
+  DISPLAY_MANAGER_LINK="$po_dir/display-manager.service" AUTOLOGIN_DROPIN_DIR="$po_dir/getty.d" OVERRIDE_DIR="$po_dir/getty.d")
+mkdir -p "$po_home" "$po_dir/bin"
+cat >"$po_dir/bin/cp" <<'EOF'
+#!/usr/bin/env bash
+[[ "${!#}" != "${PO_FAIL_COPY:-}" ]] || exit 1
+command -p cp "$@"
+EOF
+chmod +x "$po_dir/bin/cp"
 printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' >"$po_dir/login"
 po_run() {
   : >"$po_dir/stub.log"
   # shellcheck disable=SC2016  # expand inside the child shell
-  env -u XDG_STATE_HOME HOME="$po_home" PATH="$dr_bin:$STUB_BIN:$PATH" STUB_LOG="$po_dir/stub.log" LOGIN_FILE="$po_dir/login" \
-    PAM_KEYRING_STATE="$po_dir/pam-keyring" PAM_LOGIN_BASE_STATE="$po_dir/pam-login-base" \
-    GNOME_SESSION_TYPE_DEST="$po_dir/gnome-session-type.conf" DM_STATE_FILE="$po_dir/dm-state" \
-    DISPLAY_MANAGER_LINK="$po_dir/display-manager.service" AUTOLOGIN_DROPIN_DIR="$po_dir/getty.d" \
+  env -u XDG_STATE_HOME "${po_env[@]}" PATH="$po_dir/bin:${PO_TOOLS:-$dr_bin}:$STUB_BIN:$PATH" \
     bash -c 'source "$1/install.sh"; shift; check_root() { :; }; main "$@"' _ "$REPO_ROOT" "$@" 2>&1
 }
 po_report=""
@@ -1907,20 +1916,41 @@ set -e
 [[ $status -eq 1 && ! -s "$po_dir/stub.log" && "$po_out" == *"No saved install choices"* ]] ||
   po_report+=" [without --de and no saved choices: status=$status, log=$(cat "$po_dir/stub.log"), output=$po_out]"
 
-po_conf="$po_dir/gnome-session-type.conf"
-po_src="$REPO_ROOT/pam/gnome-session-type.conf"
 mkdir -p "$po_home/.local/state/lightxdm"
 printf 'de=gnome\nno_packages=1\n' >"$po_home/.local/state/lightxdm/install-choices"
 printf 'MY_SETTING DEFAULT=local\n' >>"$po_conf"
-cp -- "$po_conf" "$po_dir/edited"
+chmod 640 -- "$po_conf"
+touch -d @1000000000 -- "$po_conf"
+cp -p -- "$po_conf" "$po_dir/edited"
 for po_flag in --dry-run ""; do
   po_out="$(po_run --update ${po_flag:+"$po_flag"})" || po_report+=" [--update $po_flag failed: $po_out]"
   cmp -s -- "$po_conf" "$po_dir/edited" || po_report+=" [edited GNOME settings changed ${po_flag:-live}]"
   [[ "$(grep -Fc -- "$po_conf has your own edits, so --update leaves it alone" <<<"$po_out")" -eq 1 &&
-    "$po_out" != *"Session-type file: $po_conf (from "* ]] || po_report+=" [edited GNOME settings message ${po_flag:-live}]"
+    "$po_out" != *"Session-type file: $po_conf (from "* && ! -e "$po_conf.lightxdm-edited" ]] ||
+    po_report+=" [edited GNOME settings during --update ${po_flag:-live}]"
 done
+po_out="$(po_run --pam-only --de gnome --no-keyring --dry-run)" || po_report+=" [--pam-only preview failed: $po_out]"
+[[ "$po_out" == *"Session-type file: $po_conf (from $po_src)"$'\n'"  Save edited $po_conf to $po_conf.lightxdm-edited"* &&
+  ! -e "$po_conf.lightxdm-edited" ]] && cmp -s -- "$po_conf" "$po_dir/edited" ||
+  po_report+=" [--pam-only did not preview saving edited GNOME settings]"
+po_configure() {
+  # shellcheck disable=SC2016  # expand inside the child shell
+  env "${po_env[@]}" bash -c 'source "$1/install.sh"; SCRIPT_DIR="$2"; configure_gnome_session_type gnome "$USER" 0 1 "$3"' \
+    _ "$REPO_ROOT" "$1" "$2" 2>&1
+}
+po_out="$(po_configure "$REPO_ROOT" --check)" && [[ "$po_out" != *"Saving edited"* && ! -e "$po_conf.lightxdm-edited" ]] &&
+  cmp -s -- "$po_conf" "$po_dir/edited" || po_report+=" [--check changed edited GNOME settings: $po_out]"
+po_rc=0
+po_out="$(PO_FAIL_COPY="$po_conf.lightxdm-edited" po_run --pam-only --de gnome --no-keyring)" || po_rc=$?
+[[ $po_rc -eq 1 && ! -e "$po_conf.lightxdm-edited" ]] && cmp -s -- "$po_conf" "$po_dir/edited" ||
+  po_report+=" [--pam-only replaced GNOME settings after a failed copy: rc=$po_rc, $po_out]"
+cp -p -- "$po_dir/edited" "$po_conf"
 po_out="$(po_run --pam-only --de gnome --no-keyring)" && cmp -s -- "$po_src" "$po_conf" ||
   po_report+=" [--pam-only did not restore GNOME settings: $po_out]"
+[[ "$po_out" == *"Saving edited $po_conf to $po_conf.lightxdm-edited"* ]] &&
+  cmp -s -- "$po_dir/edited" "$po_conf.lightxdm-edited" &&
+  [[ "$(stat -c '%a %Y' -- "$po_conf.lightxdm-edited")" == "640 1000000000" ]] ||
+  po_report+=" [--pam-only did not save edited GNOME settings]"
 for po_case in missing mode unreadable link; do
   case "$po_case" in
     missing) rm -- "$po_conf" ;;
@@ -1931,8 +1961,45 @@ for po_case in missing mode unreadable link; do
   po_out="$(po_run --update)" && cmp -s -- "$po_src" "$po_conf" &&
     [[ ! -L "$po_conf" && "$(stat -c %a -- "$po_conf")" == 644 ]] || po_report+=" [GNOME settings $po_case: $po_out]"
 done
+
+# A .pacnew merge can leave the settings file in place while taking out the PAM block.
+cp -- "$po_dir/login.lightxdm.bak" "$po_dir/login"
+printf 'GDK_BACKEND DEFAULT=wayland\n' >>"$po_conf"
+cp -- "$po_conf" "$po_dir/edited-again"
+po_out="$(PO_TOOLS="$sudo_pw_dir" po_run --fix --de gnome)" &&
+  cmp -s -- "$po_src" "$po_conf" && grep -Fxq -- "$gnome_marker" "$po_dir/login" &&
+  [[ "$po_out" == *"Saving edited $po_conf to $po_conf.lightxdm-edited"* ]] &&
+  cmp -s -- "$po_dir/edited-again" "$po_conf.lightxdm-edited" &&
+  cmp -s -- "$po_dir/edited" "$po_conf.lightxdm-edited.~1~" ||
+  po_report+=" [--fix did not keep both edited GNOME settings: $po_out]"
+
+# A version in the template history is shipped text even when it differs from the current file.
+po_history="$po_dir/history"
+mkdir -p "$po_history/dotfiles"
+ln -s -- "$REPO_ROOT/pam" "$po_history/pam"
+sed '1c# Earlier GNOME settings' "$po_src" >"$po_conf"
+po_sum="$(sha256sum <"$po_conf")"
+printf '%s  pam/gnome-session-type.conf\n' "${po_sum%% *}" >"$po_history/dotfiles/template-history.sha256"
+po_out="$(po_configure "$po_history" apply)" && cmp -s -- "$po_src" "$po_conf" &&
+  [[ "$po_out" != *"Saving edited"* && ! -e "$po_conf.lightxdm-edited.~2~" ]] &&
+  cmp -s -- "$po_dir/edited-again" "$po_conf.lightxdm-edited" ||
+  po_report+=" [older shipped GNOME settings were treated as an edit: $po_out]"
+
+if [[ $EUID -ne 0 && $can_unshare -eq 0 ]]; then
+  skip "uninstall keeps saved GNOME settings (unshare -r unavailable)"
+else
+  po_root=()
+  [[ $EUID -eq 0 ]] || po_root=(unshare -r)
+  printf '1000\n' >"$po_dir/owner-uid"
+  po_out="$(env "${po_env[@]}" PATH="$STUB_BIN:$PATH" MACHINE_OWNER_FILE="$po_dir/owner-uid" TARGET_HOME="$po_home" \
+    "${po_root[@]}" bash "$REPO_ROOT/uninstall.sh" 2>&1)" &&
+    [[ "$po_out" == *"Uninstall complete."* && ! -e "$po_conf" ]] &&
+    cmp -s -- "$po_dir/edited-again" "$po_conf.lightxdm-edited" &&
+    cmp -s -- "$po_dir/edited" "$po_conf.lightxdm-edited.~1~" ||
+    po_report+=" [uninstall did not finish with both GNOME settings copies kept: $po_out]"
+fi
 if [[ -z "$po_report" ]]; then
-  pass "install.sh --pam-only sets up only PAM and GNOME session settings, and --update keeps edited settings"
+  pass "install.sh --pam-only saves edited GNOME settings before replacing them, and --update keeps them in place"
 else
   fail "install.sh --pam-only:$po_report"
 fi
