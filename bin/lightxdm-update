@@ -19,9 +19,9 @@ Usage: lightxdm-update [-h|--help] [--dry-run] [--non-interactive] [--dotfile-up
 Rerun the last finished lightXDM install with its saved choices (install.sh --update), changing
 only what lightXDM installed and you left as it was: edited dotfiles stay (the new template goes
 beside them as *.lightxdm-new), removed packages stay removed, display managers you enabled stay
-enabled, and PAM lines you removed stay removed (ones a .pacnew merge removed come back).
-Autologin stays as it is. The owner's update renews the TTY1 start script of a preset user
-unless you edited it. For GNOME, it restores a missing settings file
+enabled, and PAM lines you removed stay removed (ones lost to a .pacnew that you took over
+unchanged come back). Autologin stays as it is. The owner's update renews the TTY1 start script
+of a preset user unless you edited it. For GNOME, it restores a missing settings file
 (/etc/lightxdm/gnome-session-type.conf) and keeps your edits to a readable regular file.
 When no machine login owner is recorded, it asks on a terminal whether
 your account set lightXDM up. It ends with the problems that lightxdm-install --doctor finds.

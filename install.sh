@@ -908,10 +908,11 @@ Options:
   --update          apply a newer lightXDM to the last finished install with its saved choices, changing
                     only what lightXDM installed and you left as it was: edited dotfiles stay (the template
                     goes beside them as *.lightxdm-new), removed packages stay removed, display managers you
-                    enabled stay enabled, PAM lines you removed stay removed (ones a .pacnew merge removed
-                    come back). Autologin stays as it is. The owner's update renews a preset user's TTY1
-                    start script unless you edited it. For GNOME, it restores a missing settings file
-                    (/etc/lightxdm/gnome-session-type.conf) and keeps your edits to a readable regular file.
+                    enabled stay enabled, PAM lines you removed stay removed (ones lost to a .pacnew that
+                    you took over unchanged come back). Autologin stays as it is. The owner's update renews
+                    a preset user's TTY1 start script unless you edited it. For GNOME, it restores a missing
+                    settings file (/etc/lightxdm/gnome-session-type.conf) and keeps your edits to a readable
+                    regular file.
                     If the saved desktop does not need that file, it saves edits before removing the file.
                     If no owner is recorded, it asks on a terminal whether your account set lightXDM up.
                     It ends with any problems --doctor finds (combinable with

@@ -3509,7 +3509,7 @@ note_dir="$TMP_DIR/pacnew_note"
 mkdir -p "$note_dir" "$note_dir/user_home/.local/state/lightxdm" "$TMP_DIR/pacnew_note_before"
 printf 'de=xfce\nno_packages=1\nno_keyring=1\n' >"$note_dir/user_home/.local/state/lightxdm/install-choices"
 printf 'login-body\n' >"$note_dir/login"
-note_head="lightXDM: $note_dir/login.pacnew is waiting. If you take it over $note_dir/login (for example with pacdiff), run lightxdm-update as the machine login owner afterwards"
+note_head="lightXDM: $note_dir/login.pacnew is waiting. If you take it over $note_dir/login unchanged (for example with pacdiff), run lightxdm-update as the machine login owner afterwards"
 note_tail="Or preview an automatic takeover from that account with: lightxdm-install --pam-only --take-pacnew --dry-run"
 note_report=""
 for note_case in "none|||" "pacnew-only|pacnew||" "record-only||gnome|" "gnome-only|||gnome" \
