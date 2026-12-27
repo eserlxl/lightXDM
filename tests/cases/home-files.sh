@@ -2501,7 +2501,8 @@ check_gnome_session_import() (
   fi
   local line
   for line in 'exec "/usr/bin/gnome-session"' "exec 'env' \"A=1\" 'gnome-session'" \
-    $'exec\t/usr/bin/gnome-session' $'exec env \\\n  FOO=1 \\\n  /usr/bin/gnome-session'; do
+    $'exec\t/usr/bin/gnome-session' $'exec env \\\n  FOO=1 \\\n  /usr/bin/gnome-session' \
+    $'exec 3>&1 # log \\\nexec /usr/bin/gnome-session'; do
     printf '%s' "$line" >"$template"
     installing_template="$template" needs_gnome_session_type work || { echo "missed $line"; return 1; }
   done

@@ -1407,7 +1407,8 @@ template_session_exec() {
   local line next session_line=""
   while IFS= read -r line || [[ -n "$line" ]]; do
     [[ "$line" == exec[[:blank:]]* ]] || continue
-    while [[ "$line" == *\\ ]] && { IFS= read -r next || [[ -n "$next" ]]; }; do
+    # A comment ends with its line, a backslash at its end notwithstanding.
+    while [[ "$line" == *\\ && "$line" != *[[:blank:]]#* ]] && { IFS= read -r next || [[ -n "$next" ]]; }; do
       line="${line%\\}$next"
     done
     session_line="${line#exec[[:blank:]]}"
