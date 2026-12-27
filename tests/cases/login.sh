@@ -3338,6 +3338,8 @@ EOF
       getty --preset-user testuser
       { [[ $rc -eq 0 ]] && is_preset arch && cmp -s -- "$lm_case/edited-again" "$start.lightxdm-edited" &&
         cmp -s -- "$lm_case/edited" "$start.lightxdm-edited.~1~"; } || broken "switch did not keep both TTY1 edits"
+      getty --picture tux --preset-user testuser
+      { [[ $rc -eq 0 ]] && is_preset tux; } || broken "--picture before --preset-user"
       getty testuser
       [[ $rc -eq 0 && "$out" == *"Autologin enabled for user testuser on tty1."* && "$out" == *"Removing the TTY1 picture $picture..."* && ! -e "$picture" && ! -e "$start" &&
         "$(<"$dropin")" == *"--autologin testuser "* ]] || broken "switch to autologin"

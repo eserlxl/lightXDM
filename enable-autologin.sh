@@ -732,6 +732,8 @@ main() {
     exit 0
   fi
 
+  # The shell completions offer --picture before --preset-user too.
+  [[ $# -ne 4 || "$1" != "--picture" || "$3" != "--preset-user" ]] || set -- "$3" "$4" "$1" "$2"
   if [[ $# -eq 1 && -n "$1" ]] || [[ $# -eq 2 && "$1" == "--disable" && "$2" == "--require-password" ]]; then
     change_autologin "$@"
   elif [[ $# -eq 2 && "$1" == "--preset-user" && -n "$2" && "$2" != -* ]]; then
