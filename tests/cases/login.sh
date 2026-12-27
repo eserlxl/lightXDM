@@ -3315,6 +3315,16 @@ EOF
       { [[ "$out" == *"TTY1 keeps showing your own picture $picture. "* && "$(<"$picture")" == mine ]] && is_preset tux; } || broken "switch on again"
       { [[ "$out" == *"Saving edited $start to $start.lightxdm-edited"* ]] &&
         cmp -s -- "$lm_case/edited" "$start.lightxdm-edited"; } || broken "switch did not save the edited TTY1 script"
+      cp -p -- "$lm_case/edited" "$start"
+      getty --preset-user testuser --picture tux
+      { [[ $rc -eq 0 && "$out" == *"Saving edited $start to $start.lightxdm-edited"* &&
+        ! -e "$start.lightxdm-edited.~1~" ]] && is_preset tux && cmp -s -- "$lm_case/edited" "$start.lightxdm-edited"; } ||
+        broken "retry saved the same TTY1 script twice"
+      printf '# Another edit\n' >>"$start"
+      cp -- "$start" "$lm_case/edited-again"
+      getty --preset-user testuser
+      { [[ $rc -eq 0 ]] && is_preset arch && cmp -s -- "$lm_case/edited-again" "$start.lightxdm-edited" &&
+        cmp -s -- "$lm_case/edited" "$start.lightxdm-edited.~1~"; } || broken "switch did not keep both TTY1 edits"
       getty testuser
       [[ $rc -eq 0 && "$out" == *"Autologin enabled for user testuser on tty1."* && "$out" == *"Removing the TTY1 picture $picture..."* && ! -e "$picture" && ! -e "$start" &&
         "$(<"$dropin")" == *"--autologin testuser "* ]] || broken "switch to autologin"
@@ -3390,6 +3400,13 @@ EOF
       esac
       ;;
     failure)
+      # shellcheck disable=SC2317,SC2329  # called by the preset-user script
+      cp() {
+        command cp "$@" || return 1
+        [[ "${!#}" == *.lightxdm-edited* ]] || return 0
+        truncate -s "$(( $(stat -c %s -- "${!#}") / 2 ))" -- "${!#}"
+        return 1
+      }
       for item in none edited; do
         if [[ "$item" == edited ]]; then
           getty --preset-user testuser --picture tux
@@ -3430,6 +3447,14 @@ EOF
             broken "start script after a $cmd failure"
         done
       done
+      printf '# Another edit\n' >>"$start"
+      cp -- "$start" "$lm_case/edited-again"
+      export -f cp
+      getty --preset-user testuser
+      unset -f cp
+      { [[ $rc -eq 1 && ! -e "$start.lightxdm-edited.new" ]] && cmp -s -- "$start" "$lm_case/edited-again" &&
+        cmp -s -- "$lm_case/state.edited/tty1-login" "$start.lightxdm-edited"; } ||
+        broken "partial TTY1 copy or lost edit after a failed save"
       ;;
     command)
       : >"$start"

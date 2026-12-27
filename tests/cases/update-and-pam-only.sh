@@ -1875,8 +1875,11 @@ po_env=(HOME="$po_home" STUB_LOG="$po_dir/stub.log" LOGIN_FILE="$po_dir/login"
 mkdir -p "$po_home" "$po_dir/bin"
 cat >"$po_dir/bin/cp" <<'EOF'
 #!/usr/bin/env bash
-[[ "${!#}" != "${PO_FAIL_COPY:-}" ]] || exit 1
-command -p cp "$@"
+command -p cp "$@" || exit 1
+if [[ "${!#}" == "${PO_FAIL_COPY:-none}"* ]]; then
+  truncate -s "$(( $(stat -c %s -- "${!#}") / 2 ))" -- "${!#}"
+  exit 1
+fi
 EOF
 chmod +x "$po_dir/bin/cp"
 printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' >"$po_dir/login"
@@ -1940,10 +1943,12 @@ po_configure() {
 }
 po_out="$(po_configure "$REPO_ROOT" --check)" && [[ "$po_out" != *"Saving edited"* && ! -e "$po_conf.lightxdm-edited" ]] &&
   cmp -s -- "$po_conf" "$po_dir/edited" || po_report+=" [--check changed edited GNOME settings: $po_out]"
+printf 'Earlier edit\n' >"$po_conf.lightxdm-edited"
 po_rc=0
 po_out="$(PO_FAIL_COPY="$po_conf.lightxdm-edited" po_run --pam-only --de gnome --no-keyring)" || po_rc=$?
-[[ $po_rc -eq 1 && ! -e "$po_conf.lightxdm-edited" ]] && cmp -s -- "$po_conf" "$po_dir/edited" ||
-  po_report+=" [--pam-only replaced GNOME settings after a failed copy: rc=$po_rc, $po_out]"
+[[ $po_rc -eq 1 && ! -e "$po_conf.lightxdm-edited.new" && "$(<"$po_conf.lightxdm-edited")" == "Earlier edit" ]] &&
+  cmp -s -- "$po_conf" "$po_dir/edited" || po_report+=" [partial GNOME copy or lost edit after a failed save: rc=$po_rc, $po_out]"
+rm -f -- "$po_conf.lightxdm-edited"
 cp -p -- "$po_dir/edited" "$po_conf"
 po_out="$(po_run --pam-only --de gnome --no-keyring)" && cmp -s -- "$po_src" "$po_conf" ||
   po_report+=" [--pam-only did not restore GNOME settings: $po_out]"
@@ -1951,6 +1956,10 @@ po_out="$(po_run --pam-only --de gnome --no-keyring)" && cmp -s -- "$po_src" "$p
   cmp -s -- "$po_dir/edited" "$po_conf.lightxdm-edited" &&
   [[ "$(stat -c '%a %Y' -- "$po_conf.lightxdm-edited")" == "640 1000000000" ]] ||
   po_report+=" [--pam-only did not save edited GNOME settings]"
+cp -p -- "$po_dir/edited" "$po_conf"
+po_out="$(po_run --pam-only --de gnome --no-keyring)" && cmp -s -- "$po_src" "$po_conf" &&
+  [[ "$po_out" == *"Saving edited $po_conf to $po_conf.lightxdm-edited"* && ! -e "$po_conf.lightxdm-edited.~1~" ]] &&
+  cmp -s -- "$po_dir/edited" "$po_conf.lightxdm-edited" || po_report+=" [retry saved the same GNOME settings twice]"
 for po_case in missing mode unreadable link; do
   case "$po_case" in
     missing) rm -- "$po_conf" ;;

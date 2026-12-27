@@ -1214,9 +1214,10 @@ configure_gnome_session_type() (
       log "$keep_conf"
     elif [[ ! -f "$GNOME_SESSION_TYPE_DEST" || -L "$GNOME_SESSION_TYPE_DEST" || ! -r "$GNOME_SESSION_TYPE_DEST" ]] ||
       [[ "$(sha256sum < "$src")" != "$(sha256sum < "$GNOME_SESSION_TYPE_DEST")" || "$(stat -c %a "$GNOME_SESSION_TYPE_DEST")" != 644 ]]; then
-      [[ -z "$edit_copy" ]] || log "Saving edited $GNOME_SESSION_TYPE_DEST to $edit_copy"
-      [[ -z "$edit_copy" ]] || sudo cp -P --preserve=mode,timestamps --backup=numbered -- \
-        "$GNOME_SESSION_TYPE_DEST" "$edit_copy" || return 1
+      if [[ -n "$edit_copy" ]]; then
+        log "Saving edited $GNOME_SESSION_TYPE_DEST to $edit_copy"
+        save_edited_system_file "$GNOME_SESSION_TYPE_DEST" sudo || return 1
+      fi
       publish_pam_state_file "$GNOME_SESSION_TYPE_DEST" <"$src" || return 1
     fi
   fi

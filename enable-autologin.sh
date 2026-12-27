@@ -403,7 +403,7 @@ publish_tty1_login() {
   if [[ -f "$TTY1_LOGIN" && ! -L "$TTY1_LOGIN" && -r "$TTY1_LOGIN" ]] &&
     ! tty1_login_matches_template >/dev/null; then
     echo "Saving edited $TTY1_LOGIN to $TTY1_LOGIN.lightxdm-edited"
-    cp -P --preserve=mode,timestamps --backup=numbered -- "$TTY1_LOGIN" "$TTY1_LOGIN.lightxdm-edited" || return 1
+    save_edited_system_file "$TTY1_LOGIN" || return 1
   fi
   mv -Tf -- "$staged_login" "$TTY1_LOGIN"
 }

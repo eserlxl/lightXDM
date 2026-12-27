@@ -603,6 +603,21 @@ publish_login_pam_file() (
   trap - EXIT
 )
 
+# Save the edited file $1 as $1.lightxdm-edited with its mode and timestamps. The same bytes are saved once; an earlier
+# copy gets a number. The copy takes the name only when it is complete: a cp that fails puts the earlier copy back there.
+# The remaining arguments are the command that gives access to the folder, if one is needed.
+save_edited_system_file() {
+  local file="$1" copy="$1.lightxdm-edited" elevate=("${@:2}")
+  if [[ -f "$copy" && ! -L "$copy" ]] && "${elevate[@]}" cmp -s -- "$file" "$copy"; then
+    return 0
+  fi
+  if ! "${elevate[@]}" cp -PT --preserve=mode,timestamps -- "$file" "$copy.new" ||
+    ! "${elevate[@]}" mv -T --backup=numbered -- "$copy.new" "$copy"; then
+    "${elevate[@]}" rm -f -- "$copy.new"
+    return 1
+  fi
+}
+
 # Only service names from the display-manager record are passed to systemctl: lib/display-managers.sh and
 # load_dm_state_records (lib/uninstall-display-managers.sh) both judge them here.
 valid_dm_unit() {
