@@ -395,7 +395,7 @@ update_dotfile() {
     if [[ "$preview" == 1 ]]; then
       printf 'Dotfile: %s (stays removed: --update)\n' "$target"
     else
-      log "$target is gone, so --update leaves it out; to put it back, run: $(printf 'install -Dm%s %q %q' "$mode" "$source" "$target")"
+      log "$target is gone, so --update leaves it out; to put it back, run: $(LC_ALL=C.UTF-8 printf 'install -Dm%s %q %q' "$mode" "$source" "$target")"
     fi
     return 0
   fi

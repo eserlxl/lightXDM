@@ -646,6 +646,8 @@ upd_before="$(cd "$upd_home" && find . -print0 | sort -z | xargs -0 ls -ld --tim
 upd_preview="$(upd_dotfiles preview)"
 upd_after="$(cd "$upd_home" && find . -print0 | sort -z | xargs -0 ls -ld --time-style=+%s 2>&1 | sha256sum)"
 [[ "$upd_before" == "$upd_after" ]] || upd_report+=" [preview changed the home]"
+upd_checkout="$TMP_DIR/İndirilenler"
+ln -s -- "$REPO_ROOT" "$upd_checkout"
 for upd_line in "Dotfile: $upd_home/.bash_profile" \
   "Dotfile: $upd_home/.xinitrc (stays: your own edits; current template to $upd_home/.xinitrc.lightxdm-new)" \
   "Dotfile: $upd_home/.gpg-agent-gnome (stays removed: --update)" \
@@ -653,7 +655,7 @@ for upd_line in "Dotfile: $upd_home/.bash_profile" \
   "Dotfile: $upd_home/.wayland-session (stays: it starts instead of startx; --update)"; do
   grep -Fqx -- "$upd_line" <<<"$upd_preview" || upd_report+=" [preview lacks: $upd_line]"
 done
-upd_log="$(upd_dotfiles update)" || upd_report+=" [update failed: $upd_log]"
+upd_log="$(LC_ALL=C REPO_ROOT="$upd_checkout" upd_dotfiles update)" || upd_report+=" [update failed: $upd_log]"
 cmp -s "$upd_home/.bash_profile" "$REPO_ROOT/dotfiles/.bash_profile" ||
   upd_report+=" [older .bash_profile not refreshed with no final newline in the record]"
 [[ ! -e "$upd_home/.bash_profile.lightxdm-new" ]] || upd_report+=" [stale .lightxdm-new kept]"
@@ -664,7 +666,7 @@ if ! cmp -s "$upd_home/.xinitrc.lightxdm-new" "$REPO_ROOT/dotfiles/.xinitrc-xfce
 fi
 [[ "$upd_log" == *"$upd_home/.xinitrc has your own edits, so --update leaves it alone; the current template is in $upd_home/.xinitrc.lightxdm-new (compare: diff -u"* ]] ||
   upd_report+=" [no edited-file note]"
-[[ ! -e "$upd_home/.gpg-agent-gnome" && "$upd_log" == *"$upd_home/.gpg-agent-gnome is gone, so --update leaves it out; to put it back, run: install -Dm744 $(printf '%q' "$REPO_ROOT/dotfiles/.gpg-agent-gnome") $upd_home/.gpg-agent-gnome"* ]] ||
+[[ ! -e "$upd_home/.gpg-agent-gnome" && "$upd_log" == *"$upd_home/.gpg-agent-gnome is gone, so --update leaves it out; to put it back, run: install -Dm744 $upd_checkout/dotfiles/.gpg-agent-gnome $upd_home/.gpg-agent-gnome"* ]] ||
   upd_report+=" [removed dotfile recreated or no note]"
 [[ "$(readlink "$upd_home/.config/autostart/lightxdm-gpg-agent-tty.desktop")" == "$TMP_DIR/update_dotfiles_desktop" ]] ||
   upd_report+=" [symlink replaced]"

@@ -801,9 +801,9 @@ list_desktop_sessions() {
         elif [[ $miss_rc -eq 0 ]]; then
           local wayland_flag=""
           [[ "$session_type" != wayland ]] || wayland_flag=" --wayland"
-          printf -v install_session_cmd '%s --install-session %q%s' "$install_cmd" "$entry" "$wayland_flag"
+          LC_ALL=C.UTF-8 printf -v install_session_cmd '%s --install-session %q%s' "$install_cmd" "$entry" "$wayland_flag"
           if [[ "$tmpl_exists_json" == false ]]; then
-            printf -v init_cmd '%s --init-template%s --de %q --from-session %q' \
+            LC_ALL=C.UTF-8 printf -v init_cmd '%s --init-template%s --de %q --from-session %q' \
               "$install_cmd" "$wayland_flag" "$suggested_id" "$entry"
           fi
         fi
@@ -1203,7 +1203,8 @@ init_template_command() {
           fi
           ! holds_template_text "$HOME/$file" "$start" || continue
         fi
-        printf 'install -Dm%s -- %q %q\n' "$(start_file_mode "$HOME/$file")" "$HOME/$file" "$HOME/.config/lightxdm/$start-$2"
+        LC_ALL=C.UTF-8 printf 'install -Dm%s -- %q %q\n' \
+          "$(start_file_mode "$HOME/$file")" "$HOME/$file" "$HOME/.config/lightxdm/$start-$2"
         return 0
       done
     fi

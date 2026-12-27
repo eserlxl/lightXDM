@@ -323,7 +323,7 @@ done
 # script names its desktop; one with another name or none counts when lightXDM wrote it for this session type and no template
 # has its text any more. An update that waits beside the start file comes first, unless it is empty. Every other file keeps the
 # --init-template text.
-ls_start_home="$ls_dir/start home"
+ls_start_home="$ls_dir/İş home"
 mkdir -p "$ls_start_home"
 for ls_start_case in own own-private waiting waiting-empty unnamed unnamed-not-recorded unnamed-wrong-type wayland-entry no-entry no-entry-both \
   no-entry-own-xinitrc no-entry-unnamed link unreadable other-desktop not-saved other-name other-name-waiting bundled \
@@ -456,7 +456,7 @@ for ls_start_case in own own-private waiting waiting-empty unnamed unnamed-not-r
   if [[ -n "$ls_start_text" ]]; then
     ls_start_text="$CMD_INSTALL $ls_start_text"
   else
-    printf -v ls_start_text 'install -Dm%s -- %q %q' "$ls_start_mode_bits" "$ls_start_home/$ls_start_file" \
+    LC_ALL=C.UTF-8 printf -v ls_start_text 'install -Dm%s -- %q %q' "$ls_start_mode_bits" "$ls_start_home/$ls_start_file" \
       "$ls_start_home/.config/lightxdm/${ls_start_file%.lightxdm-new}-$ls_start_id"
   fi
   printf 'de=%s\nno_packages=1\n' "${ls_start_saved:-$ls_start_id}" >"$ls_dir/state/lightxdm/install-choices"
@@ -791,6 +791,7 @@ Name=Openbox
 Exec=openbox --sm-disable
 DesktopNames=OPENBOX
 EOF
+  cp "$ls_json_dir/sys_x/openbox.desktop" "$ls_json_dir/user_x/Özel.desktop"
   cat >"$ls_json_dir/user_x/I3.desktop" <<'EOF'
 [Desktop Entry]
 Name=i3 User
@@ -901,11 +902,11 @@ import json, os, shlex, sys
 ls_dir, ls_home, cmd_file = sys.argv[1], sys.argv[2], sys.argv[3]
 d = json.loads(os.environ["JSON_OUT"])
 assert d["mode"] == "list-sessions"
-assert d["count"] == 5, d
-assert d["ready_count"] == 3, d
+assert d["count"] == 6, d
+assert d["ready_count"] == 4, d
 assert len(d["warnings"]) == 1 and "possible session ID collision for my-way" in d["warnings"][0], d["warnings"]
 by_file = {item["file"]: item for item in d["sessions"]}
-assert len(by_file) == 5
+assert len(by_file) == 6
 
 ob = by_file[os.path.join(ls_dir, "sys_x/openbox.desktop")]
 assert ob["session_type"] == "x11" and ob["scope"] == "system"
@@ -944,6 +945,10 @@ with open(cmd_file + ".init", "w", encoding="utf-8") as f:
 with open(cmd_file + ".inst", "w", encoding="utf-8") as f:
     for tok in shlex.split(mw["suggested_install_command"]) + ["--dry-run"]:
         f.write(tok + "\n")
+ozel = by_file[os.path.join(ls_dir, "user_x/Özel.desktop")]
+for action in ("install", "init"):
+    with open(cmd_file + ".ozel." + action, "w", encoding="utf-8") as f:
+        f.write(ozel[f"suggested_{action}_command"])
 PY
   then
     ls_json_ok=0
@@ -964,6 +969,19 @@ PY
       ls_json_ok=0
       ls_json_report+=" [roundtrip failed: init_rc=$rt_init_rc init_out=[$rt_init_out] inst_rc=$rt_inst_rc inst_out=[$rt_inst_out]]"
     fi
+    for rt_action in install init; do
+      rt_cmd="$(<"$ls_json_dir/roundtrip.cmds.ozel.$rt_action")"
+      rt_preview=""
+      [[ "$rt_action" != install ]] || rt_preview=" --dry-run"
+      if [[ "$rt_cmd" == "$CMD_INSTALL --"*Özel.desktop && "$rich_ls_prose"$'\n' == *"  $rt_action: $rt_cmd"$'\n'* ]] &&
+        env HOME="$rt_home" PATH="$ls_json_dir/bin:$PATH" LOGIN_FILE="$ls_json_dir/etc/login" \
+          bash -c "$rt_cmd$rt_preview" >/dev/null 2>&1 &&
+        { ! command -v fish >/dev/null || HOME="$rt_home" fish --no-config -n -c "$rt_cmd$rt_preview"; }; then
+        pass "--list-sessions $rt_action command for Özel.desktop in text and JSON works in Bash and parses in fish when installed"
+      else
+        fail "--list-sessions $rt_action command for Özel.desktop in text and JSON ($rt_cmd)"
+      fi
+    done
   fi
 
   # The budgie-desktop package's own Wayland entry is the built-in Budgie; an X11 entry of that name is not.
@@ -2591,7 +2609,7 @@ EOF
   cat >"$runner" <<'RUNNER'
 set -euo pipefail
 source "$REPO_ROOT/install.sh"
-printf -v cmd_install 'bash %q' "$REPO_ROOT/install.sh"
+LC_ALL=C.UTF-8 printf -v cmd_install 'bash %q' "$REPO_ROOT/install.sh"
 
 # 1) Verify every non-help option currently in parse_install_args is covered by the fixture.
 mapfile -t parsed_opts <"$FIXTURE_TMP/parsed-opts"
