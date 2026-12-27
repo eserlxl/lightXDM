@@ -578,7 +578,7 @@ def check_installed_paths(
             link_path, _, anchor = target.partition("#")
             if link_path and (
                 link_path.startswith("/") or URL_SCHEME_RE.match(link_path)
-                or (not link_path.endswith(".md") and target not in images)
+                or (not link_path.endswith(".md") and Path(link_path).name != FROZEN_LICENSE_PATH and target not in images)
             ):
                 continue
             resolved = os.path.normpath(os.path.join(os.path.dirname(inst), link_path)) if link_path else inst

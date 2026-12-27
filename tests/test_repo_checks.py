@@ -849,6 +849,17 @@ class RepoIntegrityTests(unittest.TestCase):
             )
             self.assertNotIn("links to guide.md", proc_flat.stderr)
 
+            moved_license = BASE_YAML.replace("README.md LICENSE'", "README.md'").replace(
+                "enable-autologin.sh'", "enable-autologin.sh LICENSE'"
+            )
+            yaml_path.write_text(moved_license, encoding="utf-8")
+            no_license = _run_integrity(root)
+            self.assertNotEqual(no_license.returncode, 0)
+            self.assertIn(
+                "README.md links to LICENSE, but the package installs no /usr/share/doc/lightxdm/LICENSE",
+                no_license.stderr,
+            )
+
             yaml_path.write_text(BASE_YAML + "  exclude: [images/]\n", encoding="utf-8")
             no_image = _run_integrity(root)
             self.assertNotEqual(no_image.returncode, 0)

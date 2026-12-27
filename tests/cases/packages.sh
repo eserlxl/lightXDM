@@ -2117,7 +2117,7 @@ if [[ -e "$REPO_ROOT/.git" ]] && git -C "$REPO_ROOT" rev-parse --is-inside-work-
   git -C "$qemu_pkg/repo" add -- staged-new-file
   cat >"$qemu_pkg/bin/git" <<EOF
 #!/usr/bin/env bash
-exec "$(command -v git)" -c color.ui=always -c diff.noprefix=true -c diff.external=false "\$@"
+exec "$(command -v git)" -c color.ui=always -c diff.noprefix=true -c diff.external=false -c diff.context=0 "\$@"
 EOF
   cat >"$qemu_pkg/bin/docker" <<'EOF'
 #!/usr/bin/env bash

@@ -367,7 +367,7 @@ the bundled X11 launchers (`dotfiles/.xinitrc-*`), has no section of its own.
   `/usr/bin/lightxdm-*` launchers (`bin/`), the entry script each one runs under
   `/usr/share/lightxdm/`, every `lib/` module those scripts source and the preset-user template
   `lib/tty1-login.sh` are packaged at their runtime paths. `check_installed_paths` checks relative
-  links to Markdown pages and local images in the installed guides and README.
+  links to Markdown pages, `LICENSE` and local images in the installed guides and README.
   `check_alpm_hook` verifies that `alpm/lightxdm-login-pacnew.hook` is packaged to
   `/usr/share/libalpm/hooks/lightxdm-login-pacnew.hook`, its `[Trigger]` (`Operation = Upgrade`,
   `Type = Path`, `Target = etc/pam.d/login`) and `[Action]` (`When = PostTransaction`, `Exec =`)

@@ -255,7 +255,8 @@ if [[ $package_lane -eq 1 ]]; then
   if ! {
     git clone --quiet --shared "$REPO_ROOT" "$pkg_clone/lightXDM" &&
       git -C "$pkg_clone/lightXDM" remote set-url origin "$(git -C "$REPO_ROOT" remote get-url origin)" &&
-      git -C "$REPO_ROOT" diff HEAD --binary --no-ext-diff --no-color --default-prefix | git -C "$pkg_clone/lightXDM" apply --index --allow-empty &&
+      git -C "$REPO_ROOT" diff HEAD --binary --no-ext-diff --no-color --default-prefix --unified=3 |
+        git -C "$pkg_clone/lightXDM" apply --index --allow-empty &&
       (cd "$pkg_clone/lightXDM" && aurgen --build-only local </dev/null) &&
       cp -- "$pkg_clone"/lightXDM/aur/lightxdm-*-any.pkg.tar.zst "$VM_DIR/lightxdm.pkg.tar.zst"
   } >"$VM_DIR/package-build.log" 2>&1; then
