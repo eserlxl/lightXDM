@@ -80,7 +80,9 @@ _verify_session_gpg_query() {
       )
       ;;
     updatestartuptty)
-      gpg-connect-agent --no-autostart updatestartuptty /bye </dev/null >/dev/null 2>&1
+      local reply
+      reply="$(gpg-connect-agent --no-autostart updatestartuptty /bye </dev/null 2>/dev/null)" || return $?
+      [[ "$reply" == OK* ]]
       ;;
     *)
       return 1
@@ -137,7 +139,7 @@ _verify_session_check_gpg() {
     if [[ -n "$gpg_var" ]]; then
       local gpg_out="" gpg_rc=0
       gpg_out="$(_verify_session_gpg_query startup-env)" || gpg_rc=$?
-      if [[ $gpg_rc -ne 0 ]]; then
+      if [[ $gpg_rc -ne 0 || -z "$gpg_out" ]]; then
         gpg_status="skip"
         gpg_detail="gpg-agent is not running"
       else

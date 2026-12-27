@@ -365,6 +365,7 @@ if command -v gpg-connect-agent >/dev/null 2>&1; then
   cat >"$STUB_BIN/gpg-connect-agent" <<'EOF_GCA'
 #!/usr/bin/env bash
 printf 'gpg-connect-agent %s\n' "$*" >>"$GPG_STUB_LOG"
+[[ "${1:-}" != --no-autostart ]] || exit 0
 echo OK
 EOF_GCA
   chmod +x "$STUB_BIN/gpg-connect-agent"

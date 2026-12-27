@@ -1012,7 +1012,7 @@ PY
     LOGIN_FILE="$vs_plasma_home/no-pam-login" PAM_KEYRING_STATE="$vs_plasma_home/no-pam-keyring" \
     LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType=wayland\nClass=user' \
     KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
-    GPGCONF_SSH_SOCKET="$vs_gpg_sock" GPG_AGENT_LOG="$vs_dir/gpg-agent.log" GPG_AGENT_EXIT=1 \
+    GPGCONF_SSH_SOCKET="$vs_gpg_sock" GPG_AGENT_LOG="$vs_dir/gpg-agent.log" GPG_AGENT_EXIT=0 \
     bash "$REPO_ROOT/install.sh" --verify-session 2>&1)"
   vs_status=$?
   set -e
@@ -1635,9 +1635,9 @@ if [[ $is_update -eq 1 ]]; then
   if [[ "${SYNC_GPG_FAIL:-0}" == "1" ]]; then
     exit 3
   fi
-  if [[ "${SYNC_GPG_NO_AGENT:-0}" == "1" && $has_no_autostart -eq 1 ]]; then
-    printf '%s\n' "gpg-connect-agent: no running gpg-agent - starting isn't allowed" >&2
-    exit 1
+  if [[ -v SYNC_GPG_REPLY && $has_no_autostart -eq 1 ]]; then
+    printf '%s' "$SYNC_GPG_REPLY"
+    exit 0
   fi
   if [[ "${SYNC_GPG_NO_UPDATE:-0}" != "1" ]]; then
     {
@@ -1892,35 +1892,38 @@ EOF
     return 1
   fi
 
-  # (a4) Without a running agent at sync time, --no-autostart makes the stub fail instead of starting a fresh agent, and recheck still fails.
-  printf 'GPG_TTY=/dev/tty1\nWAYLAND_DISPLAY=wayland-0\n' >"$gpg_state"
-  printf 'HOME=%s\nWAYLAND_DISPLAY=wayland-1\n' "$home" >"$act_state"
-  reset_sync_logs
-  rc=0
-  out="$(
-    env -u SHELLOPTS -u SSH_CONNECTION -u SSH_TTY -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CURRENT_DESKTOP -u XAUTHORITY \
-      WAYLAND_DISPLAY=wayland-1 XDG_CURRENT_DESKTOP=sway SSH_AUTH_SOCK="$gpg_sock" SYNC_GPG_NO_AGENT=1 \
-      HOME="$home" GNUPGHOME="$gnupg" XDG_STATE_HOME="$state" PATH="$bin:$PATH" XDG_SESSION_ID=2 \
-      LOGIN_FILE="$root/no-pam-login" PAM_KEYRING_STATE="$root/no-pam-keyring" \
-      SYNC_SUDO_LOG="$sudo_log" SYNC_LOGINCTL_LOG="$loginctl_log" SYNC_BUSCTL_LOG="$busctl_log" \
-      SYNC_PKCHECK_LOG="$pkcheck_log" SYNC_GPGCONF_LOG="$gpgconf_log" SYNC_GPG_ALL_LOG="$gpg_all_log" \
-      SYNC_GPG_UPDATE_LOG="$gpg_update_log" SYNC_SYSTEMCTL_LOG="$systemctl_log" SYNC_DBUS_LOG="$dbus_log" \
-      SYNC_GPG_SOCK="$gpg_sock" SYNC_GPG_STATE="$gpg_state" SYNC_ACT_STATE="$act_state" \
-      bash "$REPO_ROOT/install.sh" --verify-session --sync-env 2>&1
-  )" || rc=$?
-  if [[ $rc -ne 1 || "$(<"$gpg_update_log")" != "--no-autostart updatestartuptty /bye" || -s "$dbus_log" || -s "$sudo_log" ||
-    "$(<"$gpg_all_log")" != $'--no-autostart GETINFO std_startup_env /bye\n--no-autostart updatestartuptty /bye\n--no-autostart GETINFO std_startup_env /bye' ||
-    "$(<"$gpg_state")" != $'GPG_TTY=/dev/tty1\nWAYLAND_DISPLAY=wayland-0' ||
-    $'\n'"$out"$'\n' != *$'\n'"sync failed: gpg_agent_display (gpg-connect-agent --no-autostart updatestartuptty /bye; exited 1)"$'\n'* ||
-    "$out" == *"synced:"* ||
-    "$out" != *"GPG agent display: fail (startup env has WAYLAND_DISPLAY=wayland-0, expected wayland-1) — fix: gpg-connect-agent updatestartuptty /bye (for a compositor without XDG autostart"* ||
-    "$out" != *"Activation display: ok (systemd user environment has WAYLAND_DISPLAY=wayland-1)"* ||
-    "$(wc -l <"$systemctl_log")" -ne 2 ||
-    "$(wc -l <"$loginctl_log")" -ne 1 || "$(wc -l <"$busctl_log")" -ne 1 || "$(wc -l <"$pkcheck_log")" -ne 1 ||
-    "$(tree_snapshot)" != "$before_tree" ]]; then
-    echo "row (a4) no running gpg-agent on sync: rc=$rc gpg_upd=$(<"$gpg_update_log") gpg_all=$(<"$gpg_all_log") state=$(<"$gpg_state") out=$out"
-    return 1
-  fi
+  # (a4) An error or a stopped agent can leave gpg-connect-agent with exit status 0.
+  local reply
+  for reply in 'ERR 67108865 General error' ''; do
+    printf 'GPG_TTY=/dev/tty1\nWAYLAND_DISPLAY=wayland-0\n' >"$gpg_state"
+    printf 'HOME=%s\nWAYLAND_DISPLAY=wayland-1\n' "$home" >"$act_state"
+    reset_sync_logs
+    rc=0
+    out="$(
+      env -u SHELLOPTS -u SSH_CONNECTION -u SSH_TTY -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CURRENT_DESKTOP -u XAUTHORITY \
+        WAYLAND_DISPLAY=wayland-1 XDG_CURRENT_DESKTOP=sway SSH_AUTH_SOCK="$gpg_sock" SYNC_GPG_REPLY="$reply" \
+        HOME="$home" GNUPGHOME="$gnupg" XDG_STATE_HOME="$state" PATH="$bin:$PATH" XDG_SESSION_ID=2 \
+        LOGIN_FILE="$root/no-pam-login" PAM_KEYRING_STATE="$root/no-pam-keyring" \
+        SYNC_SUDO_LOG="$sudo_log" SYNC_LOGINCTL_LOG="$loginctl_log" SYNC_BUSCTL_LOG="$busctl_log" \
+        SYNC_PKCHECK_LOG="$pkcheck_log" SYNC_GPGCONF_LOG="$gpgconf_log" SYNC_GPG_ALL_LOG="$gpg_all_log" \
+        SYNC_GPG_UPDATE_LOG="$gpg_update_log" SYNC_SYSTEMCTL_LOG="$systemctl_log" SYNC_DBUS_LOG="$dbus_log" \
+        SYNC_GPG_SOCK="$gpg_sock" SYNC_GPG_STATE="$gpg_state" SYNC_ACT_STATE="$act_state" \
+        bash "$REPO_ROOT/install.sh" --verify-session --sync-env 2>&1
+    )" || rc=$?
+    if [[ $rc -ne 1 || "$(<"$gpg_update_log")" != "--no-autostart updatestartuptty /bye" || -s "$dbus_log" || -s "$sudo_log" ||
+      "$(<"$gpg_all_log")" != $'--no-autostart GETINFO std_startup_env /bye\n--no-autostart updatestartuptty /bye\n--no-autostart GETINFO std_startup_env /bye' ||
+      "$(<"$gpg_state")" != $'GPG_TTY=/dev/tty1\nWAYLAND_DISPLAY=wayland-0' ||
+      $'\n'"$out"$'\n' != *$'\n'"sync failed: gpg_agent_display (gpg-connect-agent --no-autostart updatestartuptty /bye; exited 1)"$'\n'* ||
+      "$out" == *"synced:"* ||
+      "$out" != *"GPG agent display: fail (startup env has WAYLAND_DISPLAY=wayland-0, expected wayland-1) — fix: gpg-connect-agent updatestartuptty /bye (for a compositor without XDG autostart"* ||
+      "$out" != *"Activation display: ok (systemd user environment has WAYLAND_DISPLAY=wayland-1)"* ||
+      "$(wc -l <"$systemctl_log")" -ne 2 ||
+      "$(wc -l <"$loginctl_log")" -ne 1 || "$(wc -l <"$busctl_log")" -ne 1 || "$(wc -l <"$pkcheck_log")" -ne 1 ||
+      "$(tree_snapshot)" != "$before_tree" ]]; then
+      echo "row (a4) gpg sync reply '$reply': rc=$rc gpg_upd=$(<"$gpg_update_log") gpg_all=$(<"$gpg_all_log") state=$(<"$gpg_state") out=$out"
+      return 1
+    fi
+  done
 
   # (b) Missing activation WAYLAND_DISPLAY -> dbus stub logs --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP, recheck passes, exit 0.
   printf 'GPG_TTY=/dev/tty1\nWAYLAND_DISPLAY=wayland-1\n' >"$gpg_state"
