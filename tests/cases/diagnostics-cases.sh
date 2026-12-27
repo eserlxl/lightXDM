@@ -1840,8 +1840,12 @@ doctor_install_pending_case() (
   local home="$root/home" state="$root/state" etc="$root/etc" bin="$root/bin"
   local sudo_log="$root/sudo.log" err_file="$root/json.err"
   local pending="$state/lightxdm/install-pending"
-  local doc_rc doc_out js_rc doc_js want_detail update_cmd
+  local doc_rc doc_out js_rc doc_js want_detail update_cmd tool
   mkdir -p "$home" "$state/lightxdm" "$etc/pam.d" "$etc/lightxdm" "$root/getty.d" "$root/dm" "$bin"
+  for tool in awk basename bash cat chmod cmp cp cut date dirname env find flock grep head install mkdir mktemp \
+    mv od readlink realpath rm sed sha256sum sort tail tr uname wc; do
+    ln -s "$(command -v "$tool")" "$bin/$tool"
+  done
   cat >"$bin/sudo" <<EOF
 #!/usr/bin/env bash
 echo "sudo \$*" >>"$sudo_log"
@@ -1884,7 +1888,7 @@ EOF
 
   run_dip() {
     env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u XDG_CONFIG_HOME -u ZDOTDIR -u XDG_RUNTIME_DIR \
-      HOME="$home" XDG_STATE_HOME="$state" USER=testuser PATH="$bin:/usr/bin:/bin" \
+      HOME="$home" XDG_STATE_HOME="$state" USER=testuser PATH="$bin" \
       LOGIN_FILE="$etc/pam.d/login" \
       PAM_KEYRING_STATE="$etc/lightxdm/pam-keyring" \
       PAM_LOGIN_BASE_STATE="$etc/lightxdm/pam-login-base" \
@@ -1896,9 +1900,6 @@ EOF
   }
 
   update_cmd="$CMD_INSTALL --update"
-  if PATH="$bin:/usr/bin:/bin" command -v lightxdm-update >/dev/null 2>&1; then
-    update_cmd="lightxdm-update"
-  fi
 
   # 1. Pending install marker with no dotfiles and no install-choices reports Install state FAIL (not "not installed").
   printf 'de=i3\nupdate=0\nstarted=1700000000\n' >"$pending"
@@ -2181,9 +2182,15 @@ PY
     "Helper dotfiles: FAIL ($dip_entry is missing — inspect or restore with: $rerun)"
     "Display managers: FAIL (sddm enabled — the install that Install state says to re-run disables each enabled display manager and records it for uninstall.sh)")
   check_dip_rows "${want_rows[@]}" || return 1
+  # Model a host with i3 in the system search path without installing it there.
+  mkdir "$root/host"
+  cp "$bin/startxfce4" "$root/host/i3"
+  # shellcheck disable=SC2016  # Bash reads the installer's PATH at startup.
+  printf '[[ :$PATH: != *:/usr/bin:* && :$PATH: != *:/bin:* ]] || PATH=%q:$PATH\n' "$root/host" >"$root/host-path"
   dip_case="first install, symlinked install-choices"
   ln -s "$root/outside_pending" "$state/lightxdm/install-choices"
-  check_dip_rows "Install choices: FAIL ($state/lightxdm/install-choices is a symlink; re-run $rerun)" || return 1
+  BASH_ENV="$root/host-path" check_dip_rows "Install choices: FAIL ($state/lightxdm/install-choices is a symlink; re-run $rerun)" \
+    "${want_rows[1]}" || return 1
   rm -f -- "$state/lightxdm/install-choices"
   dip_case="first install, custom desktop"
   printf 'de=sway\nupdate=0\nstarted=1700000005\n' >"$pending"
