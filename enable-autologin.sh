@@ -31,6 +31,7 @@ Turn passwordless TTY1 autologin, or a TTY1 login that asks only for the passwor
 Run changes from the machine login owner's account. Both can target that account.
   <username>  log <username> in on TTY1 without a password
   --preset-user <username>  show a picture on TTY1 and ask only for the password of <username>
+                            save an edited start script as /etc/lightxdm/tty1-login.lightxdm-edited before replacing it
   --picture <tux|arch>  with --preset-user, show the Arch Linux logo (default) or Tux
   --disable   remove lightXDM's drop-in, so that TTY1 asks for the user name and the password
   --require-password  with --disable, verify the loaded TTY1 login command after reloading systemd
@@ -244,8 +245,10 @@ show_status() {
     done < "$file"
   done
   preset_user="$(dropin_preset_user "$OVERRIDE_FILE")" || true
-  if [[ -n "$preset_user" && ! -x "$TTY1_LOGIN" ]] && grep -Fq -- "--login-program $TTY1_LOGIN " "$OVERRIDE_FILE"; then
-    login_warn="Warning: $TTY1_LOGIN is missing or cannot be executed, so TTY1 cannot ask for a password; switch the preset user on again."
+  if [[ -n "$preset_user" ]] && grep -Fq -- "--login-program $TTY1_LOGIN " "$OVERRIDE_FILE" &&
+    { [[ ! -f "$TTY1_LOGIN" || ! -x "$TTY1_LOGIN" ]] || ! bash -n -- "$TTY1_LOGIN" 2>/dev/null ||
+      ! grep -Fxq -- 'exec /usr/bin/login "$@"' "$TTY1_LOGIN"; }; then
+    login_warn="Warning: $TTY1_LOGIN is missing, broken or cannot be executed, so TTY1 cannot ask for a password; switch the preset user on again."
     warnings+=("$login_warn")
   fi
   if [[ $json_mode -eq 0 ]]; then
@@ -378,6 +381,16 @@ remove_tty1_picture() {
   rm -f -- "$ISSUE_FILE"
 }
 
+tty1_login_matches_template() {
+  local arch_sum tux_sum
+  # The installed picture can differ from the shipped default, Tux through v1.6.0 and Arch since then.
+  arch_sum="$(sed 's/^picture=tux$/picture=arch/' "$TTY1_LOGIN" | sha256sum)"
+  [[ "$arch_sum" != "$(sha256sum <"$SCRIPT_DIR/lib/tty1-login.sh")" ]] || { echo current; return 0; }
+  tux_sum="$(sed 's/^picture=arch$/picture=tux/' "$TTY1_LOGIN" | sha256sum)"
+  grep -Fqx -e "${arch_sum%% *}  lib/tty1-login.sh" -e "${tux_sum%% *}  lib/tty1-login.sh" \
+    "$SCRIPT_DIR/dotfiles/template-history.sha256" 2>/dev/null
+}
+
 # Install the start script with picture $1 by rename: a loaded TTY1 command can start it at any time.
 publish_tty1_login() {
   staged_login="$(mktemp "$TTY1_LOGIN.XXXXXX")" || return 1
@@ -387,28 +400,29 @@ publish_tty1_login() {
     return 1
   fi
   chmod 755 -- "$staged_login" || return 1
+  if [[ -f "$TTY1_LOGIN" && ! -L "$TTY1_LOGIN" && -r "$TTY1_LOGIN" ]] &&
+    ! tty1_login_matches_template >/dev/null; then
+    echo "Saving edited $TTY1_LOGIN to $TTY1_LOGIN.lightxdm-edited"
+    cp -P --preserve=mode,timestamps --backup=numbered -- "$TTY1_LOGIN" "$TTY1_LOGIN.lightxdm-edited" || return 1
+  fi
   mv -Tf -- "$staged_login" "$TTY1_LOGIN"
 }
 
 # Only a renewal goes to stdout in the preview, because that is what makes the installer call sudo.
 refresh_tty1_login() (
-  local user picture arch_sum tux_sum staged_login=""
+  local user picture match staged_login=""
   user="$(dropin_preset_user "$OVERRIDE_FILE")" || return 0
   grep -Fq -- "--login-program $TTY1_LOGIN " "$OVERRIDE_FILE" || return 0
   [[ -f "$TTY1_LOGIN" && ! -L "$TTY1_LOGIN" && -r "$TTY1_LOGIN" ]] || return 0
   picture="$(sed -n 's/^picture=//p' "$TTY1_LOGIN")"
   [[ "$picture" == arch || "$picture" == tux ]] || return 0
-  # The installed picture can differ from the shipped default, Tux through v1.6.0 and Arch since then.
-  arch_sum="$(sed 's/^picture=tux$/picture=arch/' "$TTY1_LOGIN" | sha256sum)"
-  [[ "$arch_sum" != "$(sha256sum <"$SCRIPT_DIR/lib/tty1-login.sh")" ]] || return 0
-  tux_sum="$(sed 's/^picture=arch$/picture=tux/' "$TTY1_LOGIN" | sha256sum)"
-  if ! grep -Fqx -e "${arch_sum%% *}  lib/tty1-login.sh" -e "${tux_sum%% *}  lib/tty1-login.sh" \
-    "$SCRIPT_DIR/dotfiles/template-history.sha256" 2>/dev/null; then
+  if ! match="$(tty1_login_matches_template)"; then
     echo "$TTY1_LOGIN has your own edits, so --update leaves it alone." >&2
     printf 'Install the current script with sudo %s --preset-user %q --picture %s\n' \
       "$(script_cmd enable-autologin.sh)" "$user" "$picture" >&2
     return 0
   fi
+  [[ "$match" != current ]] || return 0
   if [[ "${1:-}" == --preview ]]; then
     echo "TTY1 start script: renew $TTY1_LOGIN (picture $picture)"
     return 0

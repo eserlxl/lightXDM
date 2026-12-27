@@ -636,7 +636,7 @@ contract below: `doctor_check_choices` sets `de`, `saved_keyring`, `choices_no_k
 | `doctor_check_dotfiles` | `Pending dotfile updates`, `Outdated dotfiles`, `GPG autostart directory`, `Helper dotfiles`, `Dotfile record`, `GPG agent setup` (adds `--gpg-ssh` to `--setup-gpg auto` commands when `GPG_SETUP_STATUS_SSH` is true) |
 | `run_doctor` machine login owner (right before the `doctor_check_pam` call) | `Machine login owner`; sets `DIAG_OWNER_SCOPE`, which `diag_record_check` appends to the shared-state rows of `doctor_check_pam` and `doctor_check_boot` for a secondary user and while no owner is recorded or the record cannot be used |
 | `doctor_check_pam` | `PAM keyring state`, `PAM .pacnew`, `PAM keyring`, `PAM foreign keyring`, `PAM keyring module`, `PAM password-less login`, `Default keyring`, `Keyring password`, `PAM GNOME session type`, `PAM backup`, `PAM login`, `PAM rollback copy`, `PAM earlier rollback copy` |
-| `doctor_check_boot` | `getty@tty1.service` (via `diag_tty1_getty`), `Display managers`, `systemd checks`, `Display manager moved aside`, `Autologin`, `Return to shell` |
+| `doctor_check_boot` | `getty@tty1.service` (via `diag_tty1_getty`), `Display managers`, `systemd checks`, `Display manager moved aside`, `Autologin` (fails if the preset user's drop-in names a missing, broken or non-executable start script), `Return to shell` |
 | `doctor_check_environment` | `Session wrapper`, `Auto-start delay`, `Crash window`, `Console keymap`, `System locale`, `Kernel modules`, `NVIDIA DRM modeset`, `Xauthority`, `Screen lock note` |
 | `run_doctor` summary | None; formats prose summary or `--json` output and returns `[[ $issues -eq 0 ]]` |
 
@@ -2057,9 +2057,9 @@ whether TTY1 logs in without a password keeps answering no, and the PAM keyring 
 - **When the script is installed and removed:** TTY1 can start it at any time, so it is complete before the drop-in names it. Leaving the
   mode and a rollback remove it only after systemd has reloaded, and after the check of the loaded command where
   there is one. A copy, because the drop-in must not depend on a checkout in a home directory. The owner's `--update`
-  renews only an unedited older copy and keeps its picture. `refresh_tty1_login` (`enable-autologin.sh`) checks the
-  history with both shipped defaults for `picture=`. It looks without `sudo` first, then checks again under the
-  owner lock. `publish_tty1_login` refuses a script without the final `exec /usr/bin/login "$@"`. The update leaves the
+  renews only an unedited older copy and keeps its picture. `refresh_tty1_login` (`enable-autologin.sh`) checks without
+  `sudo` first, then checks again under the owner lock. `publish_tty1_login` saves an edited script before replacing it
+  and refuses to install a script without the final `exec /usr/bin/login "$@"`. The update leaves the
   drop-in, the getty and `tty1.issue` alone, and a failure is only a warning, because the old copy still works.
 - **The user's own picture** is `tty1.issue`. While it exists, agetty shows it and the script draws nothing. v1.4.0 wrote
   its picture there; `remove_old_issue` knows it by its checksum and removes it. On leaving the mode,
@@ -2084,6 +2084,10 @@ whether TTY1 logs in without a password keeps answering no, and the PAM keyring 
 - **The picture in the README** (`docs/images/tty1-arch.png`) shows the output of the start
   script for 56 rows and 180 columns with the font `latarcyrheb-sun32`, and over it the smooth picture for 2880x1800 pixels. Replace it when the logo changes. The
   `+loginmode` VM test saves the real screen as `preset-user-prompt.png`.
+
+| Function in `enable-autologin.sh` | Callers | Behavior |
+| --- | --- | --- |
+| `tty1_login_matches_template` | `refresh_tty1_login`, `publish_tty1_login` | Matches the current template or a version in the template history, allowing both shipped values of `picture=`. Prints `current` for the bundled version. |
 
 ## QEMU login test
 

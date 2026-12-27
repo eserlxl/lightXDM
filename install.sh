@@ -990,6 +990,7 @@ Options:
                     dotfiles, packages, shell hooks, or display managers (optional --dry-run, --non-interactive,
                     except for autologin: --de <id>, --keyring <gnome|kwallet>, --no-keyring,
                     and with preset-user: --picture <tux|arch>)
+                    Switching on a preset user saves an edited start script as /etc/lightxdm/tty1-login.lightxdm-edited.
   --dotfile-updates <diff|accept|dismiss|interactive> inspect, adopt (preserving *.lightxdm-edited* backups,
                     permissions, and installed-dotfiles hashes), or dismiss pending *.lightxdm-new updates
                     left by --update without sudo (optional --dry-run; also combinable with --update)

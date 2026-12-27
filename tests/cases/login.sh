@@ -3222,7 +3222,11 @@ preset_user_case() (
   mkdir -p "$dropins" "$state" "${login%/*}" "${choices%/*}" "$lm_case/home/.config/lightxdm" "$lm_case/systemd_run"
   chmod 755 "$state"
   ln -s "$original/bin" "$lm_case/bin"
-  ln -s "$original/sim" "$lm_case/sim"
+  if [[ "$part" == script || "$part" == installer ]]; then
+    cp -a -- "$original/sim" "$lm_case/sim"
+  else
+    ln -s "$original/sim" "$lm_case/sim"
+  fi
   printf '%s\n' "$lm_owner_uid" >"$MACHINE_OWNER_FILE"
   printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$login"
   cp -- "$login" "$login.lightxdm.bak"
@@ -3287,7 +3291,8 @@ EOF
       rm -- "$dropins/zz-later.conf"
       chmod 644 -- "$start"
       getty --status
-      [[ "$out" == *$'\n'"Warning: $start is missing or cannot be executed, so TTY1 cannot ask for a password; "* ]] || broken "status without the start script"
+      [[ "$out" == *$'\n'"Warning: $start is missing, broken or cannot be executed, so TTY1 cannot ask for a password; "* ]] ||
+        broken "status without an executable start script"
       # A drop-in of v1.4.0 needs no start script.
       cp -- "$dropin" "$lm_case/dropin"
       sed -i "s| --login-program $start||" "$dropin"
@@ -3296,11 +3301,20 @@ EOF
       mv -- "$lm_case/dropin" "$dropin"
       # A new switch drops the picture of v1.4.0 and keeps one of the user's own.
       old_picture
+      sed -i '2i# Older TTY1 start script' "$start"
+      local old_sum
+      old_sum="$(sed 's/^picture=arch$/picture=tux/' "$start" | sha256sum)"
+      printf '%s  lib/tty1-login.sh\n' "${old_sum%% *}" >>"$lm_case/sim/dotfiles/template-history.sha256"
       getty --preset-user testuser --picture arch
-      { [[ $rc -eq 0 && ! -e "$picture" ]] && is_preset arch; } || broken "switch on over the picture of v1.4.0"
+      { [[ $rc -eq 0 && ! -e "$picture" && ! -e "$start.lightxdm-edited" ]] && is_preset arch; } ||
+        broken "switch on over the shipped script and picture of an older version"
       printf 'mine\n' >"$picture"
+      sed -i 's/other accounts:/switch accounts:/' "$start"
+      cp -p -- "$start" "$lm_case/edited"
       getty --preset-user testuser --picture tux
       { [[ "$out" == *"TTY1 keeps showing your own picture $picture. "* && "$(<"$picture")" == mine ]] && is_preset tux; } || broken "switch on again"
+      { [[ "$out" == *"Saving edited $start to $start.lightxdm-edited"* ]] &&
+        cmp -s -- "$lm_case/edited" "$start.lightxdm-edited"; } || broken "switch did not save the edited TTY1 script"
       getty testuser
       [[ $rc -eq 0 && "$out" == *"Autologin enabled for user testuser on tty1."* && "$out" == *"Removing the TTY1 picture $picture..."* && ! -e "$picture" && ! -e "$start" &&
         "$(<"$dropin")" == *"--autologin testuser "* ]] || broken "switch to autologin"
@@ -3379,6 +3393,7 @@ EOF
       for item in none edited; do
         if [[ "$item" == edited ]]; then
           getty --preset-user testuser --picture tux
+          sed -i 's/other accounts:/switch accounts:/' "$start"
           old_picture
           printf '%s\n' "$legacy" >"$dropins/override.conf"
         fi
@@ -3413,7 +3428,9 @@ EOF
           [[ "$cmd" != command || ( "$out" == *"does not ask only for the password of testuser."* &&
             "$out" == *$'\n'"The switch to a preset user did not complete; everything it had changed is back as it was." ) ]] || broken "text of a $cmd failure ($item)"
           diff -r --no-dereference -- "$lm_case/getty.$item" "$dropins" || broken "drop-ins after a $cmd failure ($item)"
-          diff -r --no-dereference -x lock -- "$lm_case/state.$item" "$state" || broken "picture after a $cmd failure ($item)"
+          diff -r --no-dereference -x lock -x 'tty1-login.lightxdm-edited*' -- "$lm_case/state.$item" "$state" ||
+            broken "start script and picture after a $cmd failure ($item)"
+          [[ "$item" != edited ]] || cmp -s -- "$start" "$start.lightxdm-edited" || broken "saved script after a $cmd failure"
         done
       done
       ;;
@@ -3568,15 +3585,37 @@ EOF
         "$out" == *"TTY1 autologin: disabled"$'\n'"  preset user testuser ($dropin)" ]] || broken "--status"
       installer --status --json
       grep -Fxq '    "preset_user": "testuser",' <<<"$out" || broken "--status --json"
+      cp -- "$REPO_ROOT"/dotfiles/{.xinitrc-xfce,.bash_profile,.gpg-agent-gnome,lightxdm-gpg-agent-tty.desktop} \
+        "$lm_case/sim/dotfiles/"
+      cp -- "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$lm_case/home/.xinitrc"
+      cp -- "$REPO_ROOT"/dotfiles/{.bash_profile,.gpg-agent-gnome} "$lm_case/home/"
+      mkdir -p -- "$lm_case/home/.config/autostart"
+      cp -- "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$lm_case/home/.config/autostart/"
+      sed -i 's/other accounts:/switch accounts:/' "$start"
       installer --doctor
-      [[ "$out" == *"disabled (TTY1 asks only for the password of testuser)"* ]] || broken "--doctor"
-      mv -- "$start" "$start.saved"
+      [[ $rc -eq 0 && "$out" == *"disabled (TTY1 asks only for the password of testuser)"* ]] ||
+        broken "--doctor with a working edited TTY1 script"
+      cp -p -- "$start" "$lm_case/edited"
+      for item in syntax-error missing-login; do
+        case "$item" in
+          syntax-error) sed '2i)' "$lm_case/edited" >"$start" ;;
+          missing-login) sed '$d' "$lm_case/edited" >"$start" ;;
+        esac
+        installer --status
+        [[ "$out" == *"TTY1 cannot ask for a password"* ]] || files+=" [--status missed $item]"
+        installer --doctor
+        [[ $rc -eq 1 && "$out" == *"Autologin: FAIL "*"TTY1 cannot ask for a password"* ]] ||
+          files+=" [--doctor missed $item]"
+      done
+      [[ -z "$files" ]] || broken "broken TTY1 scripts:$files"
+      rm -- "$start"
       installer --doctor
-      grep -q "^Autologin: FAIL .*$start is missing or cannot be executed" <<<"$out" || broken "--doctor without the start script"
+      grep -q "^Autologin: FAIL .*$start is missing, broken or cannot be executed" <<<"$out" ||
+        broken "--doctor without the start script"
       installer --login-mode password --dry-run
       [[ $rc -eq 0 && "$out" == *"(remove $dropin)"* && "$out" != *"switch the preset user on again"* ]] ||
         broken "password preview without the start script"
-      mv -- "$start.saved" "$start"
+      cp -p -- "$lm_case/edited" "$start"
       # Every switch says before it what happens to an edited picture.
       printf 'mine\n' >"$picture"
       for item in "password|remove $picture" "preset-user|keep $picture if you edited it" "autologin|remove $picture"; do
@@ -3600,6 +3639,8 @@ EOF
       [[ $rc -eq 0 && "$out" == *"with the preset user testuser without PAM keyring unlock"* &&
         "$(<"$login")" != *pam_gnome_keyring* && "$(<"$choices")" == *no_keyring=1* ]] || broken "live switch without a keyring"
       is_preset tux || broken "files of the live switch without a keyring"
+      { [[ "$out" == *"Saving edited $start to $start.lightxdm-edited"* ]] &&
+        cmp -s -- "$lm_case/edited" "$start.lightxdm-edited"; } || broken "login-mode switch did not save the edited TTY1 script"
       installer --status
       [[ $rc -eq 0 && "$out" == *$'\n'"Reproduce with: bash install.sh --de xfce --no-packages --no-keyring --password-login --picture tux"$'\n'* ]] || broken "--status without a keyring"
       installer --login-mode password --non-interactive
