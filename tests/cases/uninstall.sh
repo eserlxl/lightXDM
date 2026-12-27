@@ -1455,6 +1455,7 @@ EOF
         [[ $rc -eq 0 && "$out" == *"Autologin enabled for user test.user on tty1."* ]] || { echo "$mode: rc=$rc out=$out"; return 1; }
         ;;
       fail-password)
+        cp -- "$dropins/lightxdm-autologin.conf" "$case_dir/getty.before/lightxdm-autologin.conf.lightxdm-edited"
         out="$(env PATH="$bin:$PATH" OVERRIDE_DIR="$dropins" LOGIN_FILE="$case_dir/login" SYSTEMD_RUN_DIR="$root/run" \
           AUTO_SYSCTL_LOG="$log" AUTO_EXEC='/usr/bin/agetty --noreset --noclear - linux' \
           AUTO_DROPINS="$dropins/zz-password.conf" AUTO_CAT="$case_dir/getty.cat" \

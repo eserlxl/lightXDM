@@ -331,6 +331,9 @@ preview_shared_uninstall() {
         autologin_remove_files+=("$override_file")
         autologin_seen=1
       fi
+      if [[ $DRY_RUN_JSON -eq 0 && -f "$override_file" && ! -L "$override_file" ]]; then
+        printf '  (saved as %s.lightxdm-edited if you edited it)\n' "$override_file"
+      fi
       local tty1_picture
       for tty1_picture in "$tty1_login" "${MACHINE_OWNER_FILE%/*}"/tty1.issue; do
         [[ -e "$tty1_picture" || -L "$tty1_picture" ]] || continue

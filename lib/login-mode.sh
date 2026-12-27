@@ -250,7 +250,10 @@ _resolve_password_keyring_backend() {
 
 # Name the drop-ins that the switch to autologin, or to a preset user ($1), would remove, cannot read or would lose to.
 preview_autologin_dropins() {
-  local LC_ALL=C
+  local LC_ALL=C override_file="$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf"
+  if [[ -f "$override_file" && ! -L "$override_file" ]]; then
+    printf 'TTY1 drop-in: replace %s (saved as %s.lightxdm-edited if you edited it)\n' "$override_file" "$override_file"
+  fi
   if [[ -d "$AUTOLOGIN_DROPIN_DIR" && ! ( -r "$AUTOLOGIN_DROPIN_DIR" && -x "$AUTOLOGIN_DROPIN_DIR" ) ]]; then
     printf 'TTY1 autologin overrides: unknown (needs root — inspect %s with sudo)\n' "$AUTOLOGIN_DROPIN_DIR"
   else
@@ -507,6 +510,9 @@ preview_password_getty() {
       fi
     else
       printf 'TTY1 autologin: disable (%s)\n' "${removed_list%, }"
+    fi
+    if [[ -f "$override_file" && ! -L "$override_file" ]]; then
+      printf '  (saved as %s.lightxdm-edited if you edited it)\n' "$override_file"
     fi
   elif [[ $auto_needs_root -eq 1 ]]; then
     printf 'TTY1 autologin: unknown (needs root — inspect %s live)\n' "$AUTOLOGIN_DROPIN_DIR"

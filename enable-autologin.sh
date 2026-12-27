@@ -29,6 +29,7 @@ Usage: sudo bash $0 <username> | --preset-user <username> [--picture <tux|arch>]
 Turn passwordless TTY1 autologin, or a TTY1 login that asks only for the password, on or off
 (changes apply at the next login or reboot).
 Run changes from the machine login owner's account. Both can target that account.
+The script saves an edited drop-in as lightxdm-autologin.conf.lightxdm-edited before replacing or removing it.
   <username>  log <username> in on TTY1 without a password
   --preset-user <username>  show a picture on TTY1 and ask only for the password of <username>
                             save an edited start script as /etc/lightxdm/tty1-login.lightxdm-edited before replacing it
@@ -451,6 +452,20 @@ remove_old_issue() {
   fi
 }
 
+# The first preset-user drop-in did not have --login-program.
+save_edited_autologin_dropin() {
+  [[ -f "$OVERRIDE_FILE" && ! -L "$OVERRIDE_FILE" ]] || return 0
+  local LC_ALL=C lines=() name='[[:alnum:]_.][[:alnum:]_.-]*'
+  local preset="--skip-login (--login-program [^[:space:]]+ )?-o '-- $name' --noclear --issue-file [^[:space:]]+"
+  local exec_re="^ExecStart=-/usr/bin/agetty (--autologin $name --noclear|$preset) %I [$]TERM$"
+  if mapfile -n 4 -t lines <"$OVERRIDE_FILE" && [[ ${#lines[@]} -eq 3 &&
+    "${lines[0]}" == "[Service]" && "${lines[1]}" == "ExecStart=" && "${lines[2]}" =~ $exec_re ]]; then
+    return 0
+  fi
+  echo "Saving edited $OVERRIDE_FILE to $OVERRIDE_FILE.lightxdm-edited"
+  save_edited_system_file "$OVERRIDE_FILE"
+}
+
 disable_autologin() {
   local require_password="$1" preset_user=""
   validate_override_paths 0 || exit 1
@@ -461,6 +476,7 @@ disable_autologin() {
   fi
   local removed=0
   if [[ -f "$OVERRIDE_FILE" || -L "$OVERRIDE_FILE" ]]; then
+    save_edited_autologin_dropin || return 1
     [[ -n "$preset_user" ]] || echo "Removing autologin drop-in..."
     rm -f "$OVERRIDE_FILE"
     removed=1
@@ -644,6 +660,7 @@ publish_autologin() (
     fi
   done
 
+  save_edited_autologin_dropin || return 1
   if [[ "$mode" == --preset-user ]]; then
     restore_count=1
     publish_tty1_login "$picture" || return 1

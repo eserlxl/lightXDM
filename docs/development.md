@@ -479,7 +479,7 @@ the bundled X11 launchers (`dotfiles/.xinitrc-*`), has no section of its own.
 | `pacnew_rollback_copy_state` | `status_collect_pam` (`lib/status.sh`), `doctor_check_pam` (`lib/doctor.sh`), `preview_uninstall` (`lib/uninstall-preview.sh`) | Reads `LOGIN_FILE`; prints `absent`, `regular`, `symlink`, `not-regular` or `unknown-needs-root` for `${LOGIN_FILE}.lightxdm-pre-pacnew` without sudo |
 | `pacnew_rollback_prev_copies` | `status_collect_pam` (`lib/status.sh`), `doctor_check_pam` (`lib/doctor.sh`), `preview_uninstall` (`lib/uninstall-preview.sh`) | Reads `LOGIN_FILE`; prints each `.lightxdm-pre-pacnew-prev.*` path beside it, one per line, and returns `0` when there is none |
 | `publish_login_pam_file` | `install_main` and `take_pacnew_restore` (`install.sh`), `write_keyring_pam_lines` and `configure_gnome_session_type` (`lib/pam.sh`), `restore_login_pam_backup` and `restore_login_pam` (`lib/uninstall-pam.sh`) | Reads `LOGIN_FILE` |
-| `save_edited_system_file` | `publish_tty1_login` (`enable-autologin.sh`), `configure_gnome_session_type` (`lib/pam.sh`) | None |
+| `save_edited_system_file` | `publish_tty1_login` and `save_edited_autologin_dropin` (`enable-autologin.sh`), `configure_gnome_session_type` (`lib/pam.sh`) | None |
 | `valid_dm_unit` | `recorded_dm_units`, `first_invalid_dm_record_unit` and `record_and_disable_unit` (`lib/display-managers.sh`), `load_dm_state_records` (`lib/uninstall-display-managers.sh`) | None |
 
 ### `lib/status.sh` (installer status inspection)
@@ -2050,7 +2050,9 @@ whether TTY1 logs in without a password keeps answering no, and the PAM keyring 
   uninstall remove either one. The command of a preset user is
   `agetty --skip-login --login-program /etc/lightxdm/tty1-login -o '-- <user>' --noclear --issue-file /etc/lightxdm/tty1.issue %I $TERM`.
   `dropin_preset_user` (`lib/common.sh`) reads the account back from exactly this form, and from the one of
-  v1.4.0, which had no `--login-program`.
+  v1.4.0, which had no `--login-program`. Before replacing or removing the file, `publish_autologin`
+  and `disable_autologin` call `save_edited_autologin_dropin` to save a regular file that differs
+  from all three shipped forms. The rollback still restores the original drop-in from its snapshot.
 - **The start script:** agetty ends the issue with a line break, so a picture file alone leaves the password prompt
   at the left edge. `publish_tty1_login` therefore installs `lib/tty1-login.sh` with the chosen picture beside the
   owner record. It draws the picture for the size of the screen, puts the cursor where the prompt belongs and

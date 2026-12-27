@@ -2418,6 +2418,9 @@ EOF
     echo "rc=$rc log=$log_lines out=$out"
     return 1
   fi
+  if [[ "$check" == password-template ]]; then
+    cp -- "$lm_case/getty.before/lightxdm-autologin.conf" "$lm_case/getty.before/lightxdm-autologin.conf.lightxdm-edited"
+  fi
   diff -r --no-dereference -- "$lm_case/etc.before" "$lm_case/etc" &&
     diff -r --no-dereference -- "$lm_case/getty.before" "$dropins" &&
     [[ "$pam/stack" -ef "$lm_case/original-stack" && "$(stat -c %a -- "$pam/stack")" == 640 ]] &&
@@ -3075,7 +3078,8 @@ ExecStart is set in $lm_own_dropin"}"
       reload) lm_own_reload=yes ;;
       managed)
         printf '%s' "$lm_active_dropin_body" >"$lm_case/getty.d/lightxdm-autologin.conf"
-        lm_own_want="${lm_own_stock_out/"already disabled (no lightXDM drop-in)"/"disable ($lm_case/getty.d/lightxdm-autologin.conf)"}"
+        lm_own_want="${lm_own_stock_out/"already disabled (no lightXDM drop-in)"/"disable ($lm_override)
+  (saved as $lm_override.lightxdm-edited if you edited it)"}"
         ;;
     esac
     printf '[Service]\nExecStart=\nExecStart=-%s\n' "$lm_own_exec" >"$lm_own_dropin"
@@ -3348,6 +3352,35 @@ EOF
       getty --disable
       [[ $rc -eq 0 && "$out" == *"Removing the TTY1 picture $picture..."* && ! -e "$picture" ]] || broken "switch off with nothing but a picture"
       ;;
+    dropin-picture|dropin-password)
+      argv=(--preset-user testuser --picture tux)
+      [[ "$part" != dropin-password ]] || argv=(--disable --require-password)
+      for item in autologin old current edited; do
+        getty --preset-user testuser
+        is_preset arch || broken "prepare the $item drop-in"
+        case "$item" in
+          autologin) printf '%s\n' "$legacy" >"$dropin" ;;
+          old) sed -i "s| --login-program $start||" "$dropin" ;;
+          edited)
+            printf 'Type=simple\n' >>"$dropin"
+            cp -- "$dropin" "$lm_case/edited"
+            ;;
+        esac
+        getty "${argv[@]}"
+        [[ $rc -eq 0 ]] || broken "switch with the $item drop-in"
+        if [[ "$part" == dropin-picture ]]; then
+          is_preset tux || broken "picture after the switch"
+        else
+          [[ ! -e "$dropin" ]] || broken "drop-in left after the switch"
+        fi
+        if [[ "$item" == edited ]]; then
+          { [[ "$out" == *"Saving edited $dropin to $dropin.lightxdm-edited"* ]] &&
+            cmp -s -- "$lm_case/edited" "$dropin.lightxdm-edited"; } || broken "edited drop-in was not saved"
+        else
+          [[ ! -e "$dropin.lightxdm-edited" && "$out" != *"Saving edited $dropin"* ]] || broken "saved the $item drop-in"
+        fi
+      done
+      ;;
     keep-disable|keep-password|keep-autologin|keep-preview|keep-uninstall|missing-uninstall)
       getty --preset-user testuser
       { [[ $rc -eq 0 ]] && is_preset; } || broken "switch on"
@@ -3461,11 +3494,22 @@ EOF
       printf 'draft\n' >"$start.lightxdm-edited.new"
       export -f cp
       getty --preset-user testuser
-      unset -f cp
       { [[ $rc -eq 1 && "$(compgen -G "$start.lightxdm-edited.*")" == "$start.lightxdm-edited.new" &&
         "$(<"$start.lightxdm-edited.new")" == draft ]] && cmp -s -- "$start" "$lm_case/edited-again" &&
         cmp -s -- "$lm_case/state.edited/tty1-login" "$start.lightxdm-edited"; } ||
         broken "partial TTY1 copy or lost draft or edit after a failed save"
+      cp -- "$REPO_ROOT/lib/tty1-login.sh" "$start"
+      printf 'Type=simple\n' >>"$dropin"
+      cp -a -- "$dropins" "$lm_case/before-save"
+      cp -a -- "$state" "$lm_case/before-state"
+      for args in "--preset-user testuser" "--disable"; do
+        read -r -a argv <<<"$args"
+        getty "${argv[@]}"
+        { [[ $rc -eq 1 && "$out" == *"Saving edited $dropin "* ]] &&
+          diff -r -- "$lm_case/before-save" "$dropins" && diff -r -- "$lm_case/before-state" "$state"; } ||
+          broken "files changed after the drop-in save failed ($args)"
+      done
+      unset -f cp
       ;;
     command)
       : >"$start"
@@ -3653,6 +3697,7 @@ EOF
       printf 'mine\n' >"$picture"
       for item in "password|remove $picture" "preset-user|keep $picture if you edited it" "autologin|remove $picture"; do
         installer --login-mode "${item%%|*}" --dry-run
+        [[ "$out" == *"(saved as $dropin.lightxdm-edited if you edited it)"* ]] || broken "drop-in preview for ${item%%|*}"
         [[ $rc -eq 0 && "$out"$'\n' == *$'\n'"TTY1 picture: ${item#*|}"$'\n'* ]] || broken "picture in the preview of ${item%%|*}"
       done
       # Both ways back remove the drop-in, so a later one no longer matters.
@@ -3665,6 +3710,11 @@ EOF
         [[ $rc -eq 0 && "$out" == *"Would make TTY1 ask for the user name again (remove $dropin)."* &&
           "$out" == *"Would remove the TTY1 picture $picture."* && "$out" != *"later ExecStart="* ]] ||
           broken "uninstall preview $item"
+        if [[ -z "$item" ]]; then
+          [[ "$out" == *"(saved as $dropin.lightxdm-edited if you edited it)"* ]] || broken "uninstall drop-in preview"
+        else
+          [[ "$out" != *"$dropin.lightxdm-edited"* ]] || broken "uninstall JSON changed"
+        fi
       done
       [[ "$(tr -d ' \n' <<<"$out")" == *'"remove_files":["'"$dropin"'","'"$start"'","'"$picture"'"]'* ]] || broken "removed files in the JSON preview"
       rm -- "$dropins/zz-later.conf" "$picture"
@@ -3791,6 +3841,8 @@ EOF
 )
 for lm_preset_spec in \
   "script|enable-autologin.sh --preset-user writes the login command and the picture, and --status, autologin and --disable know them" \
+  "dropin-picture|a picture switch saves only an edited TTY1 drop-in" \
+  "dropin-password|a switch to password login saves only an edited TTY1 drop-in" \
   "keep-disable|--disable keeps the TTY1 start script and picture used by an administrator's drop-in" \
   "keep-password|--disable --require-password keeps the TTY1 start script and picture used by an administrator's drop-in" \
   "keep-autologin|a switch to autologin keeps the TTY1 start script and picture used by an administrator's drop-in" \
