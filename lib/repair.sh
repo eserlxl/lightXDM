@@ -358,7 +358,8 @@ inspect_fix_pam_state() {
     local GNOME_PAM_STATUS_ID="" GNOME_PAM_STATUS_MSG="" GNOME_PAM_REQUIRED=0
     inspect_gnome_pam_status "$login_content" "$real_user" "$target_de" "$probe_preview"
     case "$GNOME_PAM_STATUS_ID" in
-      configured | other-user) ;;
+      configured) ;;
+      other-user) [[ $GNOME_PAM_REQUIRED -eq 0 ]] || FIX_NEED_GNOME_PAM=1 ;;
       stale-non-gnome | late-block | invalid-session-type)
         FIX_NEED_GNOME_PAM=1
         ;;

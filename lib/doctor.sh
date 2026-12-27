@@ -1925,7 +1925,10 @@ doctor_check_pam() {
         warnings=$((warnings + 1))
         ;;
       other-user)
-        if [[ -z "$de" || $GNOME_PAM_REQUIRED -eq 1 ]]; then
+        if [[ $GNOME_PAM_REQUIRED -eq 1 ]]; then
+          diag_record_check "$json_mode" "PAM GNOME session type" "fail" "$GNOME_PAM_STATUS_MSG"
+          issues=$((issues + 1))
+        elif [[ -z "$de" ]]; then
           diag_record_check "$json_mode" "PAM GNOME session type" "warn" "$GNOME_PAM_STATUS_MSG"
           warnings=$((warnings + 1))
         else

@@ -1558,27 +1558,27 @@ if [[ $doc_rc -ne 0 || "$doc_out" != *"PAM GNOME session type: WARN (session-typ
   doctor_report+=" file-without-block-non-gnome rc=$doc_rc out=[$doc_out];"
 fi
 
-# GNOME session-type PAM block gated on another user warns with that user's name and the --pam-only fix
+# GNOME session-type PAM block gated on another user fails with that user's name and the --pam-only fix
 reset_doctor_gnome_fixture
 sed -i 's/user != testuser/user != otheruser/' "$doctor_etc/pam.d/login"
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
-if [[ $doc_rc -ne 0 ||
-  "$doc_out" != *"PAM GNOME session type: WARN (configured for otheruser ($doctor_etc/lightxdm/gnome-session-type.conf) — rewrite for testuser with: "*"install.sh --pam-only --de gnome)"* ||
-  "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
+if [[ $doc_rc -ne 1 ||
+  "$doc_out" != *"PAM GNOME session type: FAIL (configured for otheruser ($doctor_etc/lightxdm/gnome-session-type.conf) — rewrite for testuser with: "*"install.sh --pam-only --de gnome)"* ||
+  "$doc_out" != *"Doctor: FAIL (1 issue(s) found above)"* ]]; then
   doctor_ok=0
   doctor_report+=" other-user-gnome-block rc=$doc_rc out=[$doc_out];"
 fi
 doc_rc=0
 doc_js_other_gnome="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_other_gnome.err")" || doc_rc=$?
-if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_other_gnome.err" ]] ||
+if [[ $doc_rc -ne 1 || -s "$doctor_dir/doc_js_other_gnome.err" ]] ||
   ! JSON_OUT="$doc_js_other_gnome" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
 d = json.loads(os.environ["JSON_OUT"])
-assert d["healthy"] is True and d["status"] == "warn", d
-assert d["issues"] == 0 and d["warnings"] == 1, d
+assert d["healthy"] is False and d["status"] == "fail", d
+assert d["issues"] == 1 and d["warnings"] == 0, d
 checks = {c["name"]: c for c in d["checks"]}
-assert checks["PAM GNOME session type"]["status"] == "warn", checks
+assert checks["PAM GNOME session type"]["status"] == "fail", checks
 assert "otheruser" in checks["PAM GNOME session type"]["detail"], checks
 assert "--pam-only --de gnome" in checks["PAM GNOME session type"]["detail"], checks
 PY
@@ -4502,7 +4502,7 @@ for c in json.load(sys.stdin)["checks"]:
     if [[ "$state" == other-user ]]; then
       sed -i 's/user != testuser/user != otheruser/' "$login"
       shown="configured for otheruser ($conf)"
-      head="WARN ($shown"
+      head="FAIL ($shown"
       old="rewrite for testuser with: ${old#fix with: }"
     else
       sed -i '/^# lightXDM: GNOME on TTY1/,+3d' "$login"

@@ -975,8 +975,8 @@ Options:
                     equivalent command and --dry-run preview, and asks confirmation before sudo/changes (optional --dry-run)
   --doctor          verify the home directory (an unset, missing or non-directory $HOME, or a symlinked one root alone
                     does not control, fails, as the installer refuses it),
-                    post-install session launcher, shell hooks, PAM keyring/GNOME rules (warning on another user or a
-                    current-user GNOME block left on a non-GNOME desktop, stale-non-gnome), default keyring/wallet, .pacnew drift,
+                    post-install session launcher, shell hooks, PAM keyring/GNOME rules (fails if a required GNOME block
+                    names another user, warns on stale-non-gnome), default keyring/wallet, .pacnew drift,
                     console keymap vs desktop layout, system locale, running kernel modules, NVIDIA modesetting for Wayland,
                     and systemd boot health without sudo or changes, with fix commands (use alone, or with --json)
   --recover         restore broken or paused home session dotfiles from validated templates without sudo or
@@ -986,8 +986,8 @@ Options:
                     and crash-loop attempt counters without sudo or rewriting home dotfiles (optional --dry-run)
   --fix             automatically diagnose and repair broken home dotfiles, a paused TTY1 auto-start (lifted without
                     rewriting dotfiles that pass their checks), missing non-bash shell hooks,
-                    missing/partial PAM keyring or GNOME rules (and remove a stale-non-gnome current-user GNOME block left
-                    on a non-GNOME desktop), masked/disabled getty@tty1.service, and re-enabled display
+                    missing/partial PAM keyring or GNOME rules (rewrite a required GNOME block for the machine login
+                    owner and remove a stale-non-gnome block), masked/disabled getty@tty1.service, and re-enabled display
                     managers; preserves valid user-edited templates, elevates with sudo only when system
                     state needs repair or inspection, and re-runs --doctor
                     (optional --dry-run, --non-interactive, and --de <id>)

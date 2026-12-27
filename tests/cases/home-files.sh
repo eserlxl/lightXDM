@@ -4328,12 +4328,16 @@ fx_login="$fix_etc/pam.d/login"
 fx_conf="$fix_etc/lightxdm/gnome-session-type.conf"
 printf '# Local session policy\nsession optional pam_umask.so umask=0027' >>"$fx_login"
 cp "$fx_login" "$fix_dir/gnome-login"
-for fx_case in empty wrong shell-assignment overridden late-include late-systemd late-at-include; do
+for fx_case in other-user empty wrong shell-assignment overridden late-include late-systemd late-at-include; do
   cp "$REPO_ROOT/pam/gnome-session-type.conf" "$fx_conf"
   cp "$fix_dir/gnome-login" "$fix_dir/expected-login"
   cp "$fix_dir/expected-login" "$fx_login"
   fx_detail=XDG_SESSION_TYPE
   case "$fx_case" in
+    other-user)
+      sed -i 's/user != testuser/user != otheruser/' "$fx_login"
+      fx_detail='configured for otheruser'
+      ;;
     empty) : >"$fx_conf" ;;
     wrong) printf '# XDG_SESSION_TYPE DEFAULT=wayland\nXDG_SESSION_TYPE DEFAULT=x11\n' >"$fx_conf" ;;
     shell-assignment) printf 'XDG_SESSION_TYPE=wayland\n' >"$fx_conf" ;;
