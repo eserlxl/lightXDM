@@ -1195,11 +1195,16 @@ for old_hook_shell in zsh fish; do
   for old_hook_case in guide own none snippet managed; do
     rm -rf "$old_hook_home/.config/lightxdm"
     if [[ "$old_hook_case" == managed ]]; then
-      printf '%s\n' "$SHELL_HOOK_BEGIN" 'exec startx' "$SHELL_HOOK_END" >"$old_hook_home/$old_hook_file"
-      if ! old_hook_out="$(old_hook_run --crash-window 60 --dry-run)" ||
-        [[ "$old_hook_out" != *"To get the current start block, run: $CMD_INSTALL --setup-shell $old_hook_shell"* ]]; then
-        old_hook_report+=" [$old_hook_shell old managed block: $old_hook_out]"
-      fi
+      # --setup-shell replaces its own old block, but refuses one that has lost its end.
+      for old_hook_end in "" "$SHELL_HOOK_END"; do
+        printf '%s\n' "$SHELL_HOOK_BEGIN" 'exec startx' ${old_hook_end:+"$old_hook_end"} >"$old_hook_home/$old_hook_file"
+        old_hook_note="run: $CMD_INSTALL --setup-shell $old_hook_shell"
+        [[ -n "$old_hook_end" ]] || old_hook_note="remove the start block there, then $old_hook_note"
+        if ! old_hook_out="$(old_hook_run --crash-window 60 --dry-run)" ||
+          [[ "$old_hook_out" != *"To get the current start block, $old_hook_note"* ]]; then
+          old_hook_report+=" [$old_hook_shell old managed block, end '$old_hook_end': $old_hook_out]"
+        fi
+      done
       old_hook_run --setup-shell "$old_hook_shell" >/dev/null || old_hook_report+=" [$old_hook_shell --setup-shell failed]"
     else
       cp -- "$old_hook_home/blocks/$old_hook_shell.$old_hook_case" "$old_hook_home/$old_hook_file"

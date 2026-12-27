@@ -672,7 +672,7 @@ login_file_lacks_setting() {
     # lightXDM writes no zsh or fish file unasked: one that starts nothing has nothing to remove.
     shell_has_tty1_hook "$SHELL_HOOK_STATUS_KIND" || [[ $? -eq 2 ]] || return 1
     local remove="remove the start block there, then "
-    grep -Fxq -- "$SHELL_HOOK_BEGIN" "$SHELL_HOOK_STATUS_PATH" && remove=""
+    [[ "$SHELL_HOOK_STATUS_STATE" != managed ]] || remove=""
     remedy="$(shell_hook_link_remedy)" ||
       remedy="${remove}run: $install_cmd --setup-shell $SHELL_HOOK_STATUS_KIND"
   fi
