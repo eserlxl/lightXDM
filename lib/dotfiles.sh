@@ -243,9 +243,9 @@ start_script_de() {
 }
 
 # Whether home dotfile $1 is a start script that lightXDM installed from a template of the user that is gone, so that no
-# other file has its text. It counts as an older version of the saved desktop's template while both name the same desktop.
+# other file has its text. When neither script names a desktop, the session command identifies it.
 is_last_start_script() {
-  local rel sum file saved_de
+  local rel sum file saved_de installed saved
   rel="$(_home_relpath "$1")"
   [[ "$rel" == .xinitrc || "$rel" == .wayland-session ]] && [[ -f "$1" && ! -L "$1" && -r "$1" ]] || return 1
   sum="$(recorded_dotfile_sum "$1")"
@@ -257,7 +257,17 @@ is_last_start_script() {
   file="$HOME/.config/lightxdm/$rel-$saved_de"
   # An empty or unreadable file, a folder or a link to the script in its place says nothing about the script.
   [[ -f "$file" && -r "$file" && -s "$file" && ! "$file" -ef "$1" ]] || return 0
-  [[ "$(start_script_de "$1")" != "$(start_script_de "$file")" ]]
+  installed="$(start_script_de "$1")" saved="$(start_script_de "$file")"
+  if [[ -z "$installed$saved" ]]; then
+    installed="$(template_session_exec "$1")" saved="$(template_session_exec "$file")"
+    # Without an exec line nothing shows that both scripts start the same session.
+    [[ -n "$installed" && -n "$saved" ]] || return 0
+    # A # inside quotes starts no comment.
+    if [[ "$installed$saved" != *[\"\'\\]* ]]; then
+      installed="${installed%%[[:blank:]]#*}" saved="${saved%%[[:blank:]]#*}"
+    fi
+  fi
+  [[ "$installed" != "$saved" ]]
 }
 
 # Load a regular record into the caller's empty array $2. mapfile alone takes a read error for the end of the file, so cat

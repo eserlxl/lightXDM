@@ -508,10 +508,19 @@ fi
 # copy, or into none while the backup of the user's original or an earlier copy holds it. The template of the saved desktop
 # says nothing about a script that names another desktop, as after --recover --de dwm, and neither does a link to the script,
 # a folder or an empty file in its place.
-for rec_way in update accept backed-up copied other-desktop linked saved-linked saved-folder saved-empty; do
+for rec_way in update accept backed-up copied other-desktop other-command quoted-hash no-exec linked \
+  saved-linked saved-folder saved-empty; do
   rec_home="$rec_dir/home_last_$rec_way"
+  rec_expected="$REPO_ROOT/dotfiles/.xinitrc-xfce"
+  rec_start="exec startxfce4 # mine" rec_other=""
+  case "$rec_way" in
+    other-command) rec_other="exec dwm # mine" ;;
+    quoted-hash) rec_start='exec env TITLE="Desk #1" i3' rec_other='exec env TITLE="Desk #2" dwm' ;;
+    no-exec) rec_start=startxfce4 rec_other=dwm ;;
+  esac
+  [[ -z "$rec_other" ]] || rec_expected="$rec_home/.config/lightxdm/.xinitrc-xfce"
   mkdir -p "$rec_home/.config/lightxdm"
-  printf '#!/bin/sh\nexec startxfce4 # mine\n' >"$rec_home/.config/lightxdm/.xinitrc-xfce"
+  printf '#!/bin/sh\n%s\n' "$rec_start" >"$rec_home/.config/lightxdm/.xinitrc-xfce"
   [[ "$rec_way" != backed-up ]] || cp "$rec_home/.config/lightxdm/.xinitrc-xfce" "$rec_home/.xinitrc"
   status=0
   output="$(
@@ -535,6 +544,10 @@ for rec_way in update accept backed-up copied other-desktop linked saved-linked 
       printf '#!/bin/sh\nexport DESKTOP_SESSION=xfce\nexport DESKTOP_SESSION=dwm\nexec dwm # mine\n' \
         >"$HOME/.config/lightxdm/.xinitrc-dwm"
       copy_dotfiles dwm && mv "$HOME/.config/lightxdm/.xinitrc-dwm" "$HOME/mine" || exit 1
+    elif [[ -n "$rec_other" ]]; then
+      mv "$HOME/mine" "$rec_expected" || exit 1
+      printf '#!/bin/sh\n%s\n' "$rec_other" >"$HOME/.config/lightxdm/.xinitrc-dwm"
+      copy_dotfiles dwm && mv "$HOME/.config/lightxdm/.xinitrc-dwm" "$HOME/mine" || exit 1
     fi
     if [[ "$rec_way" == accept ]]; then
       cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$HOME/.xinitrc.lightxdm-new"
@@ -546,7 +559,7 @@ for rec_way in update accept backed-up copied other-desktop linked saved-linked 
     fi
   )" || status=$?
   case "$rec_way" in
-    update | other-desktop)
+    update | other-desktop | other-command | quoted-hash | no-exec)
       rec_want="Save edited $rec_home/.xinitrc to $rec_home/.xinitrc.lightxdm-edited" rec_copy=.xinitrc.lightxdm-edited
       ;;
     copied) rec_want="" rec_copy=.xinitrc.lightxdm-edited ;;
@@ -560,7 +573,7 @@ for rec_way in update accept backed-up copied other-desktop linked saved-linked 
   esac
   rec_copies="$(cd "$rec_home" && compgen -G '.*.lightxdm[-.][eb]*')" || true
   if [[ $status -eq 0 && "$output" == *"$rec_want"* && "$rec_copies" == "$rec_copy" ]] &&
-    cmp -s "$rec_home/$rec_copy" "$rec_home/mine" && cmp -s "$rec_home/.xinitrc" "$REPO_ROOT/dotfiles/.xinitrc-xfce"; then
+    cmp -s "$rec_home/$rec_copy" "$rec_home/mine" && cmp -s "$rec_home/.xinitrc" "$rec_expected"; then
     pass "the last copy of a deleted template is in one saved file after new text took its place ($rec_way)"
   else
     fail "last copy of a deleted template, $rec_way (status=$status, copies=$rec_copies, output=$output)"
