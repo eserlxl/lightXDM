@@ -2413,7 +2413,7 @@ if comp_zsh_path="$(command -v zsh)"; then
     "$comp_zsh_path" -f -c "$comp_zsh_load"'
       words=(./lightxdm-install --); CURRENT=2
       printf "path:%s\n" "$(_lightxdm)"
-      PATH=".:$PATH"
+      PATH=.
       words=(lightxdm-install --); CURRENT=2
       printf "relpath:%s\n" "$(_lightxdm)"
     '

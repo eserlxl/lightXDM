@@ -17,8 +17,7 @@ _lightxdm() {
   fi
 
   # Run only one of the four launchers, found on PATH at an absolute path. Completion fires for a typed path
-  # whose last part matches (./x/lightxdm-install) and $commands follows a relative PATH entry such as ".", so
-  # either could run an untrusted file at TAB.
+  # whose last part matches (./x/lightxdm-install), which could run an untrusted file at TAB.
   case "$cmd" in
     lightxdm-install | lightxdm-update | lightxdm-uninstall | lightxdm-autologin) ;;
     *) return 0 ;;
