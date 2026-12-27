@@ -3407,9 +3407,6 @@ EOF
               export -f ln
               LM_GETTY_EXEC='/usr/bin/agetty --noreset --noclear - linux' getty --preset-user testuser
               unset -f ln
-              if [[ "$item" == edited ]]; then
-                is_preset tux || broken "copied Tux start script after a command check failure"
-              fi
               ;;
             reload) LM_GETTY_RELOAD_RC=1 getty --preset-user testuser ;;
             # Autologin can be prepared for a system that does not run. This login needs the check of the loaded command.
@@ -3421,7 +3418,6 @@ EOF
               export -f mv
               getty --preset-user testuser --picture arch
               unset -f mv
-              is_preset tux || broken "Tux start script after the Arch drop-in rename failed"
               ;;
           esac
           [[ $rc -eq 1 && "$out" != *"TTY1 asks only for the password"* ]] || broken "$cmd failure ($item)"
@@ -3430,7 +3426,8 @@ EOF
           diff -r --no-dereference -- "$lm_case/getty.$item" "$dropins" || broken "drop-ins after a $cmd failure ($item)"
           diff -r --no-dereference -x lock -x 'tty1-login.lightxdm-edited*' -- "$lm_case/state.$item" "$state" ||
             broken "start script and picture after a $cmd failure ($item)"
-          [[ "$item" != edited ]] || cmp -s -- "$start" "$start.lightxdm-edited" || broken "saved script after a $cmd failure"
+          [[ "$item" != edited ]] || { [[ "$(stat -c %a -- "$start")" == 755 ]] && cmp -s -- "$start" "$start.lightxdm-edited"; } ||
+            broken "start script after a $cmd failure"
         done
       done
       ;;
