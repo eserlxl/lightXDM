@@ -345,7 +345,7 @@ rec_dir="$TMP_DIR/recorded_dotfiles_case"
 mkdir -p "$rec_dir"
 
 # Write as the desktop user, then preview and run home cleanup from a different directory and login environment.
-for state_case in relative remembered supplied; do
+for state_case in relative remembered remembered-no-newline supplied; do
   if (
     state_fixture="$rec_dir/state_$state_case"
     export HOME="$state_fixture/home" TARGET_HOME="$state_fixture/home" MACHINE_OWNER_FILE="$state_fixture/no-owner"
@@ -366,7 +366,10 @@ for state_case in relative remembered supplied; do
     cd "$state_fixture/read" || exit 1
     read_install_choices && [[ "$SAVED_CHOICES_DE" == i3 ]] || exit 1
     case "$state_case" in
-      remembered)
+      remembered|remembered-no-newline)
+        if [[ "$state_case" == remembered-no-newline ]]; then
+          printf '%s' "$(<"$state/installed-dotfiles")" >"$state/installed-dotfiles" || exit 1
+        fi
         mkdir "$state/unrelated"
         printf 'keep\n' >"$state/unrelated/file"
         unset XDG_STATE_HOME
@@ -391,7 +394,7 @@ PY
       _ "$REPO_ROOT" >/dev/null || exit 1
     [[ ! -e "$HOME/.bash_profile" && ! -e "$HOME/.bash_profile.lightxdm-edited" && ! -e "$HOME/.lightxdm-state-home" &&
       "$(<"$HOME/custom zsh/.zprofile")" == '# keep my profile' && ! -e relative ]] || exit 1
-    if [[ "$state_case" == remembered ]]; then
+    if [[ "$state_case" == remembered* ]]; then
       [[ "$(<"$state/unrelated/file")" == keep && ! -e "$state/installed-dotfiles" && ! -e "$state/install-choices" &&
         ! -e "$state/startx-attempts" && ! -e "$state/installed-shell-hooks" ]]
     else

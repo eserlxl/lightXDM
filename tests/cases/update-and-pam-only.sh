@@ -632,7 +632,7 @@ done
 printf '%s\n' '# what an older lightXDM wrote' >"$upd_home/.bash_profile"
 upd_old="$(sha256sum <"$upd_home/.bash_profile")"
 grep -v -F -- '  .bash_profile' "$upd_record" >"$upd_record.tmp" || true
-printf '%s  .bash_profile\n' "${upd_old%% *}" >>"$upd_record.tmp"
+printf '%s  .bash_profile' "${upd_old%% *}" >>"$upd_record.tmp"
 mv -- "$upd_record.tmp" "$upd_record"
 cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$upd_home/.bash_profile.lightxdm-new"
 printf '%s\n' '# a line the user wrote' >>"$upd_home/.xinitrc"
@@ -654,7 +654,8 @@ for upd_line in "Dotfile: $upd_home/.bash_profile" \
   grep -Fqx -- "$upd_line" <<<"$upd_preview" || upd_report+=" [preview lacks: $upd_line]"
 done
 upd_log="$(upd_dotfiles update)" || upd_report+=" [update failed: $upd_log]"
-cmp -s "$upd_home/.bash_profile" "$REPO_ROOT/dotfiles/.bash_profile" || upd_report+=" [older copy not refreshed]"
+cmp -s "$upd_home/.bash_profile" "$REPO_ROOT/dotfiles/.bash_profile" ||
+  upd_report+=" [older .bash_profile not refreshed with no final newline in the record]"
 [[ ! -e "$upd_home/.bash_profile.lightxdm-new" ]] || upd_report+=" [stale .lightxdm-new kept]"
 cmp -s "$upd_home/.xinitrc" "$TMP_DIR/update_dotfiles_xinitrc" || upd_report+=" [edited .xinitrc changed]"
 if ! cmp -s "$upd_home/.xinitrc.lightxdm-new" "$REPO_ROOT/dotfiles/.xinitrc-xfce" ||

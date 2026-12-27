@@ -894,8 +894,8 @@ run_setup_shell_cmd --setup-shell fish >/dev/null 2>&1 || ss_rm_ok=0
 mkdir -p "$setup_shell_home/.config/zsh" "$setup_shell_home/.xdg-cfg/fish"
 printf '# keep custom zsh\n' >"$setup_shell_home/.config/zsh/.zprofile"
 chmod 640 "$setup_shell_home/.config/zsh/.zprofile"
-ZDOTDIR="$setup_shell_home/.config/zsh" run_setup_shell_cmd --setup-shell zsh >/dev/null 2>&1 || ss_rm_ok=0
 XDG_CONFIG_HOME="$setup_shell_home/.xdg-cfg" run_setup_shell_cmd --setup-shell fish >/dev/null 2>&1 || ss_rm_ok=0
+ZDOTDIR="$setup_shell_home/.config/zsh" run_setup_shell_cmd --setup-shell zsh >/dev/null 2>&1 || ss_rm_ok=0
 ss_rm_hooks_rec="$setup_shell_state/lightxdm/installed-shell-hooks"
 
 zprof_pre_dry_sha="$(sha256sum <"$setup_shell_home/.zprofile")"
@@ -922,6 +922,8 @@ if [[ $ss_rm_rc -ne 0 || -s "$setup_shell_sudo_log" ||
   ss_rm_report+=" dry-all rc=$ss_rm_rc out=[$ss_rm_out];"
 fi
 
+# A hand-edited record can end at the last character of the custom zsh path.
+printf '%s' "$(<"$ss_rm_hooks_rec")" >"$ss_rm_hooks_rec"
 ss_rm_rc=0
 ss_rm_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_rc=$?
 zprof_rm_mode="$(stat -c '%a' "$setup_shell_home/.zprofile" 2>/dev/null || true)"
@@ -935,7 +937,7 @@ if [[ $ss_rm_rc -ne 0 || -s "$setup_shell_sudo_log" ||
   -e "$setup_shell_home/.xdg-cfg/fish/config.fish" ||
   -e "$ss_rm_hooks_rec" ]]; then
   ss_rm_ok=0
-  ss_rm_report+=" live-all rc=$ss_rm_rc zmode=$zprof_rm_mode czmode=$czsh_rm_mode out=[$ss_rm_out];"
+  ss_rm_report+=" custom zsh record without final newline rc=$ss_rm_rc modes=$zprof_rm_mode/$czsh_rm_mode out=[$ss_rm_out];"
 fi
 
 # 3. Fish file with surrounding user lines stays byte-identical, while unmanaged zsh trigger is left untouched

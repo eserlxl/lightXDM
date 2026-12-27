@@ -597,16 +597,20 @@ fi
 exit 2
 EOF
 chmod +x "$status_getent_bin/getent"
-for status_case in disabled missing enabled enabled-equals enabled-short legacy both foreign foreign-equals foreign-short foreign-reset bare-flag later kwallet gnome commented reset keyring-disabled foreign-keyring reset-legacy account-missing account-renamed account-nologin account-uid0 account-rc3; do
+for status_case in disabled missing enabled enabled-no-newline enabled-equals enabled-short legacy both foreign \
+  foreign-equals foreign-short foreign-reset bare-flag later kwallet gnome commented reset keyring-disabled \
+  foreign-keyring reset-legacy account-missing account-renamed account-nologin account-uid0 account-rc3; do
   rm -rf "$status_dir"
   mkdir -p "$status_dir/getty.d"
   printf '# PAM login\n' >"$status_dir/login"
   expected_status="disabled"
   status_getent_mode="valid"
   case "$status_case" in
-    enabled|both|later|kwallet|gnome|commented|reset|reset-legacy|account-missing|account-renamed|account-nologin|account-uid0|account-rc3)
+    enabled|enabled-no-newline|both|later|kwallet|gnome|commented|reset|reset-legacy|account-*)
       # shellcheck disable=SC2016  # $TERM is literal systemd syntax
-      printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I $TERM\n' >"$status_dir/getty.d/lightxdm-autologin.conf"
+      printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I $TERM' \
+        >"$status_dir/getty.d/lightxdm-autologin.conf"
+      [[ "$status_case" == enabled-no-newline ]] || printf '\n' >>"$status_dir/getty.d/lightxdm-autologin.conf"
       expected_status="enabled for testuser ($status_dir/getty.d/lightxdm-autologin.conf)"
       ;;
     enabled-equals)

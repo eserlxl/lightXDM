@@ -3281,7 +3281,7 @@ PY
   printf '[Autologin]\nUser=otheruser\n' >"$sddm_dir2/05-override.conf"
   assert_dm_none "sddm-second-dir-wins" sddm.service SDDM_CONF_DIRS="$sddm_dir $sddm_dir2" SDDM_CONF="$sddm_file" || return 1
 
-  printf '[Autologin]\nUser=testuser\n' >"$sddm_file"
+  printf '[Autologin]\nUser=testuser' >"$sddm_file"
   assert_dm_match "sddm-conf-overrides-dirs" sddm SDDM_CONF_DIRS="$sddm_dir $sddm_dir2" SDDM_CONF="$sddm_file" || return 1
 
   printf '[Autologin]\nUser=\n' >"$sddm_file"
