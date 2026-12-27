@@ -966,16 +966,20 @@ if [[ $ss_rm_rc -ne 0 || "$ss_rm_out" != *"would remove managed lightXDM block f
   ss_rm_report+=" fish-dry-unm rc=$ss_rm_rc out=[$ss_rm_out];"
 fi
 
+# Moving the default fish folder leaves no recorded path to the new location.
+ss_moved_config="$setup_shell_home/.xdg-cfg"
+mkdir -p "$ss_moved_config"
+mv -- "$setup_shell_home/.config/fish" "$ss_moved_config/"
 ss_rm_rc=0
-ss_rm_out="$(run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_rc=$?
-fish_rm_mode="$(stat -c '%a' "$setup_shell_home/.config/fish/config.fish" 2>/dev/null || true)"
+ss_rm_out="$(XDG_CONFIG_HOME="$ss_moved_config" run_setup_shell_cmd --setup-shell remove 2>&1)" || ss_rm_rc=$?
+fish_rm_mode="$(stat -c '%a' "$ss_moved_config/fish/config.fish" 2>/dev/null || true)"
 if [[ $ss_rm_rc -ne 0 || -s "$setup_shell_sudo_log" ||
-  ! -f "$setup_shell_home/.config/fish/config.fish" || "$fish_rm_mode" != "640" ||
-  "$(sha256sum <"$setup_shell_home/.config/fish/config.fish")" != "$fish_orig_sha" ||
+  ! -f "$ss_moved_config/fish/config.fish" || "$fish_rm_mode" != "640" ||
+  "$(sha256sum <"$ss_moved_config/fish/config.fish")" != "$fish_orig_sha" ||
   "$(sha256sum <"$setup_shell_home/.zprofile")" != "$zprof_unm_sha" ||
   "$(stat -c '%a' "$setup_shell_home/.zprofile" 2>/dev/null || true)" != "600" ]]; then
   ss_rm_ok=0
-  ss_rm_report+=" fish-live-unm rc=$ss_rm_rc fmode=$fish_rm_mode out=[$ss_rm_out];"
+  ss_rm_report+=" moved fish config rc=$ss_rm_rc fmode=$fish_rm_mode out=[$ss_rm_out];"
 fi
 
 # Rerunning when only unmanaged trigger remains is a clean no-op
@@ -989,8 +993,12 @@ fi
 
 # 4. Partial record cleanup drops only removed paths and ignores unsafe record entries
 reset_setup_shell_fixture
-mkdir -p "$setup_shell_home/.config/zsh" "$setup_shell_home/.config/other"
+mkdir -p "$setup_shell_home/.config/zsh" "$setup_shell_home/.config/other" "$setup_shell_state/lightxdm"
+# Once the old record is gone, removal depends on repeat setup recording the unchanged hook.
+SETUP_SHELL_STATE="$setup_shell_home/.local/state" ZDOTDIR="$setup_shell_home/.config/zsh" \
+  run_setup_shell_cmd --setup-shell zsh >/dev/null 2>&1 || ss_rm_ok=0
 ZDOTDIR="$setup_shell_home/.config/zsh" run_setup_shell_cmd --setup-shell zsh >/dev/null 2>&1 || ss_rm_ok=0
+rm -f -- "$setup_shell_home/.local/state/lightxdm/installed-shell-hooks"
 printf 'exec startx\n' >"$setup_shell_home/.config/other/unmanaged.zsh"
 printf 'sentinel\n' >"$setup_shell_dir/escape_rm"
 printf '.config/other/unmanaged.zsh\n../escape_rm\n' >>"$ss_rm_hooks_rec"
@@ -1003,7 +1011,7 @@ if [[ $ss_rm_rc -ne 0 || -e "$setup_shell_home/.config/zsh/.zprofile" ||
   grep -Fxq ".config/zsh/.zprofile" "$ss_rm_hooks_rec" ||
   ! grep -Fxq ".config/other/unmanaged.zsh" "$ss_rm_hooks_rec"; then
   ss_rm_ok=0
-  ss_rm_report+=" partial-record rc=$ss_rm_rc out=[$ss_rm_out];"
+  ss_rm_report+=" repeated zsh setup in a new state folder rc=$ss_rm_rc out=[$ss_rm_out];"
 fi
 
 # 5. Safety: symlinked file/parent/record, malformed markers abort before writes, bad combos, root check, --help
@@ -1288,6 +1296,8 @@ ss_def_out="$(ss_def_update 1)" || ss_def_report+=" update-dry-rc;"
 ss_def_out="$(ss_def_update 0)" || ss_def_report+=" update-rc;"
 [[ "$ss_def_out" == *"Updated lightXDM shell hook (zsh) in $ss_def_zsh."* ]] &&
   cmp -s -- "$ss_def_zsh" "$setup_shell_dir/def_zsh.current" || ss_def_report+=" update out=[$ss_def_out];"
+grep -Fxq -- '.config/zsh/.zprofile' "$setup_shell_state/lightxdm/installed-shell-hooks" 2>/dev/null ||
+  ss_def_report+=" refreshed zsh hook missing from the selected state folder;"
 if [[ -z "$ss_def_report" ]]; then
   pass "--update refreshes a shell hook that only the default state folder recorded"
 else

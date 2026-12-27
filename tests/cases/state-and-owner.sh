@@ -345,7 +345,7 @@ rec_dir="$TMP_DIR/recorded_dotfiles_case"
 mkdir -p "$rec_dir"
 
 # Write as the desktop user, then preview and run home cleanup from a different directory and login environment.
-for state_case in relative remembered remembered-no-newline supplied; do
+for state_case in relative remembered remembered-no-newline supplied back-to-default remembered-over-env; do
   if (
     state_fixture="$rec_dir/state_$state_case"
     export HOME="$state_fixture/home" TARGET_HOME="$state_fixture/home" MACHINE_OWNER_FILE="$state_fixture/no-owner"
@@ -360,19 +360,30 @@ for state_case in relative remembered remembered-no-newline supplied; do
     printf '# installed older profile\n' >"$HOME/.bash_profile"
     : >"$HOME/.bash_profile.lightxdm.absent"
     printf '# keep my profile\n' >"$ZDOTDIR/.zprofile"
-    save_install_choices i3 1 && record_dotfile "$HOME/.bash_profile" && apply_shell_hook zsh >/dev/null || exit 1
+    if [[ "$state_case" == back-to-default ]]; then
+      save_install_choices xfce 1 && [[ "$(<"$HOME/.lightxdm-state-home")" == "$XDG_STATE_HOME" ]] || exit 1
+      unset XDG_STATE_HOME
+      state="$HOME/.local/state/lightxdm"
+    fi
+    save_install_choices i3 1 || exit 1
+    [[ "$state_case" != back-to-default || ! -e "$HOME/.lightxdm-state-home" ]] || exit 1
+    record_dotfile "$HOME/.bash_profile" && apply_shell_hook zsh >/dev/null || exit 1
     [[ ! -e relative && -f "$state/installed-dotfiles" && -f "$state/installed-shell-hooks" ]] || exit 1
     printf '1\n' >"$state/startx-attempts"
     cd "$state_fixture/read" || exit 1
     read_install_choices && [[ "$SAVED_CHOICES_DE" == i3 ]] || exit 1
     case "$state_case" in
-      remembered|remembered-no-newline)
+      remembered*)
         if [[ "$state_case" == remembered-no-newline ]]; then
           printf '%s' "$(<"$state/installed-dotfiles")" >"$state/installed-dotfiles" || exit 1
         fi
         mkdir "$state/unrelated"
         printf 'keep\n' >"$state/unrelated/file"
-        unset XDG_STATE_HOME
+        if [[ "$state_case" == remembered-over-env ]]; then
+          XDG_STATE_HOME="$HOME/.local/state"
+        else
+          unset XDG_STATE_HOME
+        fi
         ;;
       supplied) rm -f -- "$HOME/.lightxdm-state-home" ;; # Installations predating the locator.
     esac
