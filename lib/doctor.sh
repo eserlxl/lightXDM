@@ -262,6 +262,12 @@ session_log_source() {
   fi
 }
 
+# Whether TTY1 starts ~/.xinitrc through startx, whatever desktop is saved: --recover --de leaves the saved one as it is.
+tty1_starts_xinitrc() {
+  [[ -f "$HOME/.xinitrc" && ! ( -f "$HOME/.wayland-session" && -x "$HOME/.wayland-session" ) ]] &&
+    command -v startx >/dev/null 2>&1
+}
+
 # Print the log of the last TTY1 desktop start from the source this setup writes to,
 # anchored on ~/.config/lightxdm/no-autostart when present, else this boot's last 50 lines.
 # Read-only, needs no sudo, writes nothing, and exits 0 when a log was printed or 1 otherwise.
@@ -292,16 +298,15 @@ run_session_log() {
 
   local de="" template="" expected_mode="" active_launcher=""
   de="$(saved_install_de 2>/dev/null)" || de=""
-  if [[ -f "$HOME/.wayland-session" && -x "$HOME/.wayland-session" ]]; then
+  if tty1_starts_xinitrc; then
+    de=""
+    active_launcher="startx"
+    expected_mode="x11"
+  elif [[ -f "$HOME/.wayland-session" && -x "$HOME/.wayland-session" ]]; then
     active_launcher="$HOME/.wayland-session"
     expected_mode="wayland"
   elif command -v startx >/dev/null 2>&1; then
     active_launcher="startx"
-    # --recover --de leaves the saved desktop as it is, so with a start file for startx its name tells nothing.
-    if [[ -f "$HOME/.xinitrc" ]]; then
-      de=""
-      expected_mode="x11"
-    fi
   fi
   if [[ -z "$expected_mode" && -n "$de" ]] && template="$(xinitrc_template "$de" 2>/dev/null)"; then
     if [[ "${template##*/}" == .wayland-session-* ]]; then
@@ -440,6 +445,11 @@ run_session_log() {
 doctor_check_autostart() {
   # shellcheck disable=SC2034  # session_log_source also sets SESSION_LOG_PATH, which only --session-log reads
   local SESSION_LOG_KIND="" SESSION_LOG_PATH="" SESSION_LOG_USER_JOURNAL=0 pause_user_log="" pause_log_alt=""
+  local de="$de" expected_mode="$expected_mode"
+  if tty1_starts_xinitrc; then
+    de=""
+    expected_mode="x11"
+  fi
   session_log_source "$de" "$active_launcher" "$expected_mode"
   if [[ $SESSION_LOG_USER_JOURNAL -eq 1 ]]; then
     pause_user_log="check journalctl --user -b (-b -1 after a reboot); "

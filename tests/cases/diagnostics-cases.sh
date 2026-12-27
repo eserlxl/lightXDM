@@ -2889,6 +2889,8 @@ EOF
         ;;
       plasma)
         printf 'de=plasma\nno_packages=1\nno_keyring=1\n' >"$home/.local/state/lightxdm/install-choices"
+        # The start file of an earlier X11 desktop stays beside the launcher that TTY1 prefers.
+        cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$home/.xinitrc"
         cp "$REPO_ROOT/dotfiles/.wayland-session-plasma" "$home/.wayland-session"
         chmod 755 "$home/.wayland-session"
         install -m744 "$REPO_ROOT/dotfiles/.gpg-agent-gnome" "$home/.gpg-agent-kwallet"
@@ -3072,6 +3074,18 @@ PY
     stamp_psl_attempts
     want_detail="2 launch attempt(s) in last 30s — session journal capture is off (enable for next start: $CMD_INSTALL --session-journal on)"
     assert_psl_row "recent-$kind-none" "Auto-start status" "warn" 0 "$want_detail" || return 1
+  done
+
+  # After --recover --de xfce, TTY1 starts Xfce although a Wayland desktop is still the saved one.
+  for kind in plasma sway; do
+    setup_psl_fixture "$kind"
+    rm -f -- "$home/.wayland-session"
+    cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$home/.xinitrc"
+    stamp_psl_attempts
+    want_detail="check ~/.local/share/xorg/Xorg.0.log${log_alt} (or enable journal capture for next start: $CMD_INSTALL --session-journal on)"
+    assert_psl_row "recent-$kind-recovered" "Auto-start status" "warn" 1 "2 launch attempt(s) in last 30s — $want_detail" || return 1
+    : >"$home/.config/lightxdm/no-autostart"
+    assert_psl_row "paused-$kind-recovered" "Auto-start pause" "fail" 1 "$pause_head — $want_detail$resume_tail" || return 1
   done
 
   # 3. Refused symlinked HOME appends home_wait to --session-log across all paused and recent branches,
