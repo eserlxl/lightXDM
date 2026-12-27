@@ -400,6 +400,9 @@ def reboot_and_login(qmp, tag, *, autologin=False, preset=False):
         check(f"{tag}: TTY1 login is ready", False, f"getty@tty1 did not report active within {getty_timeout}s")
         return False
     if autologin:
+        # The desktop may already be running when SSH comes back.
+        rc, start, _ = guest("awk '/^btime / {print $2}' /proc/stat", timeout=15)
+        qmp.login_start = int(start) if rc == 0 and start.strip().isdecimal() else None
         return True
     if not poll_ssh(PRESET_PROMPT if preset else LOGIN_PROMPT, getty_end - time.monotonic(), interval=1):
         check(f"{tag}: TTY1 login is ready", False,
@@ -411,6 +414,8 @@ def reboot_and_login(qmp, tag, *, autologin=False, preset=False):
     else:
         qmp.type(USER + "\n")
         time.sleep(3)
+    rc, start, _ = guest("date +%s", timeout=15)
+    qmp.login_start = int(start) if rc == 0 and start.strip().isdecimal() else None
     qmp.type(PASSWORD + "\n")
     log(f"{tag}: typed the TTY1 login")
     return True
@@ -477,6 +482,8 @@ def relogin(qmp, tag):
     time.sleep(3)
     qmp.type(USER + "\n")
     time.sleep(3)
+    rc, start, _ = guest("date +%s", timeout=15)
+    qmp.login_start = int(start) if rc == 0 and start.strip().isdecimal() else None
     qmp.type(PASSWORD + "\n")
     log(f"{tag}: typed the TTY1 login")
     return True
@@ -757,16 +764,19 @@ def session_checks(tag, qmp, *, autologin=False):
         check(f"{tag}: no Xorg server (Xwayland only)", xorg_rc == 1, f"rc={xorg_rc}")
         # The helper runs before the compositor; the autostart entry must refresh gpg-agent's
         # startup display from inside the session so SSH passphrase prompts reach the desktop.
-        env = ""
         for _ in range(6):
-            _, env, _ = ssh(f"su - {USER} -s /bin/bash -c "
-                            "\"gpg-connect-agent --no-autostart 'GETINFO std_startup_env' /bye\"")
-            if "WAYLAND_DISPLAY=" in env:
+            display_rc, display, _ = run_in_session("printenv WAYLAND_DISPLAY")
+            display = display.strip()
+            rc, env, _ = ssh(f"su - {USER} -s /bin/bash -c "
+                             "\"gpg-connect-agent --no-autostart 'GETINFO std_startup_env' /bye\"")
+            entries = (line.removeprefix("D ") for line in env.replace("\0", "\n").splitlines())
+            matches = display_rc == rc == 0 and display != "" and f"WAYLAND_DISPLAY={display}" in entries
+            if matches:
                 break
             time.sleep(5)
         # gpg-connect-agent separates entries with NUL bytes; keep the failure detail text-only.
-        check(f"{tag}: gpg-agent startup env has the session WAYLAND_DISPLAY", "WAYLAND_DISPLAY=" in env,
-              env.replace("\0", " ").strip())
+        check(f"{tag}: gpg-agent startup env has the session WAYLAND_DISPLAY", matches,
+              f"session {display!r}, " + env.replace("\0", " ").strip())
     else:
         check(f"{tag}: Xorg server runs", xorg_rc == 0, f"rc={xorg_rc}")
     time.sleep(15)
@@ -856,7 +866,9 @@ def session_checks(tag, qmp, *, autologin=False):
     # too: a reboot lies between them, or for +relogin the first login's fixed waits here (15 s, the 8 s polkit probe,
     # 2 s) and the typing of the second (6 s). The pause that ends +recovery's crash loop removes the file.
     rc, starts, err = guest(f"su - {USER} -s /bin/bash -c 'cat ~/.local/state/lightxdm/startx-attempts'", timeout=60)
-    check(f"{tag}: the session started once", rc == 0 and len(starts.splitlines()) == 1,
+    start = starts.removesuffix("\n")
+    check(f"{tag}: the session started once", rc == 0 and start.isascii() and start.isdecimal() and len(start) <= 18
+          and qmp.login_start is not None and int(start) >= qmp.login_start,
           f"rc={rc}, {' '.join((starts + err).split())}")
     time.sleep(2)
     qmp.checked_cmd("screendump", filename=os.path.join(RUN, f"{tag}.png"), format="png")
@@ -1400,7 +1412,8 @@ def run_vm(port_lock):
                   rc == 0 and "run: lightxdm-install" in out, out[-400:])
             rc, out, err = ssh("pacman -U --noconfirm /root/lightxdm.pkg.tar.zst 2>&1", timeout=600)
             check("reinstalling lightxdm prints the post_upgrade note",
-                  rc == 0 and "--set-owner <user>" in out and "run lightxdm-update" in out, out[-400:])
+                  rc == 0 and "The update asks only while there is no owner record" in out
+                  and "--set-owner <user>" in out and "run lightxdm-update" in out, out[-400:])
         else:
             copied, detail = copy_working_tree()
             check("working tree copied into the VM", copied, detail)
@@ -1562,18 +1575,19 @@ def run_vm(port_lock):
                 if attempt == "hand-edit-after-merge":
                     # The command the note names puts lightXDM's PAM lines back and changes nothing else.
                     choices = f"/home/{USER}/.local/state/lightxdm/install-choices"
-                    _, choices_before, _ = ssh(f"sha256sum < {choices}")
+                    before_rc, choices_before, _ = ssh(f"sha256sum < {choices}")
                     rc, out, err = ssh(f"su - {USER} -s /bin/bash -c "
                                        f"'lightxdm-install --pam-only --de {TARGET}' 2>&1", timeout=600)
                     with open(os.path.join(RUN, "pam-only.log"), "w") as f:
                         f.write(out + err)
                     _, lines, _ = ssh("grep -cE '^(auth +[[]default=ignore]|session +optional) +pam_(gnome_keyring|kwallet5)[.]so' /etc/pam.d/login")
                     _, blocks, _ = ssh("grep -c 'lightXDM: GNOME on TTY1' /etc/pam.d/login")
-                    _, choices_after, _ = ssh(f"sha256sum < {choices}")
+                    after_rc, choices_after, _ = ssh(f"sha256sum < {choices}")
                     _, session_now, _ = ssh(f"sha256sum < {session_path}")
                     check("lightxdm-install --pam-only puts lightXDM's PAM lines back and changes nothing else",
                           rc == 0 and lines.strip() == "2" and blocks.strip() == ("1" if TARGET == "gnome" else "0")
-                          and choices_after == choices_before and session_now.strip() == session_sum,
+                          and before_rc == after_rc == 0 and choices_after == choices_before
+                          and session_now.strip() == session_sum,
                           out[-400:])
                     break
                 # A pacdiff merge that takes util-linux's login.pacnew drops every lightXDM line and writes the file

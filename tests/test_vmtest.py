@@ -117,6 +117,8 @@ class _FakeSession:
         return (0, "", "")
 
     def run_in_session(self, cmd, timeout=600):
+        if cmd == "printenv WAYLAND_DISPLAY" and self.session_type == "wayland":
+            return (0, self.value + "\n", "")
         option = cmd.removeprefix(f"{vmtest.INSTALLER} --verify-session")
         in_sync = self.manager.get(self.var) == self.value
         repair = f"dbus-update-activation-environment --systemd {self.var}"
@@ -159,7 +161,8 @@ def _doctor_reply(cmd, desktop):
     raise AssertionError(f"unexpected --doctor cmd: {cmd}")
 
 
-ONE_START = (0, "1766500000\n", "")  # the attempt counter after a healthy login
+LOGIN_START = 1766500000
+ONE_START = (0, f"{LOGIN_START}\n", "")  # the attempt counter after a healthy login
 
 
 def _session_replies(session):
@@ -170,7 +173,7 @@ def _session_replies(session):
         "loginctl list-sessions": (0, "TTY=tty1\nService=login\nActive=yes\n", ""),
         f"grep -x XDG_SESSION_TYPE={session.session_type}": (0, "", ""),
         "pgrep -x Xorg": (1, "", "") if wayland else (0, "99\n", ""),
-        **({"gpg-connect-agent": (0, "WAYLAND_DISPLAY=wayland-0\n", "")} if wayland else {}),
+        **({"gpg-connect-agent": (0, "D DISPLAY=:1\0\nD WAYLAND_DISPLAY=wayland-0\0\nOK\n", "")} if wayland else {}),
         **({"ksecretd --pam-login": (0, "42\n", "")} if plasma else {}),
         "org.freedesktop.Secret.Collection Locked": (0, "b false\n", ""),
         f"--check-keyring {backend}": (0, f"collection '{collection}' is unlocked\n", ""),
@@ -596,7 +599,9 @@ def _package_guest(desktop, answers=None):
         if not state["installed"]:
             state["installed"] = True
             return (0, "==> After install, run: lightxdm-install\n", "")
-        return (0, "==> If you set up lightXDM before this version, run sudo lightxdm-install --set-owner <user> once.\n"
+        return (0, "==> The update asks only while there is no owner record (/etc/lightxdm/owner-uid). "
+                   "Until there is one, it leaves PAM unchanged and sudo lightxdm-uninstall stops. "
+                   "sudo lightxdm-install --set-owner <user> records the owner without an update.\n"
                    "==> Each configured user can run lightxdm-update to refresh their home files.\n", "")
 
     def update(cmd, stdin):
@@ -1586,12 +1591,15 @@ class VmPhaseHelpersTests(unittest.TestCase):
             (0, "active\n", ""),
             (1, "", ""),  # the unit is active before agetty runs
             (0, "812\n", ""),
+            (0, "1766499999\n", ""),
         ]
         with mock.patch("vmtest.ssh", side_effect=ssh_replies) as ssh_mock, \
                 mock.patch("vmtest.time.time", side_effect=[0.0, 1.0, 2.0, 3.0, 4.0]), \
                 _stub_clock():
             self.assertTrue(vmtest.reboot_and_login(qmp, "login1"))
         self.assertEqual(ssh_mock.call_count, len(ssh_replies))
+        self.assertEqual(ssh_mock.call_args.args, ("date +%s",))
+        self.assertEqual(qmp.login_start, 1766499999)
         self.assertEqual(vmtest.results[-1], "PASS: xfce: login1: VM back after reboot")
         self.assertEqual(
             qmp.type.call_args_list,
@@ -1602,9 +1610,10 @@ class VmPhaseHelpersTests(unittest.TestCase):
         qmp.reset_mock()
         with mock.patch(
             "vmtest.ssh",
-            side_effect=[(0, "boot-2\n", ""), (0, "", ""), (0, "boot-3\n", ""), (0, "active\n", "")],
+            side_effect=[(0, "boot-2\n", ""), (0, "", ""), (0, "boot-3\n", ""), (0, "active\n", ""), ONE_START],
         ), mock.patch("vmtest.time.time", side_effect=[10.0, 11.0]), _stub_clock():
             self.assertTrue(vmtest.reboot_and_login(qmp, "login1", autologin=True))
+        self.assertEqual(qmp.login_start, LOGIN_START)
         qmp.type.assert_not_called()
 
     def test_preset_user_login_types_only_the_password_once_login_runs(self):
@@ -1618,6 +1627,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
                     "systemctl reboot": (0, "", ""),
                     "systemctl is-active getty@tty1": (0, "active\n", ""),
                     "pgrep -x -t tty1 login": (prompt, "", ""),
+                    "date +%s": ONE_START,
                 })
                 with mock.patch("vmtest.ssh", guest), _stub_clock():
                     self.assertEqual(vmtest.reboot_and_login(qmp, "preset-user", preset=True), prompt == 0)
@@ -1722,12 +1732,15 @@ class VmPhaseHelpersTests(unittest.TestCase):
                 return (0, "812\n", "")
             if "ps -u " in cmd:
                 return (0, "gpg-agent\n", "")
+            if cmd == "date +%s":
+                return ONE_START
             raise AssertionError(f"unexpected ssh cmd: {cmd}")
 
         with mock.patch("vmtest.ssh", side_effect=plasma_ssh), \
                 mock.patch("vmtest.time.monotonic", side_effect=[0.0, 1.0, 2.0, 3.0]), \
                 mock.patch("vmtest.time.sleep"):
             self.assertTrue(vmtest.relogin(qmp, "relogin"))
+        self.assertEqual(qmp.login_start, LOGIN_START)
         self.assertTrue(any("org.kde.Shutdown logout" in c for c in seen_cmds))
         self.assertEqual(vmtest.results[-1], "PASS: plasma+relogin: relogin: logged out through the desktop and the login prompt is back")
         self.assertEqual(qmp.type.call_args_list, [mock.call(vmtest.USER + "\n"), mock.call(vmtest.PASSWORD + "\n")])
@@ -2214,7 +2227,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
 
     def test_session_checks_covers_wayland_and_lxqt(self):
         self._use_spec("plasma")
-        qmp = mock.MagicMock()
+        qmp = mock.MagicMock(login_start=LOGIN_START)
         gpg_calls = 0
         pkcheck_calls = 0
         session = _FakeSession("plasma", "wayland", "ok")
@@ -2229,7 +2242,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
                 return (1, "", "")
             if "gpg-connect-agent" in cmd:
                 gpg_calls += 1
-                return (0, "WAYLAND_DISPLAY=wayland-0\n" if gpg_calls >= 2 else "", "")
+                return (0, "WAYLAND_DISPLAY=wayland-0\n" if gpg_calls >= 2 else "WAYLAND_DISPLAY=wayland-1\n", "")
             if "ksecretd --pam-login" in cmd:
                 return (0, "42\n", "")
             if "org.freedesktop.Secret.Collection Locked" in cmd:
@@ -2307,7 +2320,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
 
     def test_autologin_requires_an_active_tty1_login_in_one_session(self):
         self._use_spec("xfce+autologin")
-        qmp = mock.Mock()
+        qmp = mock.Mock(login_start=LOGIN_START)
         session = _FakeSession("xfce", "x11", "skip")
 
         def autologin_ssh(cmd, timeout=600, stdin=None):
@@ -2543,7 +2556,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
         with mock.patch("vmtest.wait_proc", return_value=True), mock.patch("vmtest.time.sleep"), \
                 mock.patch("vmtest.ssh", side_effect=plasma_ssh), \
                 mock.patch("vmtest.run_in_session", side_effect=run_in_session):
-            vmtest.session_checks(tag, mock.Mock(), autologin=False)
+            vmtest.session_checks(tag, mock.Mock(login_start=LOGIN_START), autologin=False)
         return [r for r in vmtest.results if r.startswith("FAIL:")], commands
 
     def test_session_checks_fail_path_verify_session_not_json(self):
@@ -2611,7 +2624,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
         with mock.patch("vmtest.wait_proc", return_value=True), mock.patch("vmtest.time.sleep"), \
                 mock.patch("vmtest.ssh", guest), \
                 mock.patch("vmtest.run_in_session", side_effect=run_in_session):
-            vmtest.session_checks("login2", mock.Mock())
+            vmtest.session_checks("login2", mock.Mock(login_start=LOGIN_START))
         return [r for r in vmtest.results if not r.startswith("PASS:")]
 
     def test_session_checks_fail_path_one_wrong_answer(self):
@@ -2631,6 +2644,8 @@ class VmPhaseHelpersTests(unittest.TestCase):
             ("plasma", "pgrep -x Xorg", (0, "99\n", ""), "no Xorg server (Xwayland only)"),
             ("plasma", "pgrep -x Xorg", (255, "", ""), "no Xorg server (Xwayland only)"),
             ("plasma", "gpg-connect-agent", (0, "DISPLAY=:1\n", ""),
+             "gpg-agent startup env has the session WAYLAND_DISPLAY"),
+            ("plasma+relogin", "gpg-connect-agent", (0, "D WAYLAND_DISPLAY=wayland-1\0\nOK\n", ""),
              "gpg-agent startup env has the session WAYLAND_DISPLAY"),
             ("plasma", "ksecretd --pam-login", (1, "", ""), "ksecretd was started by PAM"),
             ("lxqt", "/.config/lxqt/session.conf", (0, "[General]\n", ""),
@@ -2652,6 +2667,8 @@ class VmPhaseHelpersTests(unittest.TestCase):
     def test_session_checks_needs_exactly_one_start_of_the_session(self):
         missing = "cat: /home/tester/.local/state/lightxdm/startx-attempts: No such file or directory"
         for reply, detail in (((0, "1766500000\n1766500002\n", ""), "rc=0, 1766500000 1766500002"),
+                              ((0, "1700000000\n", ""), "rc=0, 1700000000"),
+                              ((0, "invalid\n", ""), "rc=0, invalid"),
                               ((0, "", ""), "rc=0, "),
                               ((1, "1766500000\n", "cat: read error\n"), "rc=1, 1766500000 cat: read error"),
                               ((1, "", f"{missing}\n"), f"rc=1, {missing}")):
@@ -2711,7 +2728,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
         guest = _LaneGuest({**_session_replies(session), "pgrep -u ": (0, "100\n", "")})
         with mock.patch("vmtest.ssh", guest), _stub_clock(), \
                 mock.patch("vmtest.run_in_session", side_effect=session.run_in_session):
-            vmtest.session_checks(tag, mock.Mock())
+            vmtest.session_checks(tag, mock.Mock(login_start=LOGIN_START))
         return guest
 
     def _assert_owner_not_named(self, guest):
@@ -3225,6 +3242,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
             ("gnome+package", package, failed, [1], post_install),
             ("gnome+package", package, without("run: lightxdm-install"), [1], post_install),
             ("gnome+package", package, failed, [2], post_upgrade),
+            ("gnome+package", package, without("only while there is no owner record"), [2], post_upgrade),
             ("gnome+package", package, without("--set-owner <user>"), [2], post_upgrade),
             ("gnome+package", package, without("run lightxdm-update"), [2], post_upgrade),
             ("gnome+package", util_linux, failed, [1], quiet_hook),
@@ -3251,6 +3269,9 @@ class MainModeOrchestrationTests(unittest.TestCase):
             ("gnome+package", lines, says("1\n"), [4], put_back),
             ("gnome+package", blocks, says("0\n"), [4], put_back),
             ("gnome+package", choices_sum, says("changed  -\n"), [2], put_back),
+            ("gnome+package", choices_sum, failed, [1], put_back),
+            ("gnome+package", choices_sum, failed, [2], put_back),
+            ("gnome+package", choices_sum, lambda *_: (1, "", "No such file or directory\n"), [], put_back),
             ("gnome+package", session_sum, says("changed  -\n"), [3], put_back),
             ("gnome+package", "pacman -R ", failed, [], removal),
             ("gnome+package", "pacman -R ", without("run sudo lightxdm-uninstall"), [], removal),
@@ -3602,6 +3623,8 @@ class MainModeOrchestrationTests(unittest.TestCase):
                         session.keyring = "ok" if boot_id in (2, 3) else "skip"  # only a typed password unlocks it
                     elif cmd == "systemctl is-active getty@tty1":
                         return (0, "active\n", "")
+                    elif cmd in ("date +%s", "awk '/^btime / {print $2}' /proc/stat"):
+                        return ONE_START
                     elif cmd == "bash /home/tester/lightXDM/enable-autologin.sh --status":
                         steps.append("autologin status")
                         return (0, ("enabled for tester\n", "disabled\n", "disabled\npreset user tester (/x)\n")[boot_id], "")
