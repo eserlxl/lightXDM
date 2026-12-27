@@ -2115,6 +2115,10 @@ if [[ -e "$REPO_ROOT/.git" ]] && git -C "$REPO_ROOT" rev-parse --is-inside-work-
   echo "<!-- unstaged marker -->" >>"$qemu_pkg/repo/README.md"
   echo "staged marker" >"$qemu_pkg/repo/staged-new-file"
   git -C "$qemu_pkg/repo" add -- staged-new-file
+  cat >"$qemu_pkg/bin/git" <<EOF
+#!/usr/bin/env bash
+exec "$(command -v git)" -c color.ui=always -c diff.noprefix=true -c diff.external=false "\$@"
+EOF
   cat >"$qemu_pkg/bin/docker" <<'EOF'
 #!/usr/bin/env bash
 if [[ "$1" == info ]]; then
