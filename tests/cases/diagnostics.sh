@@ -1087,6 +1087,27 @@ EOF
     return 1
   fi
 
+  # (c4) --recover --de xfce leaves a Wayland desktop saved but puts Xfce's ~/.xinitrc in place.
+  printf 'xorg-current-line\n' >"$xdg_data/xorg/Xorg.0.log"
+  for extra_case in plasma gnome budgie; do
+    printf 'de=%s\nno_packages=1\n' "$extra_case" >"$state/lightxdm/install-choices"
+    run_sl --session-log
+    if [[ $rc -ne 0 || -s "$sudo_log" || -s "$jctl_log" || -n "$err" ||
+      "$(<"$tail_log")" != "-n 50 -- $xdg_data/xorg/Xorg.0.log" || "$out" != *$'\n'"xorg-current-line" ]]; then
+      echo "(c4) Xfce recovery with $extra_case saved failed: rc=$rc out=[$out] err=[$err]"
+      return 1
+    fi
+  done
+
+  # startx alone does not make a saved Wayland desktop an X11 session.
+  rm -f -- "$home/.xinitrc"
+  run_sl --session-log
+  if [[ $rc -ne 1 || -s "$sudo_log" || -s "$jctl_log" || -s "$tail_log" || -n "$out" ||
+    "$err" != *"No session log source applies"* || "$err" != *"--session-journal on"* ]]; then
+    echo "(c5) Budgie without a launcher failed: rc=$rc out=[$out] err=[$err]"
+    return 1
+  fi
+
   # (d) No marker gives the current-boot form (-b -n 50 for journalctl; last 50 lines for Xorg.0.log)
   reset_sl_home
   printf 'de=gnome\nno_packages=1\n' >"$state/lightxdm/install-choices"

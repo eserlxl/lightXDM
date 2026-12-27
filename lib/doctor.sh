@@ -297,6 +297,11 @@ run_session_log() {
     expected_mode="wayland"
   elif command -v startx >/dev/null 2>&1; then
     active_launcher="startx"
+    # --recover --de leaves the saved desktop as it is, so with a start file for startx its name tells nothing.
+    if [[ -f "$HOME/.xinitrc" ]]; then
+      de=""
+      expected_mode="x11"
+    fi
   fi
   if [[ -z "$expected_mode" && -n "$de" ]] && template="$(xinitrc_template "$de" 2>/dev/null)"; then
     if [[ "${template##*/}" == .wayland-session-* ]]; then
