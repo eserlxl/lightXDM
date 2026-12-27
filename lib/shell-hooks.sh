@@ -706,14 +706,17 @@ refresh_managed_shell_hooks_on_update() {
     if managed_shell_hook_is_current "$kind" "$target"; then
       continue
     fi
-    if [[ $preview -eq 1 ]]; then
-      printf 'Shell hook (%s): would update managed block in %s\n' "$kind" "$target"
-      continue
-    fi
 
     local target_parent="${target%/*}"
     if [[ ! -w "$target" || ! -w "$target_parent" ]]; then
-      log "WARNING: Cannot write shell hook $target during --update; leaving untouched."
+      if [[ $preview -eq 1 ]]; then
+        printf 'Shell hook: %s (stays: not writable; --update)\n' "$target"
+      else
+        log "WARNING: Cannot write shell hook $target during --update; leaving untouched."
+      fi
+      continue
+    elif [[ $preview -eq 1 ]]; then
+      printf 'Shell hook (%s): would update managed block in %s\n' "$kind" "$target"
       continue
     fi
 

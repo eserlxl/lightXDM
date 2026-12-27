@@ -1947,7 +1947,16 @@ if [[ $EUID -ne 0 && -f "$upd_ss_home/.zprofile" ]]; then
   chmod 444 "$upd_ss_home/.zprofile"
   upd_ro_rc=0
   upd_ro_out="$(FAKE_SHELL=/usr/bin/zsh run_upd_ss_cmd --recover --dry-run --setup-shell zsh 2>&1)" || upd_ro_rc=$?
+  chmod 555 "$upd_ss_home/.config/custom"
+  upd_ro_dry="$(FAKE_SHELL=/usr/bin/zsh run_upd_ss_cmd --update --dry-run 2>&1)" || upd_ss_ok=0
+  chmod 755 "$upd_ss_home/.config/custom"
   chmod "$upd_ro_mode" "$upd_ss_home/.zprofile"
+  if [[ "$upd_ro_dry" != *"Shell hook: $upd_ss_home/.zprofile (stays: not writable; --update)"* ||
+    "$upd_ro_dry" != *"Shell hook: $upd_ss_home/.config/custom/hook.fish (stays: not writable; --update)"* ||
+    "$upd_ro_dry" == *"would update managed block in"* ]]; then
+    upd_ss_ok=0
+    upd_ss_report+=" update-dry-readonly-hook out=[$upd_ro_dry];"
+  fi
   if [[ $upd_ro_rc -ne 0 || "$upd_ro_out" == *"Cannot write"* ]]; then
     upd_ss_ok=0
     upd_ss_report+=" recover-dry-readonly-hook rc=$upd_ro_rc out=[$upd_ro_out];"
