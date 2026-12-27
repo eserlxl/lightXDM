@@ -1829,7 +1829,10 @@ else
   mkdir -p "$gnome_open_bin"
   cat >"$gnome_open_bin/mktemp" <<'EOF'
 #!/usr/bin/env bash
-tmp="$(command -p mktemp "$@")" && chmod 0400 -- "$tmp" && printf '%s\n' "$tmp"
+tmp="$(command -p mktemp "$@")" || exit
+# Arguments name the file beside the login file, which has to stay writable: only the staging file is closed.
+[[ $# -gt 0 ]] || chmod 0400 -- "$tmp" || exit
+printf '%s\n' "$tmp"
 EOF
   chmod +x "$gnome_open_bin/mktemp"
   for gnome_open_de in gnome xfce; do
@@ -3502,7 +3505,7 @@ unset -f launcher_output_case
 # The pacman hook's note prints only while a login.pacnew and lightXDM's keyring record or GNOME session-type config exist,
 # stays read-only and independent of user home directories, and names one preview for every setup, without --no-keyring.
 note_dir="$TMP_DIR/pacnew_note"
-mkdir -p "$note_dir" "$note_dir/user_home/.local/state/lightxdm"
+mkdir -p "$note_dir" "$note_dir/user_home/.local/state/lightxdm" "$TMP_DIR/pacnew_note_before"
 printf 'de=xfce\nno_packages=1\nno_keyring=1\n' >"$note_dir/user_home/.local/state/lightxdm/install-choices"
 printf 'login-body\n' >"$note_dir/login"
 note_head="lightXDM: $note_dir/login.pacnew is waiting. If you take it over $note_dir/login (for example with pacdiff), run lightxdm-update as the machine login owner afterwards"
@@ -3516,6 +3519,7 @@ for note_case in "none|||" "pacnew-only|pacnew||" "record-only||gnome|" "gnome-o
   [[ -z "$note_pacnew" ]] || printf 'pacnew-body\n' >"$note_dir/login.pacnew"
   [[ -z "$note_record" ]] || printf '%s\n' "$note_record" >"$note_dir/pam-keyring"
   [[ -z "$note_gnome" ]] || printf 'XDG_SESSION_TYPE DEFAULT=wayland\n' >"$note_dir/gnome-session-type.conf"
+  cp -R -- "$note_dir" "$TMP_DIR/pacnew_note_before/$note_name"
   set +e
   note_out="$(env HOME="$note_dir/no-home" LOGIN_FILE="$note_dir/login" PAM_KEYRING_STATE="$note_dir/pam-keyring" \
     GNOME_SESSION_TYPE_DEST="$note_dir/gnome-session-type.conf" \
@@ -3526,15 +3530,10 @@ for note_case in "none|||" "pacnew-only|pacnew||" "record-only||gnome|" "gnome-o
     sh "$REPO_ROOT/pam/login-pacnew-note.sh" 2>&1)"
   note_home_status=$?
   set -e
-  if [[ $note_home_status -ne $status || "$note_home_out" != "$note_out" || -e "$note_dir/no-home" ||
-    "$(cat -- "$note_dir/login")" != "login-body" ]]; then
-    note_report+=" [$note_name-home/ro: status=$status/$note_home_status, out=$note_out, home_out=$note_home_out]"
+  if [[ $note_home_status -ne $status || "$note_home_out" != "$note_out" ]]; then
+    note_report+=" [$note_name-home: status=$status/$note_home_status, out=$note_out, home_out=$note_home_out]"
   fi
-  if [[ -n "$note_pacnew" && "$(cat -- "$note_dir/login.pacnew")" != "pacnew-body" ]] ||
-    [[ -n "$note_record" && "$(cat -- "$note_dir/pam-keyring")" != "$note_record" ]] ||
-    [[ -n "$note_gnome" && "$(cat -- "$note_dir/gnome-session-type.conf")" != "XDG_SESSION_TYPE DEFAULT=wayland" ]]; then
-    note_report+=" [$note_name-mutated]"
-  fi
+  diff -r -- "$TMP_DIR/pacnew_note_before/$note_name" "$note_dir" >/dev/null || note_report+=" [$note_name-mutated]"
   case "$note_name" in
     both-keyring | both-keyring-kwallet)
       note_want="$note_head to restore your configured PAM settings (keyring unlock if enabled). $note_tail"
