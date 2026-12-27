@@ -176,6 +176,12 @@ for module in /usr/lib/security/pam_kwallet5.so /usr/lib/security/pam_gnome_keyr
   fi
 done
 
+# Two accounts run the checkout, and a clone made under umask 077 is closed to everybody but its owner.
+REPO_ROOT=/srv/lightXDM
+mkdir "$REPO_ROOT"
+cp -R /repo/{install.sh,uninstall.sh,enable-autologin.sh,lib,dotfiles,pam,docs} "$REPO_ROOT"
+chmod -R a+rX "$REPO_ROOT"
+
 test_user="lightxdmtest"
 right_pw="TestPass_lightXDM_42!"
 wrong_pw="WrongPass_lightXDM_99!"

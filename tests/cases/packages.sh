@@ -2143,12 +2143,13 @@ if [[ -e "$REPO_ROOT/.git" ]] && git -C "$REPO_ROOT" rev-parse --is-inside-work-
   # shellcheck disable=SC2016  # The fixture script expands its own $REPO_ROOT.
   sed 's|/dev/kvm|$REPO_ROOT/kvm|g' "$REPO_ROOT/tests/qemu-arch.sh" >"$qemu_pkg/repo/tests/qemu-arch.sh"
   touch "$qemu_pkg/repo/kvm"
-  echo "<!-- unstaged marker -->" >>"$qemu_pkg/repo/README.md"
+  # The two spaces at the end are a line break in Markdown, and the setting apply.whitespace below removes them.
+  echo "<!-- unstaged marker -->  " >>"$qemu_pkg/repo/README.md"
   echo "staged marker" >"$qemu_pkg/repo/staged-new-file"
   git -C "$qemu_pkg/repo" add -- staged-new-file
   cat >"$qemu_pkg/bin/git" <<EOF
 #!/usr/bin/env bash
-exec "$(command -v git)" -c color.ui=always -c diff.noprefix=true -c diff.external=false -c diff.context=0 "\$@"
+exec "$(command -v git)" -c color.ui=always -c diff.noprefix=true -c diff.external=false -c diff.context=0 -c apply.whitespace=fix "\$@"
 EOF
   cat >"$qemu_pkg/bin/docker" <<'EOF'
 #!/usr/bin/env bash
@@ -2183,7 +2184,7 @@ EOF
 {
   echo "cwd=$PWD"
   echo "args=$*"
-  grep -q 'unstaged marker' README.md && echo "unstaged-change-present"
+  cmp -s -- README.md "$AURGEN_STUB_REPO/README.md" && echo "unstaged-change-present"
   git ls-files --error-unmatch staged-new-file >/dev/null 2>&1 && echo "new-file-tracked"
 } >>"$AURGEN_STUB_LOG"
 mkdir -p aur && echo "stub package" >aur/lightxdm-1.0.0-1-any.pkg.tar.zst
@@ -2192,7 +2193,7 @@ EOF
   set +e
   output="$(
     export PATH="$qemu_pkg/bin:$PATH" LIGHTXDM_VM_DIR="$qemu_pkg/vm" TMPDIR="$qemu_pkg/tmp" \
-      AURGEN_STUB_LOG="$qemu_pkg/aurgen.log" AURGEN_STUB_ORIGIN="$qemu_pkg_origin"
+      AURGEN_STUB_LOG="$qemu_pkg/aurgen.log" AURGEN_STUB_ORIGIN="$qemu_pkg_origin" AURGEN_STUB_REPO="$qemu_pkg/repo"
     bash "$qemu_pkg/repo/tests/qemu-arch.sh" xfce+package 2>&1
   )"
   status=$?
