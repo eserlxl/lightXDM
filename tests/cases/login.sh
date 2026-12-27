@@ -2426,6 +2426,18 @@ EOF
     [[ "$pam/stack" -ef "$lm_case/original-stack" && "$(stat -c %a -- "$pam/stack")" == 640 ]] &&
     cmp -- "$choices" "$lm_case/choices.before"
 )
+# With the default paths, the switch runs its scripts through sudo alone.
+# shellcheck disable=SC2016  # expand inside the child shell
+lm_plain="$(bash -c 'source "$1/install.sh" || exit 1
+  _login_mode_has_custom_env() { return 1; }
+  sudo() { printf "sudo %s\n" "$*"; }
+  _login_mode_sudo_script script --option' _ "$REPO_ROOT" 2>&1)" || true
+if [[ "$lm_plain" == "sudo bash script --option" ]]; then
+  pass "the login mode switch runs its scripts as root with the default paths"
+else
+  fail "login mode switch with the default paths: $lm_plain"
+fi
+
 for lm_auto_check in password-instance password-template other-user-eq other-user-short query-error unreadable-reply empty-reply empty-exec custom-wrapper login-options-no-f duplicate-flag bad-unit match-override; do
   if output="$(autologin_verify_case "$lm_auto_check" 2>&1)"; then
     if [[ "$lm_auto_check" == match-override ]]; then
@@ -2472,6 +2484,9 @@ if [[ $lm_sim_auto_rc -ne 0 ||
   lm_report+=" [sim-to-autologin rc=$lm_sim_auto_rc out=$lm_sim_auto_out pam=$(cat "$lm_case/etc/pam.d/login")]"
 fi
 
+# The login file lost GNOME's block, as after a .pacnew merge; the switch brings it back.
+cp -- "$lm_case/etc/pam.d/login.lightxdm.bak" "$lm_case/etc/pam.d/login"
+rm -- "$lm_case/etc/lightxdm/gnome-session-type.conf"
 set +e
 lm_sim_pw_out="$(LM_USER=otheruser run_lm_sim_cmd --login-mode password --non-interactive 2>&1)"
 lm_sim_pw_rc=$?
@@ -5509,6 +5524,15 @@ EOF
   out="$(run_rp_cmd --setup-gpg remove 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$(stat -c %a "$conf")" != "640" ]] || ! cmp -s "$conf" "$root/multi.conf"; then
     echo "multi-line remove restore failed: rc=$rc out=$out conf=$(cat "$conf")"
+    return 1
+  fi
+
+  # A last line without a newline stays a line of its own in front of the managed block
+  printf 'pinentry-program /usr/bin/pinentry-curses\nmax-cache-ttl 7200' >"$conf"
+  rc=0
+  out="$(run_rp_cmd --setup-gpg gnome --gpg-replace-pinentry 2>&1)" || rc=$?
+  if [[ $rc -ne 0 ]] || ! grep -Fxq "max-cache-ttl 7200" "$conf" || ! grep -Fxq "# >>> lightXDM GPG setup >>>" "$conf"; then
+    echo "replace without a final newline failed: rc=$rc out=$out conf=$(cat "$conf")"
     return 1
   fi
   cp -- "$root/orig.conf" "$conf"

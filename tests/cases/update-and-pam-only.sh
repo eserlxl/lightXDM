@@ -1066,6 +1066,7 @@ pkg_run() {
   # shellcheck disable=SC2016  # expand inside the child shell
   env HOME="$pkg_home" STUB_LOG="$pkg_stub_log" STUB_PACMAN_MISSING="${2-gvfs-afc xfce4 gnome-keyring}" STUB_PACMAN_GROUPS="xfce4" \
     bash -c 'source "$1/install.sh" || exit 1; [[ "$2" == install ]] || UPDATE_RUN=1
+      pacman() { [[ "$1" != -S ]] && command pacman "$@"; }  # -S needs root, so it must run through sudo
       install_packages xfce && save_install_choices xfce 0 "" "" "${RECORDED_PACKAGES[@]}"' _ "$REPO_ROOT" "$1" 2>&1
 }
 pkg_report=""
@@ -1074,7 +1075,7 @@ pkg_all="${pkg_all% }"
 pkg_log="$(pkg_run install)" || pkg_report+=" [install: $pkg_log]"
 grep -Fqx -- "pacman -S --needed --noconfirm gvfs-afc xfce4 gnome-keyring" "$pkg_stub_log" ||
   pkg_report+=" [install did not ask for the unsatisfied packages: $(cat "$pkg_stub_log")]"
-grep -Fqx -- "packages=$pkg_all" "$pkg_choices" || pkg_report+=" [install did not save the list: $(cat "$pkg_choices")]"
+grep -Fqx -- "packages=$pkg_all" "$pkg_choices" || pkg_report+=" [install did not save the list: $(cat "$pkg_choices" 2>&1 || :)]"
 printf 'de=xfce\nno_packages=0\npackages=%s\n' "${pkg_all/ gnome-keyring/}" >"$pkg_choices"
 pkg_log="$(pkg_run update)" || pkg_report+=" [update: $pkg_log]"
 if ! grep -Fqx -- "pacman -S --needed --noconfirm gnome-keyring" "$pkg_stub_log" ||

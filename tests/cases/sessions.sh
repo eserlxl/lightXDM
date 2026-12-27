@@ -129,6 +129,17 @@ else
   fail "PAM constant drift between install.sh and uninstall.sh (${pam_sync_errors[*]})"
 fi
 
+# The scripts look for each other's files, so a path has the same default in all of them. install.sh calls OVERRIDE_DIR
+# AUTOLOGIN_DROPIN_DIR.
+path_defaults="$(cd -- "$REPO_ROOT" && grep -ohE '[$][{][A-Z0-9_]+:-/[^}]*[}]' install.sh uninstall.sh enable-autologin.sh lib/*.sh pam/*.sh |
+  sed 's/AUTOLOGIN_DROPIN_DIR/OVERRIDE_DIR/' | LC_ALL=C sort -u)"
+path_conflicts="$(cut -d: -f1 <<<"$path_defaults" | uniq -d)"
+if [[ "$path_defaults" == *"{LOGIN_FILE:-/etc/pam.d/login}"* && -z "$path_conflicts" ]]; then
+  pass "a path that several scripts use has the same default in all of them"
+else
+  fail "different defaults for the same path: $path_conflicts in $path_defaults"
+fi
+
 # GNOME PAM block constants stay readonly in install.sh, emitted by gnome_session_type_block, unused as literals under lib/, and identical in uninstall.sh.
 gnome_marker_errors=()
 for gnome_marker_const in GNOME_PAM_MARKER GNOME_PAM_TTY_GATE GNOME_PAM_ENV_LINE; do
