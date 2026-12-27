@@ -650,40 +650,61 @@ PY
 
   # The template of a custom desktop is gone: the start files name the type, not the X11 path of a template that is not there.
   vs_gone_home="$vs_dir/home-template-gone"
-  mkdir -p "$vs_gone_home/state/lightxdm"
+  mkdir -p "$vs_gone_home/state/lightxdm" "$vs_gone_home/.config/lightxdm"
   printf 'de=sway\nno_packages=1\nkeyring=kwallet\n' >"$vs_gone_home/state/lightxdm/install-choices"
   printf 'exec i3\n' >"$vs_gone_home/.xinitrc"
   printf '#!/bin/bash\nexec sway\n' >"$vs_gone_home/.wayland-session"
-  for vs_gone_case in "755 wayland" "644 x11"; do
-    chmod "${vs_gone_case% *}" "$vs_gone_home/.wayland-session"
+  vs_gone_cmd=(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY SSH_AUTH_SOCK=
+    HOME="$vs_gone_home" XDG_STATE_HOME="$vs_gone_home/state"
+    PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=6
+    LOGIN_FILE="$vs_gone_home/no-pam-login" PAM_KEYRING_STATE="$vs_gone_home/no-pam-keyring"
+    LOGINCTL_LOG="$vs_dir/loginctl.log" KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked
+    bash "$REPO_ROOT/install.sh" --verify-session)
+  for vs_gone_case in "755 wayland x11 .wayland-session" "644 x11 wayland .xinitrc"; do
+    read -r vs_mode vs_expected vs_type vs_launcher <<<"$vs_gone_case"
+    chmod "$vs_mode" "$vs_gone_home/.wayland-session"
     vs_status=0
-    vs_output="$(env -u SHELLOPTS SSH_AUTH_SOCK= HOME="$vs_gone_home" XDG_STATE_HOME="$vs_gone_home/state" \
-      PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=6 \
-      LOGIN_FILE="$vs_gone_home/no-pam-login" PAM_KEYRING_STATE="$vs_gone_home/no-pam-keyring" \
-      LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT="TTY=tty1"$'\n'"Type=${vs_gone_case#* }"$'\nClass=user' \
-      KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked \
-      bash "$REPO_ROOT/install.sh" --verify-session 2>&1)" || vs_status=$?
-    if [[ $vs_status -eq 0 && "$vs_output" == *"Session type: ok (${vs_gone_case#* } for sway)"* ]]; then
-      pass "--verify-session expects ${vs_gone_case#* } from the start files when the template of a custom desktop is gone"
+    vs_output="$(LOGINCTL_OUTPUT=$'TTY=tty1\nType='"$vs_expected"$'\nClass=user' "${vs_gone_cmd[@]}" 2>&1)" || vs_status=$?
+    if [[ $vs_status -eq 0 && "$vs_output" == *"Session type: ok ($vs_expected for sway)"* ]]; then
+      pass "--verify-session expects $vs_expected from the start files when the template of a custom desktop is gone"
     else
       fail "--verify-session without the template of a custom desktop ($vs_gone_case, status=$vs_status, out=$vs_output)"
     fi
+    vs_template="$vs_gone_home/.config/lightxdm/$vs_launcher-sway"
+    vs_session=$'TTY=tty1\nType='"$vs_type"$'\nClass=user'
+    for vs_state in missing restored; do
+      [[ "$vs_state" == missing ]] || cp "$vs_gone_home/$vs_launcher" "$vs_template"
+      vs_status=0 vs_json_status=0
+      vs_output="$(LOGINCTL_OUTPUT="$vs_session" "${vs_gone_cmd[@]}" 2>&1)" || vs_status=$?
+      vs_json_output="$(LOGINCTL_OUTPUT="$vs_session" "${vs_gone_cmd[@]}" --json 2>"$vs_dir/json.err")" || vs_json_status=$?
+      if [[ $vs_status -eq 1 && $vs_json_status -eq 1 && ! -s "$vs_dir/json.err" ]] &&
+        python3 -B - "$vs_json_output" "$vs_output" "$vs_expected" "$vs_type" "$vs_state" "$CMD_INSTALL" <<'PY'
+import json, sys
+raw, text, expected, actual, state, cmd = sys.argv[1:]
+d = json.loads(raw)
+assert d["status"] == "fail" and d["failures"] == 1 and d["session"]["expected_type"] == expected, d
+row = next(c for c in d["checks"] if c["name"] == "type")
+assert row["status"] == "fail" and row["detail"] == f"got {actual}, expected {expected} for sway", row
+assert f"Session type: fail ({row['detail']}) — fix: {row['fix']}" in text.splitlines(), text
+assert cmd + " --doctor" in row["fix"] and ("--recover" in row["fix"]) == (state == "restored"), row
+PY
+      then
+        pass "--verify-session suggests a repair for expected $vs_expected with a $vs_state template"
+      else
+        fail "--verify-session expected $vs_expected with a $vs_state template (out=$vs_output, json=$vs_json_output)"
+      fi
+    done
+    rm -f "$vs_template"
   done
 
   # A saved desktop still needs evidence of a graphical session when the template and both launchers are gone.
   rm -f "$vs_gone_home/.wayland-session" "$vs_gone_home/.xinitrc"
   for vs_type in tty unspecified; do
-    vs_gone_cmd=(env -u SHELLOPTS -u WAYLAND_DISPLAY -u DISPLAY SSH_AUTH_SOCK=
-      HOME="$vs_gone_home" XDG_STATE_HOME="$vs_gone_home/state"
-      PATH="$vs_dir/bin:$ck_dir/bin:$PATH" XDG_SESSION_ID=6
-      LOGIN_FILE="$vs_gone_home/no-pam-login" PAM_KEYRING_STATE="$vs_gone_home/no-pam-keyring"
-      LOGINCTL_LOG="$vs_dir/loginctl.log" LOGINCTL_OUTPUT=$'TTY=tty1\nType='"$vs_type"$'\nClass=user'
-      KEYRING_CHECK_LOG="$ck_dir/busctl.log" KEYRING_CHECK_RESULT=unlocked
-      bash "$REPO_ROOT/install.sh" --verify-session)
+    vs_session=$'TTY=tty1\nType='"$vs_type"$'\nClass=user'
     vs_status=0
-    vs_output="$("${vs_gone_cmd[@]}" 2>&1)" || vs_status=$?
+    vs_output="$(LOGINCTL_OUTPUT="$vs_session" "${vs_gone_cmd[@]}" 2>&1)" || vs_status=$?
     vs_json_status=0
-    vs_json_output="$("${vs_gone_cmd[@]}" --json 2>"$vs_dir/json.err")" || vs_json_status=$?
+    vs_json_output="$(LOGINCTL_OUTPUT="$vs_session" "${vs_gone_cmd[@]}" --json 2>"$vs_dir/json.err")" || vs_json_status=$?
     if [[ $vs_status -eq 1 && $vs_json_status -eq 1 && ! -s "$vs_dir/json.err" &&
       "$vs_output" == *"Session type: fail (got $vs_type, expected a desktop session for sway"*") — fix: "*"--doctor"* ]] &&
       python3 -B - "$vs_json_output" "$vs_type" <<'PYTHON'
