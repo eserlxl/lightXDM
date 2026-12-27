@@ -661,10 +661,13 @@ contract below: `doctor_check_choices` sets `de`, `saved_keyring`, `choices_no_k
 
 `run_doctor` declares all shared locals below, in its prelude and target resolution or right
 before the group call that needs them.
-None of the `doctor_check_*` functions declares any of these variables `local`; each declares
-only its own scratch locals (including the inspector output locals `SAVED_CHOICES_*`,
-`INSTALL_PENDING_*`, `SHELL_HOOK_STATUS_*`, `SESSION_LOG_*`, `PAUSE_*`, `DOTFILE_STATUS_*`,
-`GPG_SETUP_STATUS_*`, `LOGIN_PATH_*`, and `GNOME_PAM_*`).
+The `doctor_check_*` functions declare their own scratch locals (including the inspector output
+locals `SAVED_CHOICES_*`, `INSTALL_PENDING_*`, `SHELL_HOOK_STATUS_*`, `SESSION_LOG_*`, `PAUSE_*`,
+`DOTFILE_STATUS_*`, `GPG_SETUP_STATUS_*`, `LOGIN_PATH_*`, and `GNOME_PAM_*`). Two of them also work on
+local copies of these variables, so the groups after them see the original values:
+`doctor_check_autostart` sets `de`, `active_launcher` and `expected_mode` to what TTY1 starts, and
+`doctor_check_pam` empties `saved_keyring`, `home_wait`, `fix_de_arg` and `DIAG_UNFINISHED_DE` for a
+second account.
 
 | Local | Declared in | Writer(s) | Reader(s) |
 | --- | --- | --- | --- |

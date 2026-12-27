@@ -1397,7 +1397,8 @@ status_collect_tty1() {
 status_collect_choices() {
   local choices_parent_rc=0
   # shellcheck disable=SC2034  # scoped for read_install_choices in lib/choices.sh
-  local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
+  local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING="" \
+    SAVED_CHOICES_GNOME_SESSION_TYPE=""
   choices_file="$(install_choices_file)"
   state_path_is_safe "$choices_file" || choices_parent_rc=$?
   if read_install_choices "$choices_file"; then

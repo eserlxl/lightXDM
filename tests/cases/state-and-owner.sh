@@ -372,6 +372,8 @@ for state_case in relative remembered remembered-no-newline supplied back-to-def
     printf '1\n' >"$state/startx-attempts"
     cd "$state_fixture/read" || exit 1
     read_install_choices && [[ "$SAVED_CHOICES_DE" == i3 ]] || exit 1
+    unset SAVED_CHOICES_GNOME_SESSION_TYPE
+    status_collect_choices && [[ "$de" == i3 && ! -v SAVED_CHOICES_GNOME_SESSION_TYPE ]] || exit 1
     case "$state_case" in
       remembered*)
         if [[ "$state_case" == remembered-no-newline ]]; then
