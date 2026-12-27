@@ -54,7 +54,7 @@ inspect_login_keyring() {
     fi
     if pam_has_keyring_rule <"$LOGIN_FILE"; then
       LOGIN_KEYRING_STATE="true"
-      LOGIN_KEYRING_WARNING="Warning: PAM keyring unlock is configured in $LOGIN_FILE; the keyring will not unlock automatically with autologin and will ask for its password in the desktop, unless its password is empty. To remove the keyring lines lightXDM added, run 'sudo $(printf 'bash %q' "$SCRIPT_DIR/uninstall.sh") --keyring-only'."
+      LOGIN_KEYRING_WARNING="Warning: PAM keyring unlock is configured in $LOGIN_FILE; the keyring will not unlock automatically with autologin and will ask for its password in the desktop, unless its password is empty. To remove the keyring lines lightXDM added, run 'sudo $(script_cmd uninstall.sh) --keyring-only'."
     fi
   elif [[ ! -e "$LOGIN_FILE" ]]; then
     local resolved probe

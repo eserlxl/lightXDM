@@ -602,7 +602,7 @@ main() {
     local autologin_status
     autologin_status="$(OVERRIDE_DIR="${OVERRIDE_DIR:-/etc/systemd/system/getty@tty1.service.d}" bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>/dev/null)"
     if [[ "$autologin_status" != "enabled for"* && "$autologin_status" != *"still enables autologin."* ]]; then
-      echo "To log in on TTY1 without a password, run: sudo $(printf 'bash %q' "$SCRIPT_DIR/enable-autologin.sh") $(autologin_hint_user)"
+      echo "To log in on TTY1 without a password, run: sudo $(script_cmd enable-autologin.sh) $(autologin_hint_user)"
     fi
     exit 0
   fi

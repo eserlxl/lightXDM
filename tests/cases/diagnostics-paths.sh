@@ -371,11 +371,49 @@ doctor_hints_report=""
 # Missing ~/.wayland-session (Wayland de=gnome)
 reset_doctor_gnome_fixture
 rm -f "$doctor_home/.wayland-session"
+doc_checkout="$TMP_DIR/İndirilenler lightXDM"
+ln -s "$REPO_ROOT" "$doc_checkout"
 doc_rc=0
-doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+doc_out="$(LC_ALL=C REPO_ROOT="$doc_checkout" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"Session launcher: FAIL"* || "$doc_out" != *"--recover"* || "$doc_out" == *"--update"* || "$doc_out" == *"lightxdm-update"* ]]; then
   doctor_hints_ok=0
   doctor_hints_report+=" missing-wl rc=$doc_rc out=[$doc_out];"
+fi
+doc_recover="${doc_out#*for de=gnome — restore with: }"
+doc_recover="${doc_recover%%)*}"
+for doc_shell in bash fish; do
+  doc_runner=(bash)
+  if [[ "$doc_shell" == fish ]]; then
+    if ! command -v fish >/dev/null 2>&1; then
+      skip "--doctor recovery command in fish (fish missing)"
+      continue
+    fi
+    doc_runner=(fish --no-config)
+  fi
+  if [[ "$doc_recover" == "bash "*" --recover" && "$doc_recover" != *"\$'"* ]] &&
+    doc_preview="$(HOME="$doctor_home" XDG_STATE_HOME="$doctor_state" PATH="$doctor_bin:$PATH" \
+      "${doc_runner[@]}" -c "$doc_recover --dry-run" 2>&1)" &&
+    [[ "$doc_preview" == *"Recovering lightXDM home session for de=gnome (dry run"* ]]; then
+    pass "--doctor recovery command runs in $doc_shell from a path with İ and a space"
+  else
+    fail "--doctor recovery command in $doc_shell ($doc_recover, out=${doc_preview:-})"
+  fi
+done
+# The other two scripts print commands of their own.
+doc_etc="$TMP_DIR/doc_etc"
+mkdir -p "$doc_etc/getty.d"
+printf 'auth optional pam_gnome_keyring.so\n' >"$doc_etc/login"
+doc_env=(env -u SUDO_USER LC_ALL=C HOME="$doctor_home" TARGET_HOME="$doctor_home" OVERRIDE_DIR="$doc_etc/getty.d"
+  LOGIN_FILE="$doc_etc/login" GNOME_SESSION_TYPE_DEST="$doc_etc/none" PAM_KEYRING_STATE="$doc_etc/none"
+  PAM_LOGIN_BASE_STATE="$doc_etc/none" DM_STATE_FILE="$doc_etc/none" POLKIT_RULE="$doc_etc/none")
+doc_out="$("${doc_env[@]}" bash "$doc_checkout/uninstall.sh" --keyring-only --dry-run 2>&1)" || doc_out+=" rc=$?"
+printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser tty1\n' >"$doc_etc/getty.d/lightxdm-autologin.conf"
+doc_out+="$("${doc_env[@]}" bash "$doc_checkout/enable-autologin.sh" --status 2>&1)" || doc_out+=" rc=$?"
+if [[ "$doc_out" == *"run: sudo bash ${doc_checkout// /\\ }/enable-autologin.sh "* &&
+  "$doc_out" == *"run 'sudo bash ${doc_checkout// /\\ }/uninstall.sh --keyring-only'"* ]]; then
+  pass "uninstall.sh and enable-autologin.sh print their commands with a readable İ in the path"
+else
+  fail "commands of uninstall.sh and enable-autologin.sh from a path with İ ($doc_out)"
 fi
 
 # Broken symlink ~/.wayland-session

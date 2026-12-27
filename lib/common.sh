@@ -468,7 +468,7 @@ print_json_string_array() {
 
 # Print how to run bundled script $1 from any directory: bash and its shell-escaped path
 script_cmd() {
-  printf 'bash %q' "$SCRIPT_DIR/$1"
+  LC_ALL=C.UTF-8 printf 'bash %q' "$SCRIPT_DIR/$1"
 }
 
 # Print the path of guide docs/$1: beside the script in a checkout, else where the package installs it
