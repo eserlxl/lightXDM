@@ -2501,12 +2501,17 @@ check_gnome_session_import() (
   fi
   local line
   for line in 'exec "/usr/bin/gnome-session"' "exec 'env' \"A=1\" 'gnome-session'" \
+    'MOZ_ENABLE_WAYLAND=1 exec gnome-session --no-reexec' \
+    'MOZ_ENABLE_WAYLAND=1 QT_QPA_PLATFORM="wayland" exec gnome-session --no-reexec' \
+    "NOTE='two words' exec gnome-session" \
     $'exec\t/usr/bin/gnome-session' $'exec env \\\n  FOO=1 \\\n  /usr/bin/gnome-session' \
     $'exec 3>&1 # log \\\nexec /usr/bin/gnome-session'; do
     printf '%s' "$line" >"$template"
     installing_template="$template" needs_gnome_session_type work || { echo "missed $line"; return 1; }
   done
   for line in 'export XDG_CURRENT_DESKTOP="GNOMEX"' "export XDG_CURRENT_DESKTOP=\$GNOME" \
+    'NAME=value gnome-session' "NOTE='exec gnome-session'" 'NAME=value PATH=/other exec gnome-session' \
+    "NAME=\$value exec gnome-session" ' NAME=value exec gnome-session' \
     "exec sway -c 'gnome-session'" $'exec sway \\\n  gnome-session-x'; do
     printf '%s\n' "$line" >"$template"
     if installing_template="$template" needs_gnome_session_type work; then echo "matched $line"; return 1; fi

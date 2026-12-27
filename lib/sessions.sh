@@ -1404,8 +1404,14 @@ check_template_not_self() {
 
 # Print the last literal exec command and its arguments, continued lines included, without running the template.
 template_session_exec() {
-  local line next session_line=""
+  local LC_ALL=C line next session_line=""
+  local syntax=$'\'"$`\\;&|<>()*?[{}~'
+  local assignment="^([a-zA-Z_][a-zA-Z0-9_]*)=([^[:blank:]$syntax]*|'[^$syntax]*'|\"[^$syntax]*\")[[:blank:]]+"
   while IFS= read -r line || [[ -n "$line" ]]; do
+    while [[ "$line" =~ $assignment ]]; do
+      [[ "${BASH_REMATCH[1]}" != PATH ]] || continue 2
+      line="${line:${#BASH_REMATCH[0]}}"
+    done
     [[ "$line" == exec[[:blank:]]* ]] || continue
     # A comment ends with its line, a backslash at its end notwithstanding.
     while [[ "$line" == *\\ && "$line" != *[[:blank:]]#* ]] && { IFS= read -r next || [[ -n "$next" ]]; }; do
