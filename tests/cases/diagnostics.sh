@@ -402,7 +402,7 @@ doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 doc_fix_rc=0
 doc_fix_out="$(run_doctor_cmd --fix --dry-run 2>&1)" || doc_fix_rc=$?
-if [[ $doc_rc -ne 1 || "$doc_out" != *"Session command: FAIL (No session command in $doctor_home/.wayland-session.)"* ||
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Session command: FAIL (No session command in $doctor_home/.wayland-session — inspect or restore with: $CMD_INSTALL --recover)"* ||
   "$doc_out" == *"Session checks: ok"* || $doc_fix_rc -ne 0 ||
   "$doc_fix_out" != *"Recovering lightXDM home session for de=gnome (dry run; no files changed)"* ]]; then
   doctor_ok=0

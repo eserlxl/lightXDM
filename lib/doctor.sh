@@ -1516,6 +1516,10 @@ doctor_check_session() {
         cmd_ok=0
       fi
       if ! diag_err="$(check_session_commands "$active_launcher" 2>&1)"; then
+        if [[ "$diag_err" == "=> No session command in "* ]] &&
+          { [[ -z "$de" ]] || (validate_repair_target_de --recover "$de") >/dev/null 2>&1; }; then
+          diag_err="${diag_err%.} — inspect or restore with: $recover_cmd"
+        fi
         diag_record_check "$json_mode" "Session command" "fail" "${diag_err#=> }"
         issues=$((issues + 1))
         cmd_ok=0
