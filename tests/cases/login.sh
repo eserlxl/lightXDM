@@ -4392,6 +4392,17 @@ if [[ $du_int_rc -ne 0 ||
   du_report+=" [interactive-live rc=$du_int_rc out=$du_int_out]"
 fi
 
+du_int_rc=0
+du_int_out="$(printf 's\na\n' | run_du_cmd --dotfile-updates interactive 2>&1)" || du_int_rc=$?
+if [[ $du_int_rc -eq 0 && ! -e "$du_case/home/$gpg_tty_entry.lightxdm-new" ]] &&
+  cmp -s "$du_case/home/.gpg-agent-gnome" "$REPO_ROOT/dotfiles/.gpg-agent-gnome" &&
+  cmp -s "$du_case/home/.gpg-agent-gnome.lightxdm-new" <(printf '# gpg v2\n') &&
+  cmp -s "$du_case/home/$gpg_tty_entry" <(printf '[Desktop Entry]\nName=v2\n'); then
+  pass "--dotfile-updates interactive skips the helper and adopts the next file"
+else
+  fail "--dotfile-updates interactive skips the helper and adopts the next file (rc=$du_int_rc out=$du_int_out)"
+fi
+
 # Safety: symlinked .lightxdm-new, non-regular .lightxdm-new, symlinked/unreadable targets, symlinked ~/.config/autostart, and root gating
 rm -f "$du_case/home/.gpg-agent-gnome.lightxdm-new" "$du_case/home/.config/autostart/lightxdm-gpg-agent-tty.desktop.lightxdm-new"
 ln -s "$du_case/home/.bash_profile" "$du_case/home/.bash_profile.lightxdm-new"

@@ -672,11 +672,15 @@ fi
 if compgen -G "$upd_home/*.lightxdm-edited*" >/dev/null || compgen -G "$upd_home/.*.lightxdm-edited*" >/dev/null; then
   upd_report+=" [--update saved an edited copy]"
 fi
-# A dotfile this version adds for the first time (no record, no marker) is installed.
+# A new dotfile is installed, but a removed profile from before the hash record stays removed.
+rm -f -- "$upd_home/.bash_profile" "$upd_home/.bash_profile.lightxdm.absent"
+printf '# original profile\n' >"$upd_home/.bash_profile.lightxdm.bak"
 rm -f -- "$upd_home/.config/autostart/lightxdm-gpg-agent-tty.desktop"* 
-grep -v -F -- 'lightxdm-gpg-agent-tty.desktop' "$upd_record" >"$upd_record.tmp" || true
+grep -v -F -e 'lightxdm-gpg-agent-tty.desktop' -e '  .bash_profile' "$upd_record" >"$upd_record.tmp" || true
 mv -- "$upd_record.tmp" "$upd_record"
 upd_log="$(upd_dotfiles update)" || upd_report+=" [update for a new dotfile failed: $upd_log]"
+[[ ! -e "$upd_home/.bash_profile" && "$(<"$upd_home/.bash_profile.lightxdm.bak")" == "# original profile" ]] ||
+  upd_report+=" [removed .bash_profile with only its original backup recreated or backup changed]"
 cmp -s "$upd_home/.config/autostart/lightxdm-gpg-agent-tty.desktop" "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" ||
   upd_report+=" [new dotfile not installed]"
 # An executable directory ~/.wayland-session starts nothing (the login hooks need a regular file).

@@ -632,6 +632,18 @@ echo "# post-install xinit edit 2" >"$reinstall_edit_home/.xinitrc"
 )
 echo "# post-install bash edit 3" >"$reinstall_edit_home/.bash_profile"
 echo "# post-install xinit edit 3" >"$reinstall_edit_home/.xinitrc"
+# Uninstall and reinstall must both keep the two edits already saved.
+third_edit_home="$TMP_DIR/home_uninstall_third_edit"
+cp -a -- "$reinstall_edit_home" "$third_edit_home"
+if TARGET_HOME="$third_edit_home" bash -c 'source "$1/uninstall.sh" && cleanup_home_dotfiles' _ "$REPO_ROOT" >/dev/null &&
+  [[ "$(<"$third_edit_home/.bash_profile")" == "# skel bash_profile" &&
+    "$(<"$third_edit_home/.bash_profile.lightxdm-edited")" == "$expected_bash_edit1" &&
+    "$(<"$third_edit_home/.bash_profile.lightxdm-edited.1")" == "# post-install bash edit 2" &&
+    "$(<"$third_edit_home/.bash_profile.lightxdm-edited.2")" == "# post-install bash edit 3" ]]; then
+  pass "uninstall restores .bash_profile and keeps all three saved edits"
+else
+  fail "uninstall restores .bash_profile and keeps all three saved edits"
+fi
 (
   export HOME="$reinstall_edit_home"
   export USER="${USER:-testuser}"

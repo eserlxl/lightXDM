@@ -518,7 +518,8 @@ for rec_way in update accept backed-up copied other-desktop linked saved-linked 
       cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$HOME/.config/lightxdm/.xinitrc-dwm"
     elif [[ "$rec_way" == other-desktop ]]; then
       tee "$HOME/.xinitrc" <"$REPO_ROOT/dotfiles/.xinitrc-xfce" >"$HOME/.config/lightxdm/.xinitrc-xfce"
-      printf '#!/bin/sh\nexport DESKTOP_SESSION=dwm\nexec dwm # mine\n' >"$HOME/.config/lightxdm/.xinitrc-dwm"
+      printf '#!/bin/sh\nexport DESKTOP_SESSION=xfce\nexport DESKTOP_SESSION=dwm\nexec dwm # mine\n' \
+        >"$HOME/.config/lightxdm/.xinitrc-dwm"
       copy_dotfiles dwm && mv "$HOME/.config/lightxdm/.xinitrc-dwm" "$HOME/mine" || exit 1
     fi
     if [[ "$rec_way" == accept ]]; then

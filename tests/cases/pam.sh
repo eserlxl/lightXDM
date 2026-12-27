@@ -1157,27 +1157,30 @@ else
 fi
 
 # (b) User edit outside lightXDM's lines: refuses, prints unified diff + pacdiff + lightxdm-update, files byte-identical
-reset_pam_tp_fixture
-printf '# user custom pam rule\n' >>"$pam_tp_etc/pam.d/login"
-cp -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/b_login_orig"
-cp -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/b_pacnew_orig"
-pam_tp_b_dry_rc=0
-pam_tp_b_dry_out="$(run_pam_tp_install --pam-only --take-pacnew --dry-run --de i3 2>&1)" || pam_tp_b_dry_rc=$?
-pam_tp_b_dry_sudo_empty=1
-[[ ! -s "$pam_tp_sudo_log" ]] || pam_tp_b_dry_sudo_empty=0
-pam_tp_b_rc=0
-pam_tp_b_out="$(run_pam_tp_install --pam-only --take-pacnew --de i3 2>&1)" || pam_tp_b_rc=$?
-if [[ $pam_tp_b_dry_rc -ne 0 && $pam_tp_b_dry_sudo_empty -eq 1 && $pam_tp_b_rc -ne 0 &&
-  "$pam_tp_b_dry_out" == *"--- "* && "$pam_tp_b_dry_out" == *"+++ "* && "$pam_tp_b_dry_out" == *"+# user custom pam rule"* &&
-  "$pam_tp_b_out" == *"--- "* && "$pam_tp_b_out" == *"+++ "* && "$pam_tp_b_out" == *"+# user custom pam rule"* &&
-  "$pam_tp_b_out" == *"pacdiff"* && "$pam_tp_b_out" == *"lightxdm-update"* &&
-  ! -e "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew" && ! -e "$pam_tp_etc/lightxdm/pam-login-base" ]] &&
-  cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/b_login_orig" &&
-  cmp -s -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/b_pacnew_orig"; then
-  pass "--pam-only --take-pacnew refuses user edits outside lightXDM lines with diff and leaves files byte-identical"
-else
-  fail "--pam-only --take-pacnew user edit refusal (dry_rc=$pam_tp_b_dry_rc live_rc=$pam_tp_b_rc dry_sudo_empty=$pam_tp_b_dry_sudo_empty dry=$pam_tp_b_dry_out live=$pam_tp_b_out)"
-fi
+for pam_tp_b_nl in with without; do
+  reset_pam_tp_fixture
+  printf '# user custom pam rule' >>"$pam_tp_etc/pam.d/login"
+  [[ "$pam_tp_b_nl" == without ]] || printf '\n' >>"$pam_tp_etc/pam.d/login"
+  cp -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/b_login_orig"
+  cp -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/b_pacnew_orig"
+  pam_tp_b_dry_rc=0
+  pam_tp_b_dry_out="$(run_pam_tp_install --pam-only --take-pacnew --dry-run --de i3 2>&1)" || pam_tp_b_dry_rc=$?
+  pam_tp_b_dry_sudo_empty=1
+  [[ ! -s "$pam_tp_sudo_log" ]] || pam_tp_b_dry_sudo_empty=0
+  pam_tp_b_rc=0
+  pam_tp_b_out="$(run_pam_tp_install --pam-only --take-pacnew --de i3 2>&1)" || pam_tp_b_rc=$?
+  if [[ $pam_tp_b_dry_rc -ne 0 && $pam_tp_b_dry_sudo_empty -eq 1 && $pam_tp_b_rc -ne 0 &&
+    "$pam_tp_b_dry_out" == *"--- "* && "$pam_tp_b_dry_out" == *"+++ "* && "$pam_tp_b_dry_out" == *"+# user custom pam rule"* &&
+    "$pam_tp_b_out" == *"--- "* && "$pam_tp_b_out" == *"+++ "* && "$pam_tp_b_out" == *"+# user custom pam rule"* &&
+    "$pam_tp_b_out" == *"pacdiff"* && "$pam_tp_b_out" == *"lightxdm-update"* &&
+    ! -e "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew" && ! -e "$pam_tp_etc/lightxdm/pam-login-base" ]] &&
+    cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/b_login_orig" &&
+    cmp -s -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/b_pacnew_orig"; then
+    pass "--pam-only --take-pacnew refuses user edits outside lightXDM lines and leaves files unchanged ($pam_tp_b_nl final newline)"
+  else
+    fail "--pam-only --take-pacnew user edit refusal $pam_tp_b_nl final newline (dry_rc=$pam_tp_b_dry_rc live_rc=$pam_tp_b_rc dry_sudo_empty=$pam_tp_b_dry_sudo_empty dry=$pam_tp_b_dry_out live=$pam_tp_b_out)"
+  fi
+done
 
 # (c) Missing, symlinked, or unreadable backup: refuses with "cannot tell" and leaves files unchanged
 reset_pam_tp_fixture
