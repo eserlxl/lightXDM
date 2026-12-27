@@ -942,7 +942,7 @@ needs_gnome_session_type() (
   [[ "${template##*/}" == .wayland-session-* && -f "$template" && -r "$template" ]] || return 1
   # The first imported DesktopNames value can identify GNOME even when Exec names a session wrapper.
   # printf %q writes $'...' around a later name with a control character, or a non-ASCII one under the C locale.
-  if grep -Eq "^export XDG_CURRENT_DESKTOP=(\\\$')?(GNOME|GNOME-Classic)(:.*)?\$" "$template"; then
+  if grep -Eq "^export XDG_CURRENT_DESKTOP=(\\\$?['\"])?(GNOME|GNOME-Classic)(['\"]|:.*)?\$" "$template"; then
     return 0
   fi
   session_line="$(template_session_exec "$template")" || return 1
@@ -959,7 +959,7 @@ starts_gnome_session() (
   local args=()
   # Read the literal words emitted by the importer, including env NAME=value before gnome-session.
   # shellcheck disable=SC2162
-  read -a args <<< "$1"
+  read -a args <<< "${1//[\'\"]/}"
   set -- "${args[@]}"
   case "${1:-}" in
     env | */env)

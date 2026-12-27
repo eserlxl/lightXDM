@@ -2493,6 +2493,22 @@ check_gnome_session_import() (
   run_isess_cmd --de work --no-packages --no-keyring || return 1
   cmp -s "$login" "$login.lightxdm.bak" && [[ ! -e "$conf" ]] || return 1
 
+  printf '%s\n' '#!/bin/bash' 'export XDG_CURRENT_DESKTOP="GNOME"' 'exec waybox' >"$template"
+  run_isess_cmd --de work --no-packages || return 1
+  if ! grep -Fxq "$gnome_marker" "$login" || ! grep -Fxq 'gnome_session_type=1' "$choices"; then
+    echo "quoted GNOME desktop lost its PAM registration"
+    return 1
+  fi
+  local line
+  for line in 'exec "/usr/bin/gnome-session"' "exec 'env' \"A=1\" 'gnome-session'"; do
+    printf '%s\n' "$line" >"$template"
+    installing_template="$template" needs_gnome_session_type work || { echo "missed $line"; return 1; }
+  done
+  for line in 'export XDG_CURRENT_DESKTOP="GNOMEX"' "export XDG_CURRENT_DESKTOP=\$GNOME" "exec sway -c 'gnome-session'"; do
+    printf '%s\n' "$line" >"$template"
+    if installing_template="$template" needs_gnome_session_type work; then echo "matched $line"; return 1; fi
+  done
+
   # A different machine login owner makes the variant a home-only import, including on update.
   reset_isess_fixture
   printf 'session include system-local-login\n' >>"$login"
