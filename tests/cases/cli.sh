@@ -1477,12 +1477,21 @@ else
 fi
 
 inst_aur="$(sed -n '/^## Install from the AUR/,/^## Machine login ownership/p' "$REPO_ROOT/docs/installation.md")"
-inst_clone="$(sed -n '/^## Quick Install/,/^After the next login/p' "$REPO_ROOT/docs/installation.md")"
+inst_clone="$(sed -n '/^## Quick Install/,/^### Options/p' "$REPO_ROOT/docs/installation.md")"
 if [[ "$inst_aur" == *"zsh or fish"*"lightxdm-install --setup-shell auto"* &&
-  "$inst_clone" == *"zsh or fish"*"bash install.sh --setup-shell auto"* ]]; then
+  "$inst_clone" == *"zsh or fish"*"bash install.sh --setup-shell auto"*"After the next login"* ]]; then
   pass "both quick installs set up zsh or fish before the next login"
 else
   fail "quick installs need the zsh or fish setup command before the next login"
+fi
+
+# After the restart a terminal opens in the home folder, where "bash install.sh" finds nothing.
+inst_readme="$(sed -n '/^## Quick start$/,/^## Install$/p' "$REPO_ROOT/README.md")"
+if [[ "$inst_clone" == *"After the next login"*$'\n'"cd ~/lightXDM "*$'\n'"bash install.sh --verify-session"* &&
+  "$inst_readme" == *"--verify-session\` in the folder of your Git clone"*"--doctor\` in that folder"* ]]; then
+  pass "both quick starts name the folder of the clone beside the checks after the restart"
+else
+  fail "quick starts need the folder of the clone beside the checks after the restart"
 fi
 
 # The one-line usage text that option errors print names every long option, except the deprecated --no-polkit-rule.

@@ -87,6 +87,7 @@ bash install.sh --install-session sway             # set up a compositor or wind
 After the next login, check the result:
 
 ```sh
+cd ~/lightXDM                      # the folder of the clone
 bash install.sh --verify-session   # from a terminal inside the desktop
 bash install.sh --doctor           # checks the whole setup and names the command that repairs each problem
 ```
