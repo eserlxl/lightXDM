@@ -558,6 +558,8 @@ configure_password_login() {
       printf 'TTY1 login: ask only for the password of %s, picture %s (%s)\n' "$real_user" "$picture" "$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf"
       preview_autologin_dropins "the preset user"
       [[ ! -e "${MACHINE_OWNER_FILE%/*}/tty1.issue" ]] || printf 'TTY1 picture: keep %s if you edited it\n' "${MACHINE_OWNER_FILE%/*}/tty1.issue"
+      local start="${MACHINE_OWNER_FILE%/*}/tty1-login"
+      [[ ! -e "$start" ]] || printf 'TTY1 start script: replace %s (saved as %s.lightxdm-edited if you edited it)\n' "$start" "$start"
     else
       preview_password_getty
       preview_tty1_picture "$AUTOLOGIN_DROPIN_DIR"

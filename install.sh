@@ -912,16 +912,19 @@ Options:
                     come back). Autologin stays as it is. The owner's update renews a preset user's TTY1
                     start script unless you edited it. For GNOME, it restores a missing settings file
                     (/etc/lightxdm/gnome-session-type.conf) and keeps your edits to a readable regular file.
+                    If the saved desktop does not need that file, it saves edits before removing the file.
                     If no owner is recorded, it asks on a terminal whether your account set lightXDM up.
                     It ends with any problems --doctor finds (combinable with
                     --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>;
                     interactive cannot combine with --non-interactive)
   --pam-only        add lightXDM's lines (for --de <id>, or the saved desktop) to /etc/pam.d/login
                     (keyring unlock and GNOME's session-type block). For GNOME, also restore the shipped
-                    /etc/lightxdm/gnome-session-type.conf and save readable regular files with edits as
-                    /etc/lightxdm/gnome-session-type.conf.lightxdm-edited first. With --no-keyring, only
-                    GNOME's block and settings file are set up. No packages, dotfiles or display managers
-                    change. Saved choices record only the keyring it turns on for the saved desktop.
+                    /etc/lightxdm/gnome-session-type.conf. Remove it for desktops that do not need it.
+                    Before either change, save edits to a readable regular file as
+                    /etc/lightxdm/gnome-session-type.conf.lightxdm-edited. With --no-keyring, update
+                    GNOME's block and settings file as needed and remove /etc/lightxdm/pam-keyring
+                    if the login file has no keyring lines. No packages, dotfiles or display managers change.
+                    Saved choices record only the keyring it turns on for the saved desktop.
                     An explicit built-in --de with --no-keyring works without a home directory
   --take-pacnew     with --pam-only, replace /etc/pam.d/login with /etc/pam.d/login.pacnew, put
                     lightXDM's lines back and remove the .pacnew last, only when the login file differs

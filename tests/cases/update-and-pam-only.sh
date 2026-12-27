@@ -1895,6 +1895,8 @@ po_run() {
     bash -c 'source "$1/install.sh"; shift; check_root() { :; }; main "$@"' _ "$REPO_ROOT" "$@" 2>&1
 }
 po_report=""
+po_out="$(po_run --help)" && [[ "$po_out" == *"remove /etc/lightxdm/pam-keyring"* ]] ||
+  po_report+=" [--help omits removal of the keyring record]"
 po_out="$(po_run --dry-run --pam-only --de gnome --no-keyring)" || po_report+=" [dry-run failed: $po_out]"
 if [[ "$po_out" != *"Desktop: gnome (--pam-only: no packages, dotfiles or display managers; saved choices record the keyring only for the saved desktop)"* ||
   "$po_out" != *"PAM keyring: skipped (--no-keyring)"* || "$po_out" != *"$gnome_marker"* || "$po_out" == *"Dotfile"* ||
@@ -1949,14 +1951,21 @@ po_configure() {
 po_out="$(po_configure "$REPO_ROOT" --check)" && [[ "$po_out" != *"Saving edited"* && ! -e "$po_conf.lightxdm-edited" ]] &&
   cmp -s -- "$po_conf" "$po_dir/edited" || po_report+=" [--check changed edited GNOME settings: $po_out]"
 printf 'Earlier edit\n' >"$po_conf.lightxdm-edited"
+po_draft="$po_conf.lightxdm-edited.new"
+printf 'draft\n' >"$po_draft"
 po_rc=0
 po_out="$(PO_FAIL_COPY="$po_conf.lightxdm-edited" po_run --pam-only --de gnome --no-keyring)" || po_rc=$?
-[[ $po_rc -eq 1 && ! -e "$po_conf.lightxdm-edited.new" && "$(<"$po_conf.lightxdm-edited")" == "Earlier edit" ]] &&
+[[ $po_rc -eq 1 && "$(<"$po_conf.lightxdm-edited")" == "Earlier edit" ]] &&
   cmp -s -- "$po_conf" "$po_dir/edited" || po_report+=" [partial GNOME copy or lost edit after a failed save: rc=$po_rc, $po_out]"
+[[ "$(compgen -G "$po_conf.lightxdm-edited.*")" == "$po_draft" && "$(<"$po_draft")" == draft ]] ||
+  po_report+=" [failed save lost the GNOME draft or left a temporary copy]"
 rm -f -- "$po_conf.lightxdm-edited"
+printf 'draft\n' >"$po_draft"
 cp -p -- "$po_dir/edited" "$po_conf"
 po_out="$(po_run --pam-only --de gnome --no-keyring)" && cmp -s -- "$po_src" "$po_conf" ||
   po_report+=" [--pam-only did not restore GNOME settings: $po_out]"
+[[ "$(compgen -G "$po_conf.lightxdm-edited.*")" == "$po_draft" && "$(<"$po_draft")" == draft ]] ||
+  po_report+=" [--pam-only lost the GNOME draft or left a temporary copy]"
 [[ "$po_out" == *"Saving edited $po_conf to $po_conf.lightxdm-edited"* ]] &&
   cmp -s -- "$po_dir/edited" "$po_conf.lightxdm-edited" &&
   [[ "$(stat -c '%a %Y' -- "$po_conf.lightxdm-edited")" == "640 1000000000" ]] ||
@@ -2097,6 +2106,25 @@ if ! grep -Fxq -- "$PAM_KWALLET_AUTH" "$po_saved_dir/login" ||
     "$po_saved_out" != *"de=i3"* || "$po_saved_out" != *"targeted plasma"* ]]; then
   po_saved_report+=" [other-de: login=$(cat "$po_saved_dir/login") rec=$(cat "$po_saved_dir/pam-keyring" 2>&1) choices=$(cat "$po_saved_choices" 2>&1) out=$po_saved_out]"
 fi
+# The saved i3 install removes GNOME's settings even if a merge already removed the PAM block.
+po_saved_conf="$po_saved_dir/gnome-session-type.conf"
+po_saved_out="$(po_saved_run --pam-only --de gnome --no-keyring)" || po_saved_report+=" [GNOME setup: $po_saved_out]"
+for po_block in present absent; do
+  po_found=absent
+  if grep -Fxq -- "$gnome_marker" "$po_saved_dir/login"; then
+    po_found=present
+  fi
+  [[ "$po_found" == "$po_block" ]] || po_saved_report+=" [GNOME block $po_found, expected $po_block]"
+  printf 'MY_SETTING DEFAULT=%s\n' "$po_block" >>"$po_saved_conf"
+  cp -- "$po_saved_conf" "$po_saved_dir/edit"
+  po_saved_out="$(po_saved_run --update --dry-run)" && cmp -s -- "$po_saved_conf" "$po_saved_dir/edit" &&
+    [[ "$po_saved_out" == *"Save edited $po_saved_conf to $po_saved_conf.lightxdm-edited"* &&
+      "$po_saved_out" == *"  remove $po_saved_conf"* ]] || po_saved_report+=" [GNOME removal preview, block $po_block]"
+  po_saved_out="$(po_saved_run --update)" && [[ ! -e "$po_saved_conf" &&
+    "$po_saved_out" == *"Saving edited $po_saved_conf to $po_saved_conf.lightxdm-edited"* ]] &&
+    cmp -s -- "$po_saved_conf.lightxdm-edited" "$po_saved_dir/edit" ||
+    po_saved_report+=" [--update lost edited GNOME settings, block $po_block]"
+done
 # 4) Clobber sequence: a saved custom kwallet desktop keeps kwallet after --pam-only for another desktop rewrote pam-keyring to gnome.
 cp -- "$po_saved_stock" "$po_saved_dir/login"
 printf 'kwallet\n' >"$po_saved_dir/pam-keyring"

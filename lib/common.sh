@@ -604,16 +604,17 @@ publish_login_pam_file() (
 )
 
 # Save the edited file $1 as $1.lightxdm-edited with its mode and timestamps. The same bytes are saved once; an earlier
-# copy gets a number. The copy takes the name only when it is complete: a cp that fails puts the earlier copy back there.
+# copy gets a number. A unique temporary name protects drafts beside the copy until the rename.
 # The remaining arguments are the command that gives access to the folder, if one is needed.
 save_edited_system_file() {
-  local file="$1" copy="$1.lightxdm-edited" elevate=("${@:2}")
+  local file="$1" copy="$1.lightxdm-edited" elevate=("${@:2}") new
   if [[ -f "$copy" && ! -L "$copy" ]] && "${elevate[@]}" cmp -s -- "$file" "$copy"; then
     return 0
   fi
-  if ! "${elevate[@]}" cp -PT --preserve=mode,timestamps -- "$file" "$copy.new" ||
-    ! "${elevate[@]}" mv -T --backup=numbered -- "$copy.new" "$copy"; then
-    "${elevate[@]}" rm -f -- "$copy.new"
+  new="$("${elevate[@]}" mktemp -- "$copy.XXXXXX")" || return 1
+  if ! "${elevate[@]}" cp -PT --preserve=mode,timestamps -- "$file" "$new" ||
+    ! "${elevate[@]}" mv -T --backup=numbered -- "$new" "$copy"; then
+    "${elevate[@]}" rm -f -- "$new"
     return 1
   fi
 }

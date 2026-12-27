@@ -1046,11 +1046,12 @@ configure_gnome_session_type() (
     fi
   }
   local src="$SCRIPT_DIR/pam/gnome-session-type.conf" keep_conf="" edit_copy=""
-  if [[ $needs_gnome -eq 1 && "$action" != --check &&
+  if [[ "$action" != --check &&
     -f "$GNOME_SESSION_TYPE_DEST" && ! -L "$GNOME_SESSION_TYPE_DEST" && -r "$GNOME_SESSION_TYPE_DEST" ]] &&
     ! is_past_lightxdm_template "$GNOME_SESSION_TYPE_DEST" gnome-session-type.conf; then
     edit_copy="$GNOME_SESSION_TYPE_DEST.lightxdm-edited"
-    [[ "${UPDATE_RUN:-0}" != 1 ]] || keep_conf="$GNOME_SESSION_TYPE_DEST has your own edits, so --update leaves it alone."
+    [[ $needs_gnome -eq 0 || "${UPDATE_RUN:-0}" != 1 ]] ||
+      keep_conf="$GNOME_SESSION_TYPE_DEST has your own edits, so --update leaves it alone."
   fi
   if [[ $preview -eq 1 ]]; then
     if block_edited_on_update; then
@@ -1107,6 +1108,7 @@ configure_gnome_session_type() (
         printf '  remove the lightXDM GNOME block\n'
       fi
       if [[ -e "$GNOME_SESSION_TYPE_DEST" || -L "$GNOME_SESSION_TYPE_DEST" ]]; then
+        [[ -z "$edit_copy" ]] || printf '  Save edited %s to %s\n' "$GNOME_SESSION_TYPE_DEST" "$edit_copy"
         printf '  remove %s\n' "$GNOME_SESSION_TYPE_DEST"
       fi
       if [[ $has_block -eq 0 && ( $login_readable -eq 1 || "$preview_login_state" == "missing" || "$preview_login_state" == "invalid" ) && ! -e "$GNOME_SESSION_TYPE_DEST" && ! -L "$GNOME_SESSION_TYPE_DEST" ]]; then
@@ -1134,6 +1136,10 @@ configure_gnome_session_type() (
     if [[ $needs_gnome -eq 1 || -e "$GNOME_SESSION_TYPE_DEST" || -L "$GNOME_SESSION_TYPE_DEST" ]]; then
       check_install_pam_state_target "$GNOME_SESSION_TYPE_DEST" || return 1
     fi
+  elif [[ $needs_gnome -eq 0 && -n "$edit_copy" ]]; then
+    ensure_safe_state_dir "$GNOME_SESSION_TYPE_DEST" || return 1
+    log "Saving edited $GNOME_SESSION_TYPE_DEST to $edit_copy"
+    save_edited_system_file "$GNOME_SESSION_TYPE_DEST" sudo || return 1
   fi
   if [[ $needs_gnome -eq 0 && $has_block -eq 0 ]]; then
     [[ "$action" != --check ]] || return 0

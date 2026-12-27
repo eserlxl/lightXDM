@@ -3311,10 +3311,13 @@ EOF
       printf 'mine\n' >"$picture"
       sed -i 's/other accounts:/switch accounts:/' "$start"
       cp -p -- "$start" "$lm_case/edited"
+      printf 'draft\n' >"$start.lightxdm-edited.new"
       getty --preset-user testuser --picture tux
       { [[ "$out" == *"TTY1 keeps showing your own picture $picture. "* && "$(<"$picture")" == mine ]] && is_preset tux; } || broken "switch on again"
       { [[ "$out" == *"Saving edited $start to $start.lightxdm-edited"* ]] &&
         cmp -s -- "$lm_case/edited" "$start.lightxdm-edited"; } || broken "switch did not save the edited TTY1 script"
+      [[ "$(compgen -G "$start.lightxdm-edited.*")" == "$start.lightxdm-edited.new" &&
+        "$(<"$start.lightxdm-edited.new")" == draft ]] || broken "switch lost the TTY1 draft or left a temporary copy"
       cp -p -- "$lm_case/edited" "$start"
       getty --preset-user testuser --picture tux
       { [[ $rc -eq 0 && "$out" == *"Saving edited $start to $start.lightxdm-edited"* &&
@@ -3449,12 +3452,14 @@ EOF
       done
       printf '# Another edit\n' >>"$start"
       cp -- "$start" "$lm_case/edited-again"
+      printf 'draft\n' >"$start.lightxdm-edited.new"
       export -f cp
       getty --preset-user testuser
       unset -f cp
-      { [[ $rc -eq 1 && ! -e "$start.lightxdm-edited.new" ]] && cmp -s -- "$start" "$lm_case/edited-again" &&
+      { [[ $rc -eq 1 && "$(compgen -G "$start.lightxdm-edited.*")" == "$start.lightxdm-edited.new" &&
+        "$(<"$start.lightxdm-edited.new")" == draft ]] && cmp -s -- "$start" "$lm_case/edited-again" &&
         cmp -s -- "$lm_case/state.edited/tty1-login" "$start.lightxdm-edited"; } ||
-        broken "partial TTY1 copy or lost edit after a failed save"
+        broken "partial TTY1 copy or lost draft or edit after a failed save"
       ;;
     command)
       : >"$start"
@@ -3596,7 +3601,7 @@ EOF
         "$out" == *"TTY1 login: ask only for the password of testuser, picture arch ($dropin)"* && "$out" == *"PAM keyring: $login"* &&
         "$out" == *"Would remove legacy autologin override: $dropins/override.conf"* &&
         "$out" == *"Warning: $dropins/zz-later.conf overrides the preset user with a later ExecStart= setting."* &&
-        "$out" != *"TTY1 picture"* && ! -e "$dropin" && ! -e "$start" ]] || broken "preview"
+        "$out" != *"TTY1 picture"* && "$out" != *"TTY1 start script:"* && ! -e "$dropin" && ! -e "$start" ]] || broken "preview"
       rm -- "$dropins"/*.conf
       installer --login-mode preset-user --non-interactive
       [[ $rc -eq 0 && "$out" == *"Login mode switched to password login with the preset user testuser with gnome keyring unlock for xfce "* &&
@@ -3657,6 +3662,9 @@ EOF
       done
       [[ "$(tr -d ' \n' <<<"$out")" == *'"remove_files":["'"$dropin"'","'"$start"'","'"$picture"'"]'* ]] || broken "removed files in the JSON preview"
       rm -- "$dropins/zz-later.conf" "$picture"
+      installer --login-mode preset-user --picture tux --dry-run
+      { [[ $rc -eq 0 && "$out" == *"TTY1 start script: replace $start (saved as $start.lightxdm-edited if you edited it)"* &&
+        ! -e "$start.lightxdm-edited" ]] && cmp -s -- "$lm_case/edited" "$start"; } || broken "preview of the TTY1 script copy"
       installer --login-mode preset-user --no-keyring --picture tux --non-interactive
       [[ $rc -eq 0 && "$out" == *"with the preset user testuser without PAM keyring unlock"* &&
         "$(<"$login")" != *pam_gnome_keyring* && "$(<"$choices")" == *no_keyring=1* ]] || broken "live switch without a keyring"
