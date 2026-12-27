@@ -1002,6 +1002,7 @@ Options:
                     permissions, and installed-dotfiles hashes), or dismiss pending *.lightxdm-new updates
                     left by --update without sudo (optional --dry-run; also combinable with --update)
                     Adopting a launcher checks its syntax and session commands, including in a preview.
+                    If a dotfile links to its waiting copy, keep and dismiss refuse to remove that copy.
 
 uninstall.sh reverts these changes; installed packages stay.
 EOF

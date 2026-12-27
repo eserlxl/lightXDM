@@ -792,6 +792,11 @@ run_dotfile_updates() {
 
   _dismiss_dotfile_update() {
     local target="$1" new_file="$2" is_preview="$3"
+    if [[ -L "$target" && "$target" -ef "$new_file" ]]; then
+      log "WARNING: $target links to $new_file. Dismissing it would break the link."
+      LC_ALL=C.UTF-8 printf 'To replace the link with the merged file, run\nmv -Tf -- %q %q\n' "$new_file" "$target" >&2
+      return 1
+    fi
     # Removing the pending copy needs its directory writable, so the preview stops where the live run does.
     check_dotfile_dir_writable "$target" || return 1
     if [[ $is_preview -eq 1 ]]; then

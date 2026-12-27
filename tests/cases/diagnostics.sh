@@ -3249,6 +3249,30 @@ PY
   rm -f "$doc_regular"
 done
 
+# The waiting file can itself be the merged launcher.
+doc_waiting="$doc_link.lightxdm-new"
+doc_merged=$'#!/bin/sh\n# local\nexec startxfce4'
+printf -v doc_want_move 'mv -Tf -- %q %q' "$doc_waiting" "$doc_link"
+for doc_action in keep d dismiss "dismiss --dry-run"; do
+  printf '%s\n' "$doc_merged" >"$doc_waiting"
+  chmod 755 "$doc_waiting"
+  ln -s "${doc_waiting##*/}" "$doc_link"
+  doc_args=(interactive)
+  [[ "$doc_action" != dismiss* ]] || read -r -a doc_args <<<"$doc_action"
+  doc_rc=0
+  doc_out="$(run_doctor_cmd --dotfile-updates "${doc_args[@]}" <<<"$doc_action" 2>&1)" || doc_rc=$?
+  doc_move="${doc_out##*$'\n'}"
+  if [[ $doc_rc -eq 1 && "$doc_out" == *"WARNING: "*"$doc_link links to $doc_waiting"* &&
+    -L "$doc_link" && "$doc_link" -ef "$doc_waiting" && "$doc_move" == "$doc_want_move" ]] &&
+    bash -c "$doc_move" && [[ -f "$doc_link" && ! -L "$doc_link" && -x "$doc_link" &&
+      ! -e "$doc_waiting" && "$(<"$doc_link")" == "$doc_merged" ]]; then
+    pass "--dotfile-updates protects a launcher linked to its waiting file ($doc_action)"
+  else
+    fail "--dotfile-updates linked launcher ($doc_action, rc=$doc_rc, out=$doc_out)"
+  fi
+  rm -f -- "$doc_link" "$doc_waiting"
+done
+
 # A session wrapper, autostart-delay, or crash-window file the login hooks ignore gets one warn row with its remedy
 # (text and JSON); a usable, absent or valid one adds none, and the run still passes either way.
 doc_hook_wrapper="$doctor_home/.config/lightxdm/session-wrapper"
