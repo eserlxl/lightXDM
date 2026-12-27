@@ -392,8 +392,10 @@ run_verify_session() {
         type_status="fail"
         type_detail="got ${session_type:-none}, expected ${expected_type}${de_note}"
         if [[ $needs_gnome -eq 1 && "$expected_type" == "wayland" ]]; then
-          type_fix="restore GNOME's TTY1 Wayland PAM block with: $install_cmd $(gnome_pam_restore_cmd "$de") (or: $install_cmd --fix), then log in on TTY1 again"
-        elif [[ -n "$de" && ! -f "$template" ]]; then
+          type_fix="restore GNOME's TTY1 Wayland PAM block with: $install_cmd $(gnome_pam_restore_cmd "$de")"
+          [[ ! -f "$template" ]] || type_fix+=" (or: $install_cmd --fix)"
+          type_fix+=", then log in on TTY1 again"
+        elif [[ ! -f "$template" ]]; then
           type_fix="see what is missing with: $install_cmd --doctor"
         elif [[ "$expected_type" == "wayland" ]]; then
           type_fix="check ~/.wayland-session and TTY1 launcher with: $install_cmd --doctor (or restore with: $install_cmd --recover)"
