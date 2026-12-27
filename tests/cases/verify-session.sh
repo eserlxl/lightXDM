@@ -102,7 +102,7 @@ else
     "$vs_output" == *"Session type: ok (wayland for plasma)"* &&
     "$vs_output" == *"Keyring: ok (kwallet collection 'kdewallet' is unlocked)"* &&
     "$vs_largs" == "show-session 2 -p TTY -p Type -p Class" &&
-    "$vs_bargs" == "--user --auto-start=no get-property org.freedesktop.secrets /org/freedesktop/secrets/collection/kdewallet org.freedesktop.Secret.Collection Locked" &&
+    "$vs_bargs" == "--user --auto-start=no call org.freedesktop.secrets /org/freedesktop/secrets/collection/kdewallet org.freedesktop.DBus.Properties Get ss org.freedesktop.Secret.Collection Locked" &&
     ! -s "$STUB_LOG" ]]; then
     pass "--verify-session passes for a matching wayland tty1 session with unlocked kwallet"
   else
@@ -1601,7 +1601,7 @@ EOF
   cat >"$bin/busctl" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$SYNC_BUSCTL_LOG"
-printf 'b false\n'
+printf 'v b false\n'
 exit 0
 EOF
   cat >"$bin/pkcheck" <<'EOF'

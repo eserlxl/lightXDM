@@ -12,17 +12,19 @@ check_keyring_unlocked() {
     gnome) collection="login" ;;
     kwallet) collection="kdewallet" ;;
   esac
-  output="$(busctl --user --auto-start=no get-property org.freedesktop.secrets \
-    "/org/freedesktop/secrets/collection/$collection" org.freedesktop.Secret.Collection Locked 2>&1)" || status=$?
+  # busctl reads --auto-start only for call and emit; get-property would start a stopped service.
+  output="$(busctl --user --auto-start=no call org.freedesktop.secrets \
+    "/org/freedesktop/secrets/collection/$collection" org.freedesktop.DBus.Properties Get ss \
+    org.freedesktop.Secret.Collection Locked 2>&1)" || status=$?
   if [[ $status -eq 0 ]]; then
     case "$output" in
-      'b false')
+      'v b false')
         state="unlocked"
         unlocked_json="true"
         locked_json="false"
         result=0
         ;;
-      'b true')
+      'v b true')
         state="locked"
         unlocked_json="false"
         locked_json="true"

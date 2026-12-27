@@ -984,7 +984,7 @@ else
       set -e
       ck_args="$(cat "$ck_dir/busctl.log")"
       if [[ $ck_status -eq $ck_expected_status && "$ck_output" == *"$ck_message"* &&
-        "$ck_args" == "--user --auto-start=no get-property org.freedesktop.secrets /org/freedesktop/secrets/collection/$ck_collection org.freedesktop.Secret.Collection Locked" &&
+        "$ck_args" == "--user --auto-start=no call org.freedesktop.secrets /org/freedesktop/secrets/collection/$ck_collection org.freedesktop.DBus.Properties Get ss org.freedesktop.Secret.Collection Locked" &&
         ! -s "$STUB_LOG" ]]; then
         pass "--check-keyring $ck_backend reports $ck_result without activation or sudo"
       else
@@ -1014,7 +1014,7 @@ else
         set -e
         ck_args="$(cat "$ck_dir/busctl.log")"
         if [[ $ck_status -eq $ck_expected_status && ! -s "$ck_dir/json.err" &&
-          "$ck_args" == "--user --auto-start=no get-property org.freedesktop.secrets /org/freedesktop/secrets/collection/$ck_collection org.freedesktop.Secret.Collection Locked" &&
+          "$ck_args" == "--user --auto-start=no call org.freedesktop.secrets /org/freedesktop/secrets/collection/$ck_collection org.freedesktop.DBus.Properties Get ss org.freedesktop.Secret.Collection Locked" &&
           ! -s "$STUB_LOG" ]] &&
           CK_BACKEND="$ck_backend" CK_COLLECTION="$ck_collection" CK_RESULT="$ck_result" python3 - "$ck_output" <<'PY'
 import json, os, sys
@@ -1089,7 +1089,7 @@ PY
     ck_args="$(cat "$ck_dir/busctl.log")"
     if [[ $ck_status -eq 1 && "$ck_output" == *"=> --check-keyring auto: using $ck_backend"* &&
       "$ck_output" == *"collection '$ck_collection' is locked."* &&
-      "$ck_args" == "--user --auto-start=no get-property org.freedesktop.secrets /org/freedesktop/secrets/collection/$ck_collection org.freedesktop.Secret.Collection Locked" &&
+      "$ck_args" == "--user --auto-start=no call org.freedesktop.secrets /org/freedesktop/secrets/collection/$ck_collection org.freedesktop.DBus.Properties Get ss org.freedesktop.Secret.Collection Locked" &&
       ! -s "$STUB_LOG" ]]; then
       pass "--check-keyring auto resolves $ck_backend from a saved $ck_saved_de choice and names it"
     else
@@ -1141,7 +1141,7 @@ PY
   ck_args="$(cat "$ck_dir/busctl.log")"
   if [[ $ck_status -eq 1 && "$ck_output" == *"=> --check-keyring auto: using $ck_backend"* &&
     "$ck_output" == *"collection '$ck_collection' is locked."* &&
-    "$ck_args" == "--user --auto-start=no get-property org.freedesktop.secrets /org/freedesktop/secrets/collection/$ck_collection org.freedesktop.Secret.Collection Locked" &&
+    "$ck_args" == "--user --auto-start=no call org.freedesktop.secrets /org/freedesktop/secrets/collection/$ck_collection org.freedesktop.DBus.Properties Get ss org.freedesktop.Secret.Collection Locked" &&
     ! -s "$STUB_LOG" ]]; then
     pass "--check-keyring auto resolves $ck_backend from a saved $ck_saved_de choice and names it"
   else

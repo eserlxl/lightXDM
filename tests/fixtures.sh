@@ -971,8 +971,8 @@ cat >"$ck_dir/bin/busctl" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$KEYRING_CHECK_LOG"
 case "$KEYRING_CHECK_RESULT" in
-  unlocked) echo 'b false' ;;
-  locked) echo 'b true' ;;
+  unlocked) echo 'v b false' ;;
+  locked) echo 'v b true' ;;
   unavailable) echo 'Unknown object' >&2; exit 1 ;;
   unexpected) echo 's unexpected' ;;
   empty) exit 0 ;;

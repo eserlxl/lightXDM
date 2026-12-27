@@ -3180,7 +3180,7 @@ EOF
   rm -f -- "$bin/uwsm"
   cat >"$bin/busctl" <<'EOF'
 #!/usr/bin/env bash
-printf 'b false\n'
+printf 'v b false\n'
 EOF
   chmod +x "$bin/"{id,getent,busctl}
 

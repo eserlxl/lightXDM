@@ -1690,8 +1690,8 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
   before calling them. `--sync-env` is refused over SSH (`SSH_CONNECTION` or `SSH_TTY` set) and together
   with `--json`.
 - **No service is started by a query:** `check_keyring_unlocked` asks the user bus with
-  `busctl --user --auto-start=no` and returns 0 unlocked, 1 locked, 2 unavailable; `gpg-connect-agent`
-  runs with `--no-autostart`.
+  `busctl --user --auto-start=no call` (`busctl` ignores that option for `get-property`) and returns
+  0 unlocked, 1 locked, 2 unavailable; `gpg-connect-agent` runs with `--no-autostart`.
 - **`--sync-env`** repairs only what failed of the gpg-agent and activation checks:
   `gpg-connect-agent --no-autostart updatestartuptty /bye`, and
   `dbus-update-activation-environment --systemd` with the non-empty ones of
