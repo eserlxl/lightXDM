@@ -2896,10 +2896,10 @@ EOF
     fi
   done
 
-  # 2. Each readable trace of an earlier install alone requires explicit adoption before either login change.
+  # 2. Each readable trace of an earlier install outside the home requires adoption before either login change.
   local legacy_case artifact home_before
   for legacy_case in pam-backup polkit-rule polkit-bak polkit-absent dm-record pam-keyring pam-login-base \
-    gnome-session-type autologin-dropin legacy-override lightxde-backup install-choices; do
+    gnome-session-type autologin-dropin legacy-override lightxde-backup; do
     c="$root/unowned_$legacy_case"
     mkdir -p "$c/etc/lightxdm" "$c/etc/pam.d" "$c/getty.d" "$c/home" || return 1
     chmod 755 -- "$c/etc/lightxdm" || return 1
@@ -2941,11 +2941,6 @@ EOF
       lightxde-backup)
         artifact="$c/etc/pam.d/login.lightxde.bak.1751000000"
         cp -- "$c/etc/pam.d/login" "$artifact" || return 1
-        ;;
-      install-choices)
-        artifact="$c/home/.local/state/lightxdm/install-choices"
-        mkdir -p "${artifact%/*}" || return 1
-        printf 'de=xfce\nno_packages=1\n' >"$artifact" || return 1
         ;;
     esac
     printf 'unchanged\n' >"$c/home/sentinel" || return 1
@@ -3507,6 +3502,7 @@ rm -rf "$TMP_DIR/update_install_pending"
 update_owner_question_case() (
   local root="$TMP_DIR/update_owner_question" c="" out="" rc=0 answer="" number=0 doctor="" doctor_rc=0 all="" shared=""
   local asked="Did testuser, and not another account, set lightXDM up on this computer?"
+  local reinstall="If you reinstalled the system and kept your home folder, answer no and run"
   local would_ask="Without --dry-run, the update asks on a terminal whether testuser is the owner."
   local skipped="Shared login configuration is skipped for testuser (UID $EUID)."
   local checking="=> Checking the setup ($CMD_INSTALL --doctor lists every check)..."
@@ -3556,6 +3552,7 @@ EOF
       "PAM_KEYRING_STATE=$c/etc/lightxdm/pam-keyring" "PAM_LOGIN_BASE_STATE=$c/etc/lightxdm/pam-login-base"
       "GNOME_SESSION_TYPE_DEST=$c/etc/lightxdm/gnome-session-type.conf" "DM_STATE_FILE=$c/etc/lightxdm/disabled-display-managers"
       "DISPLAY_MANAGER_LINK=$c/dm/display-manager.service" "AUTOLOGIN_DROPIN_DIR=$c/getty.d" "OVERRIDE_DIR=$c/getty.d"
+      "POLKIT_RULE=$c/etc/polkit.rules"
       bash "$REPO_ROOT/install.sh")
   }
   # Run install.sh with the options $2... on a terminal and give the answer $1 when it asks.
@@ -3599,7 +3596,8 @@ PY
     # An update that needs sudo for a record asks for the password once all the same.
     [[ $can_unshare -eq 0 ]] || chmod 000 -- "$c/etc/lightxdm/pam-keyring"
     on_terminal "$answer"$'\n' --update
-    if [[ $rc -ne 0 || "$out" != *"$asked"*$'\n'"=> Updating with the saved choices: "*"=> Machine login owner: UID $EUID (testuser)."* ||
+    if [[ $rc -ne 0 || "$out" == *"$reinstall"* ||
+      "$out" != *"$asked"*$'\n'"=> Updating with the saved choices: "*"=> Machine login owner: UID $EUID (testuser)."* ||
       "$out" == *"To adopt the shared configuration"* || "$out" == *"$skipped"* || "$(<"$c/etc/lightxdm/owner-uid")" != "$EUID" ]] ||
       [[ "$(<"$c/sudo.log")" != $'-v\n'*"/install.sh --set-owner testuser"$'\n'* || "$(grep -cx -e -v "$c/sudo.log")" -ne 1 ]] ||
       grep -qxF -- "$old_line" "$c/etc/pam.d/login" || ! grep -qxF -- "$new_line" "$c/etc/pam.d/login" || ! ends_with_check; then
@@ -3682,6 +3680,26 @@ PY
   on_terminal $'y\n' --update
   if [[ $rc -ne 0 || "$out" == *"$asked"* || "$out" != *"$skipped"* || -e "$c/sudo.log" ]]; then
     echo "another owner: rc=$rc out=$out"
+    return 1
+  fi
+
+  # Only the home folder survived a reinstall. The saved package choice belongs in both commands.
+  new_machine old_home
+  mv "$c/etc/pam.d/login.lightxdm.bak" "$c/etc/pam.d/login"
+  rm -- "$c/etc/lightxdm/pam-keyring"
+  ln -s "$dr_bin/systemctl" "$root/bin/systemctl"
+  shared="$(files_of etc)"
+  local install="$CMD_INSTALL --de xfce --no-packages"
+  on_terminal $'n\n' --update
+  if ! ends_with_check || [[ $doctor_rc -ne 1 || "$doctor" == *"--set-owner"* ||
+    "$doctor" != *"Machine login owner: WARN (this computer's login settings are not set up for lightXDM — run $install)"* ||
+    "$doctor" != *"Display managers: FAIL"*" — see Machine login owner first:"* ]]; then
+    echo "old home --doctor: $doctor"
+    return 1
+  fi
+  if [[ $rc -ne 0 || "$out" != *"$reinstall $install"$'\n'"$asked"*"$skipped"* ||
+    "$(files_of etc)" != "$shared" || -e "$c/sudo.log" ]]; then
+    echo "old home --update: rc=$rc out=$out"
     return 1
   fi
 )

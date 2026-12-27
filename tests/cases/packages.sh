@@ -1246,6 +1246,31 @@ EOF
     echo "p5 valid first install: rc=$rc sudo=$(<"$sudo_log") out=$out"
     return 1
   fi
+
+  # A reinstalled system can still have the last desktop saved in the user's home.
+  c="$root/old_home"
+  mkdir -p "$c/etc/pam.d" "$c/home/.local/state/lightxdm"
+  write_stock_login "$c/etc/pam.d/login"
+  printf 'de=xfce\nno_packages=0\n' >"$c/home/.local/state/lightxdm/install-choices"
+  ln -s "$dr_bin/systemctl" "$root/bin/systemctl"
+  rc=0
+  out="$(run_case "$c" "" "$c/units" "" --de xfce --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"would assign testuser (UID $EUID)"* || "$out" != *$'\nxorg-xinit\n'* ||
+    "$out" != *"Display manager: sddm.service"* || -s "$sudo_log" || -e "$c/etc/lightxdm" ]]; then
+    echo "old home --de xfce --dry-run: rc=$rc out=$out"
+    return 1
+  fi
+  : >"$root/stub.log"
+  out="$(STUB_PACMAN_MISSING=xorg-xinit run_case "$c" "" "$c/units" "" --de xfce 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || ! -f "$c/etc/lightxdm/owner-uid" || "$(<"$c/etc/lightxdm/owner-uid")" != "$EUID" ]] ||
+    ! grep -Fxq 'pacman -S --needed --noconfirm xorg-xinit' "$root/stub.log" ||
+    ! grep -Fxq "$PAM_GNOME_KEYRING_AUTH" "$c/etc/pam.d/login" ||
+    ! grep -Fxq "$PAM_GNOME_KEYRING_SESSION" "$c/etc/pam.d/login" ||
+    ! grep -Fxq 'systemctl disable sddm.service' "$root/stub.log" ||
+    ! grep -Fxq 'sddm.service' "$c/etc/lightxdm/disabled-display-managers"; then
+    echo "old home --de xfce: rc=$rc out=$out log=$(<"$root/stub.log")"
+    return 1
+  fi
 )
 if [[ $EUID -eq 0 ]]; then
   skip "first-install ownership claim waits for pre-sudo checks (running as root)"

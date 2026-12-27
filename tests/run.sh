@@ -350,6 +350,7 @@ assert "--shell-snippet zsh >> ~/.zprofile" in checks["Login shell"]["detail"], 
 fi
 
 printf 'de=gnome\nno_packages=0\n' >"$onb_case/home/.local/state/lightxdm/install-choices"
+write_stock_login "$onb_case/login.lightxdm.bak"
 set +e
 onb_gnome_out="$(env -i HOME="$onb_case/home" USER=testuser PATH="$onb_case/bin" \
   ONB_SHELL=/bin/bash ONB_PKGS=gnome-shell "${preflight_env[@]}" SESSION_ROOT="$onb_case/sess" \

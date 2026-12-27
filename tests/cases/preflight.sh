@@ -2547,6 +2547,29 @@ run_pf_state() {
     PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= "${preflight_env[@]}" \
     "$preflight_bash" "$REPO_ROOT/install.sh" "${@:3}"
 }
+
+pf_old_home="$preflight_dir/old_home"
+mkdir -p "$pf_old_home/.local/state/lightxdm"
+printf 'de=xfce\nno_keyring=1\n' >"$pf_old_home/.local/state/lightxdm/install-choices"
+pf_old_next="$CMD_INSTALL --de xfce --no-keyring --dry-run"
+pf_old_setup="recorded for xfce, but login on this computer is not set up for lightXDM — run $pf_old_next"
+if pf_old_out="$(run_pf_state "$pf_old_home" "" --preflight 2>&1)" &&
+  pf_old_js="$(run_pf_state "$pf_old_home" "" --preflight --json 2>&1)" &&
+  [[ "$pf_old_out" == *"Existing setup: $pf_old_setup"$'\n'*"Next step: $pf_old_next"$'\n'* &&
+    "$pf_old_out$pf_old_js" != *"--update"* && ! -s "$preflight_log" ]] &&
+  JSON_OUT="$pf_old_js" SETUP="$pf_old_setup" NEXT="$pf_old_next" python3 -B - <<'PY'
+import json, os
+d = json.loads(os.environ["JSON_OUT"])
+assert d["ready"] and d["next_step"] == os.environ["NEXT"], d
+rows = [c for c in d["checks"] if c["name"] == "Existing setup"]
+assert rows == [{"name": "Existing setup", "status": "info", "detail": os.environ["SETUP"]}], rows
+PY
+then
+  pass "install.sh --preflight and --json offer one full install for a saved desktop on a clean machine"
+else
+  fail "install.sh --preflight with an old home: out=$pf_old_out json=${pf_old_js:-}"
+fi
+
 pf_state_rows=()
 # A readable install-choices behind a symlinked ~/.local/state: the install refuses the link.
 pf_symstate_home="$preflight_dir/symstate_home"
@@ -2833,7 +2856,7 @@ printf 'de=gnome\nno_packages=0\n' >"$pf_home_state/lightxdm/install-choices"
 run_pf_home() {
   env -i ${pf_home_case:+"$pf_home_case"} USER=testuser PATH="$pf_home_bin:$preflight_bin" XDG_STATE_HOME="$pf_home_state" \
     PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM=lightdm.service \
-    "${preflight_env[@]}" "$preflight_bash" ${pf_home_xtrace:+-x} "$REPO_ROOT/install.sh" "$@"
+    "${preflight_env[@]}" MACHINE_OWNER_FILE="$FIXTURE_OWNER_FILE" "$preflight_bash" ${pf_home_xtrace:+-x} "$REPO_ROOT/install.sh" "$@"
 }
 for pf_home_case in "HOME=$preflight_dir/missing_home" "HOME=$preflight_dir/home_file" "HOME=" ""; do
   pf_home_want="${pf_home_case#HOME=}"
@@ -3800,7 +3823,7 @@ EOF
     local -a base_env=(
       HOME="$home" XDG_STATE_HOME="$state" USER=testuser PATH="$bin:$preflight_bin"
       PREFLIGHT_SHELL="$shell_path" PREFLIGHT_PKGS="$pkgs" PREFLIGHT_DM="$dm"
-      "${preflight_env[@]}"
+      "${preflight_env[@]}" MACHINE_OWNER_FILE="$FIXTURE_OWNER_FILE"
       SESSION_ROOT="$root/empty_sess"
       SDDM_CONF_DIRS="$root/empty-sddm.d" SDDM_CONF="$root/no-sddm.conf"
       LIGHTDM_CONF_DIRS="$root/empty-lightdm.d" LIGHTDM_CONF="$root/no-lightdm.conf"
@@ -3868,7 +3891,7 @@ PY
   printf 'de=i3\nupdate=0\nstarted=1700000000\n' >"$pending"
   want_existing="an install for de=i3 did not finish (saved: de=xfce) — finish: $CMD_INSTALL --de i3 --dry-run $pending_note, or keep de=xfce: $CMD_INSTALL --de xfce --no-packages --dry-run"
   assert_pf_pend "builtin-detected-xfce" "xfce4-session" /bin/bash "" "$want_existing" \
-    "$CMD_INSTALL --de i3 --dry-run   (or $CMD_INSTALL --dry-run --de xfce)" || return 1
+    "$CMD_INSTALL --de i3 --dry-run   (or $CMD_INSTALL --dry-run --de xfce)" MACHINE_OWNER_FILE="$root/fresh/owner-uid" || return 1
   assert_pf_pend "builtin-detected-i3" "i3-wm" /bin/bash "" "$want_existing" \
     "$CMD_INSTALL --de i3 --dry-run   (or $CMD_INSTALL --de xfce --no-packages --dry-run)" || return 1
   assert_pf_pend "builtin-detected-zsh" "xfce4-session" /usr/bin/zsh "" "$want_existing" \

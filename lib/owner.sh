@@ -23,15 +23,11 @@ resolve_desktop_user() {
   fi
 }
 
-# Without a UID record, even a saved desktop or a username in PAM does not
-# identify who may roll back the machine. Only a fresh full install claims it.
 # Return 0 when clean, 1 when existing state is found (or an elevated probe fails),
 # and 2 when use_sudo is 0 and a root-only path prevented a verdict.
 machine_login_is_fresh() {
-  local use_sudo="${1:-0}" needs_sudo=0 file choices login_dir
+  local use_sudo="${1:-0}" needs_sudo=0 file login_dir
   local polkit_rule="${POLKIT_RULE:-/etc/polkit-1/rules.d/49-nopasswd.rules}"
-  choices="$(install_choices_file)"
-  [[ ! -e "$choices" && ! -L "$choices" ]] || return 1
   for file in "$DM_STATE_FILE" "$PAM_KEYRING_STATE" "$PAM_LOGIN_BASE_STATE" "$GNOME_SESSION_TYPE_DEST" \
     "${LOGIN_FILE}.lightxdm.bak" "$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf" \
     "${polkit_rule}.lightxdm.bak" "${polkit_rule}.lightxdm.absent"; do
@@ -157,7 +153,7 @@ plan_install_owner() {
 # Updating alone never makes an account the owner: without a yes on a terminal, only its home files change.
 # shellcheck disable=SC2154  # dry_run and non_interactive are install_main's locals
 ask_update_owner() {
-  local reply=""
+  local reply="" fresh_rc=0 saved_de="" saved_cmd=""
   [[ "$MACHINE_OWNER_UID" == none && $non_interactive -eq 0 ]] || return 0
   if [[ $dry_run -eq 1 ]]; then
     OWNER_NOTE+=" Without --dry-run, the update asks on a terminal whether $DESKTOP_USER is the owner."
@@ -165,6 +161,11 @@ ask_update_owner() {
   fi
   [[ -t 0 && -t 2 ]] || return 0
   log "No account is recorded as the machine login owner, so this update would leave the shared login settings as they are."
+  machine_login_is_fresh 0 || fresh_rc=$?
+  if [[ $fresh_rc -ne 1 ]] && saved_de="$(saved_install_de 2>/dev/null)"; then
+    saved_cmd="$(saved_install_command "$(script_cmd install.sh)" "$saved_de")"
+    log "This computer's login settings show no sign of lightXDM. If you reinstalled the system and kept your home folder, answer no and run $saved_cmd"
+  fi
   IFS= read -r -p "Did $DESKTOP_USER, and not another account, set lightXDM up on this computer? Yes makes it the owner (needs sudo). [y/N]: " reply || { reply=""; echo >&2; }
   case "$reply" in
     y | Y | yes | YES) ;;

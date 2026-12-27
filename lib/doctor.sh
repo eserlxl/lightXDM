@@ -2214,8 +2214,14 @@ run_doctor() {
       ;;
     unassigned)
       machine_login_is_fresh 0 || owner_fresh_rc=$?
-      if [[ $owner_fresh_rc -eq 1 ]]; then
-        diag_record_check "$json_mode" "Machine login owner" "warn" "unassigned while lightXDM state is present; adopt it with: sudo $install_cmd --set-owner <user>"
+      if [[ $owner_fresh_rc -eq 1 || -n "$saved_de" ]]; then
+        if [[ $owner_fresh_rc -eq 1 ]]; then
+          diag_msg="unassigned while lightXDM state is present; adopt it with: sudo $install_cmd --set-owner <user>"
+        else
+          printf -v diag_msg "this computer's login settings are not set up for lightXDM — run %s%s" \
+            "$(saved_install_command "$install_cmd" "$saved_de")" "$home_wait"
+        fi
+        diag_record_check "$json_mode" "Machine login owner" "warn" "$diag_msg"
         warnings=$((warnings + 1))
         # True for a remedy that needs no owner too (sudo systemctl disable).
         DIAG_OWNER_SCOPE=" — see Machine login owner first: lightXDM changes no shared login settings until an owner is recorded"

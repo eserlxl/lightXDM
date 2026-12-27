@@ -130,11 +130,11 @@ run_preflight_checks() {
   local _CUSTOM_SESSION_NO_STARTX=""
   collect_ready_custom_sessions
 
-  local enabled_dms=()
+  local enabled_dms=() claim_owner=0
   if [[ $have_systemctl -eq 1 ]]; then
     # Preview a full install without reusing or changing main's cached ownership plan.
     # shellcheck disable=SC2034  # scoped for plan_install_owner and inspect_machine_owner
-    local DESKTOP_USER="$current_user" install_uid="" shared_login=1 claim_owner=0 claim_pending=0 MACHINE_OWNER_UID="" OWNER_NOTE=""
+    local DESKTOP_USER="$current_user" install_uid="" shared_login=1 claim_pending=0 MACHINE_OWNER_UID="" OWNER_NOTE=""
     if [[ -n "$current_user" && $EUID -ne 0 ]]; then
       plan_install_owner 1 1 || shared_login=1
     fi
@@ -322,9 +322,15 @@ run_preflight_checks() {
       ;;
   esac
 
+  local first_install=""
   if [[ -n "$pending_other_de" ]]; then
     printf -v diag_msg 'an install for de=%s did not finish (saved: de=%s) — finish: %s --dry-run %s, or keep de=%s: %s --dry-run%s' \
       "$pending_other_de" "$existing_de" "$pending_cmd" "$PENDING_OPTIONS_NOTE" "$existing_de" "$saved_cmd" "$home_wait"
+    diag_record_check "$json_mode" "Existing setup" "info" "$diag_msg" "$diag_msg"
+  elif [[ -n "$existing_de" && $claim_owner -eq 1 ]]; then
+    first_install="$(saved_install_command "$install_cmd" "$existing_de") --dry-run"
+    printf -v diag_msg 'recorded for %s, but login on this computer is not set up for lightXDM — run %s%s' \
+      "$existing_de" "$first_install" "$home_wait"
     diag_record_check "$json_mode" "Existing setup" "info" "$diag_msg" "$diag_msg"
   elif [[ -n "$existing_de" ]]; then
     printf -v diag_msg 'recorded for %s — run: %s --update --dry-run%s (or %s --status / --doctor)' \
@@ -377,6 +383,8 @@ run_preflight_checks() {
   [[ -n "$missing_hook_kind" ]] && hook_flag=" --setup-shell $missing_hook_kind"
   if [[ -n "$pending_other_de" ]]; then
     existing_next="$pending_cmd --dry-run$hook_flag"
+  elif [[ -n "$first_install" ]]; then
+    existing_next="$first_install$hook_flag"
   fi
   if [[ $have_pacman -eq 1 ]]; then
     detected_raw="$(detect_de 2>/dev/null || true)"
@@ -409,6 +417,8 @@ run_preflight_checks() {
         elif [[ -n "$existing_de" ]]; then
           if [[ -n "$pending_other_de" && "$first_de" == "$pending_other_de" ]]; then
             printf -v next_step '%s   (or %s --dry-run%s)' "$existing_next" "$saved_cmd" "$hook_flag"
+          elif [[ -n "$first_install" && "$first_de" == "$existing_de" ]]; then
+            next_step="$existing_next"
           else
             printf -v next_step '%s   (or %s --dry-run --de %s%s)' \
               "$existing_next" "$install_cmd" "$first_de" "$hook_flag"
