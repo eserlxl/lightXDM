@@ -17,6 +17,9 @@ inspect_dotfile_status() {
   if [[ -e "${target}.lightxdm-new" || -L "${target}.lightxdm-new" ]]; then
     DOTFILE_STATUS_PENDING_UPDATE="${target}.lightxdm-new"
   fi
+  if [[ -e "${target}.lightxdm.bak" || -L "${target}.lightxdm.bak" ]]; then
+    DOTFILE_STATUS_BACKUP="${target}.lightxdm.bak"
+  fi
   if [[ -L "$target" ]]; then
     DOTFILE_STATUS_STATE="symlink"
     DOTFILE_STATUS_SYMLINK_TARGET="$(readlink "$target" 2>/dev/null || echo '?')"
@@ -24,9 +27,6 @@ inspect_dotfile_status() {
   fi
   if [[ ! -e "$target" ]]; then
     DOTFILE_STATUS_STATE="missing"
-    if [[ -e "${target}.lightxdm.bak" || -L "${target}.lightxdm.bak" ]]; then
-      DOTFILE_STATUS_BACKUP="${target}.lightxdm.bak"
-    fi
     return 0
   fi
   if [[ ! -f "$target" ]]; then

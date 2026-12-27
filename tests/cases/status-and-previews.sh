@@ -85,6 +85,11 @@ fi
 # 1b) A symlinked ~/.config is never traversed, so the markers inside its target leave pause and journal unknown.
 mkdir -p "$status_cmd_dir/sym_cfg_home" "$status_cmd_dir/sym_cfg_target/lightxdm"
 ln -s "$status_cmd_dir/sym_cfg_target" "$status_cmd_dir/sym_cfg_home/.config"
+mkdir "$status_cmd_dir/sym_cfg_target/autostart"
+: >"$status_cmd_dir/sym_cfg_target/autostart/lightxdm-gpg-agent-tty.desktop.lightxdm.bak"
+ln -s dotfiles/xinitrc "$status_cmd_dir/sym_cfg_home/.xinitrc"
+: >"$status_cmd_dir/sym_cfg_home/.xinitrc.lightxdm.bak"
+: >"$status_cmd_dir/sym_cfg_home/.bash_profile.lightxdm.bak"
 : >"$status_cmd_dir/sym_cfg_target/lightxdm/no-autostart"
 : >"$status_cmd_dir/sym_cfg_target/lightxdm/session-journal"
 : >"$status_sudo_log"
@@ -106,6 +111,9 @@ status_sym_cfg_out="$(
 status_sym_cfg_rc=$?
 set -e
 if [[ $status_sym_cfg_rc -ne 0 || -s "$status_sudo_log" ||
+  "$status_sym_cfg_out" != *"lightxdm-gpg-agent-tty.desktop: unsafe parent directory (skipped)"$'\n'* ||
+  "$status_sym_cfg_out" != *".xinitrc: symlink -> dotfiles/xinitrc (backup present: $status_cmd_dir/sym_cfg_home/.xinitrc.lightxdm.bak)"* ||
+  "$status_sym_cfg_out" != *".bash_profile: missing (backup present: $status_cmd_dir/sym_cfg_home/.bash_profile.lightxdm.bak)"* ||
   "$status_sym_cfg_out" != *"TTY1 auto-start: unknown ($status_cmd_dir/sym_cfg_home/.config is not a real directory; lightXDM skips symlinks there)"* ||
   "$status_sym_cfg_out" != *"Session journal: unknown ($status_cmd_dir/sym_cfg_home/.config is not a real directory; lightXDM skips symlinks there)"* ||
   "$status_sym_cfg_out" == *"not paused"* || "$status_sym_cfg_out" == *"auto-start: paused"* ]]; then
@@ -116,6 +124,7 @@ fi
 printf '%s\n' 'de=gnome' 'no_packages=1' >"$status_cmd_dir/active_home/.local/state/lightxdm/install-choices"
 cp "$REPO_ROOT/dotfiles/.wayland-session-gnome" "$status_cmd_dir/active_home/.config/lightxdm/.wayland-session-gnome"
 cp "$REPO_ROOT/dotfiles/.bash_profile" "$status_cmd_dir/active_home/.bash_profile"
+: >"$status_cmd_dir/active_home/.bash_profile.lightxdm.bak"
 cp "$REPO_ROOT/dotfiles/.gpg-agent-gnome" "$status_cmd_dir/active_home/.gpg-agent-gnome"
 mkdir -p "$status_cmd_dir/active_home/.config/autostart"
 cp "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$status_cmd_dir/active_home/.config/autostart/lightxdm-gpg-agent-tty.desktop"
@@ -176,8 +185,8 @@ if [[ $status_active_rc -ne 0 || -s "$status_sudo_log" ||
   "$status_active_out" != *"TTY1 auto-start: paused"* ||
   "$status_active_out" != *"Session journal: enabled"* ||
   "$status_active_out" != *"Recent TTY1 launch attempts (30s): 2"* ||
-  "$status_active_out" != *"$status_cmd_dir/active_home/.bash_profile: up-to-date"* ||
-  "$status_active_out" != *"$status_cmd_dir/active_home/.wayland-session: modified (pending update: $status_cmd_dir/active_home/.wayland-session.lightxdm-new)"* ||
+  "$status_active_out" != *".bash_profile: up-to-date (backup present: $status_cmd_dir/active_home/.bash_profile.lightxdm.bak)"* ||
+  "$status_active_out" != *"$status_cmd_dir/active_home/.wayland-session: modified (pending update: $status_cmd_dir/active_home/.wayland-session.lightxdm-new)"$'\n'* ||
   "$status_active_out" != *"PAM keyring record: gnome"* ||
   "$status_active_out" != *"PAM keyring ($status_cmd_dir/active_login): configured (gnome)"* ||
   "$status_active_out" != *"PAM GNOME session type: configured ($status_cmd_dir/state/gnome-session-type.conf)"* ||
@@ -2719,6 +2728,8 @@ rich_home="$js_dir/home_\"q\"\\türü"
 mkdir -p "$rich_home/.config/lightxdm" "$rich_home/.config/autostart" "$rich_home/.local/state/lightxdm" "$js_dir/rich_etc" "$js_dir/rich_getty"
 printf 'de=gnome\nno_packages=1\n' >"$rich_home/.local/state/lightxdm/install-choices"
 cp "$REPO_ROOT/dotfiles/.bash_profile" "$rich_home/.bash_profile"
+: >"$rich_home/.bash_profile.lightxdm.bak"
+: >"$rich_home/.gpg-agent-gnome.lightxdm.bak"
 printf '# modified wayland\n' >"$rich_home/.wayland-session"
 cp "$REPO_ROOT/dotfiles/.wayland-session-gnome" "$rich_home/.wayland-session.lightxdm-new"
 ln -s /tmp/nonexistent-target "$rich_home/.gpg-agent-gnome"
@@ -2801,6 +2812,10 @@ assert d["tty1"] == {
     "recent_launch_attempts": 2,
 }
 by_path = {item["path"]: item for item in d["dotfiles"]}
+for name in (".bash_profile", ".gpg-agent-gnome"):
+    path = os.path.join(rich_home, name)
+    assert by_path[path]["backup"] == path + ".lightxdm.bak"
+assert by_path[os.path.join(rich_home, ".wayland-session")]["backup"] is None
 assert by_path[os.path.join(rich_home, ".bash_profile")]["state"] == "up-to-date"
 assert by_path[os.path.join(rich_home, ".wayland-session")]["state"] == "modified"
 assert by_path[os.path.join(rich_home, ".wayland-session")]["pending_update"] == os.path.join(rich_home, ".wayland-session.lightxdm-new")
@@ -2837,6 +2852,8 @@ sym_st_home="$js_dir/sym_status_home"
 sym_st_cfg="$js_dir/sym_status_cfg_target"
 sym_st_loc="$js_dir/sym_status_loc_target"
 mkdir -p "$sym_st_home" "$sym_st_cfg/lightxdm" "$sym_st_loc/state/lightxdm"
+mkdir "$sym_st_cfg/autostart"
+: >"$sym_st_cfg/autostart/lightxdm-gpg-agent-tty.desktop.lightxdm.bak"
 ln -s "$sym_st_cfg" "$sym_st_home/.config"
 ln -s "$sym_st_loc" "$sym_st_home/.local"
 : >"$sym_st_cfg/lightxdm/no-autostart"
@@ -2856,6 +2873,8 @@ if [[ $sym_st_js_rc -ne 0 || -s "$js_dir/sym_status.err" ]] ||
   ! JSON_OUT="$sym_st_js_out" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
 d = json.loads(os.environ["JSON_OUT"])
+entry = next(item for item in d["dotfiles"] if item["path"].endswith("/lightxdm-gpg-agent-tty.desktop"))
+assert entry["state"] == "unsafe-parent" and entry["backup"] is None, entry
 assert d["tty1"]["autostart_paused"] is None, d
 assert d["tty1"]["session_journal"] is None, d
 assert d["tty1"]["return_to_shell"] is None, d
