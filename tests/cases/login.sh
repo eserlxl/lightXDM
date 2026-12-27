@@ -3291,7 +3291,7 @@ EOF
       rm -- "$dropins/zz-later.conf"
       chmod 644 -- "$start"
       getty --status
-      [[ "$out" == *$'\n'"Warning: $start is missing, broken or cannot be executed, so TTY1 cannot ask for a password; "* ]] ||
+      [[ "$out" == *$'\n'"Warning: $start is missing, broken or cannot be executed, so TTY1 cannot ask for a password; switch the preset user on again with: sudo bash $lm_case/sim/enable-autologin.sh --preset-user testuser" ]] ||
         broken "status without an executable start script"
       # A drop-in of v1.4.0 needs no start script.
       cp -- "$dropin" "$lm_case/dropin"
@@ -3299,6 +3299,9 @@ EOF
       getty --status
       [[ "$out" == "disabled"$'\n'"preset user testuser ($dropin)" ]] || broken "status with the drop-in of v1.4.0"
       mv -- "$lm_case/dropin" "$dropin"
+      # The command that the warning names writes the start script again.
+      getty --preset-user testuser
+      { [[ $rc -eq 0 ]] && is_preset; } || broken "switch on again without an executable start script"
       # A new switch drops the picture of v1.4.0 and keeps one of the user's own.
       old_picture
       sed -i '2i# Older TTY1 start script' "$start"
@@ -3318,6 +3321,9 @@ EOF
         cmp -s -- "$lm_case/edited" "$start.lightxdm-edited"; } || broken "switch did not save the edited TTY1 script"
       [[ "$(compgen -G "$start.lightxdm-edited.*")" == "$start.lightxdm-edited.new" &&
         "$(<"$start.lightxdm-edited.new")" == draft ]] || broken "switch lost the TTY1 draft or left a temporary copy"
+      chmod 644 -- "$start"
+      getty --status
+      [[ "$out" == *" --preset-user testuser --picture tux" ]] || broken "status does not name the chosen picture"
       cp -p -- "$lm_case/edited" "$start"
       getty --preset-user testuser --picture tux
       { [[ $rc -eq 0 && "$out" == *"Saving edited $start to $start.lightxdm-edited"* &&

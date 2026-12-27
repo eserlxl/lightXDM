@@ -590,7 +590,7 @@ doctor_check_boot() {
       auto_state="disabled"
     elif [[ "$auto_line" == "preset user "* ]]; then
       read -r _ _ auto_preset_user _ <<<"$auto_line"
-    elif [[ "$auto_line" == "Warning: autologin account "* || "$auto_line" == "Warning: "*"switch the preset user on again." ]]; then
+    elif [[ "$auto_line" == "Warning: autologin account "* || "$auto_line" == "Warning: "*"switch the preset user on again with: "* ]]; then
       auto_warnings+=("${auto_line#Warning: }")
       auto_account_fail=1
     elif [[ "$auto_line" == Warning:\ * ]]; then

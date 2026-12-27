@@ -245,10 +245,14 @@ show_status() {
     done < "$file"
   done
   preset_user="$(dropin_preset_user "$OVERRIDE_FILE")" || true
+  # Unlike install.sh --login-mode, this command leaves the keyring lines and the saved choices alone.
+  local again again_picture=""
+  again="switch the preset user on again with: sudo $(script_cmd enable-autologin.sh)"
+  ! grep -qx picture=tux "$TTY1_LOGIN" 2>/dev/null || again_picture=" --picture tux"
   if [[ -n "$preset_user" ]] && grep -Fq -- "--login-program $TTY1_LOGIN " "$OVERRIDE_FILE" &&
     { [[ ! -f "$TTY1_LOGIN" || ! -x "$TTY1_LOGIN" ]] || ! bash -n -- "$TTY1_LOGIN" 2>/dev/null ||
       ! grep -Eq -- '^([^#]*[[:space:]/])?login([[:space:]]|$)' "$TTY1_LOGIN"; }; then
-    login_warn="Warning: $TTY1_LOGIN is missing, broken or cannot be executed, so TTY1 cannot ask for a password; switch the preset user on again."
+    login_warn="Warning: $TTY1_LOGIN is missing, broken or cannot be executed, so TTY1 cannot ask for a password; $again --preset-user $preset_user$again_picture"
     warnings+=("$login_warn")
   fi
   if [[ $json_mode -eq 0 ]]; then
@@ -268,7 +272,7 @@ show_status() {
       if [[ -n "$status_file" ]]; then
         account_warn="Warning: autologin account '$target_user' $account_problem; TTY1 cannot log in — disable with: sudo $(script_cmd enable-autologin.sh) --disable"
       else
-        account_warn="Warning: preset user '$preset_user' $account_problem, so TTY1 cannot log it in; repair the account or switch the preset user on again."
+        account_warn="Warning: preset user '$preset_user' $account_problem, so TTY1 cannot log it in; repair the account or $again --preset-user <username>$again_picture"
       fi
       warnings+=("$account_warn")
       if [[ $json_mode -eq 0 ]]; then

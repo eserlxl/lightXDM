@@ -2131,7 +2131,7 @@ EOF
   doc_detail="disabled (TTY1 asks only for the password of $doc_user)"
   doc_want_rc=0
   if [[ "$doc_level" == FAIL ]]; then
-    doc_detail="disabled — preset user '$doc_user' $doc_problem, so TTY1 cannot log it in; repair the account or switch the preset user on again."
+    doc_detail="disabled — preset user '$doc_user' $doc_problem, so TTY1 cannot log it in; repair the account or switch the preset user on again with: sudo $CMD_AUTOLOGIN --preset-user <username>"
     doc_want_rc=1
   elif [[ "$doc_level" == WARN ]]; then
     doc_detail="disabled — could not verify preset user '$doc_user' (getent exited 3)."

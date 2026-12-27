@@ -358,7 +358,7 @@ preview_shared_uninstall() {
         # Warnings about the outgoing drop-ins no longer apply.
         if [[ "$status_line" == Warning:* ]]; then
           if [[ "$status_line" == *" with a later ExecStart="* ||
-            "$status_line" == *"switch the preset user on again." ||
+            "$status_line" == *"switch the preset user on again with: "* ||
             "$status_line" == "Warning: autologin account "* ]]; then
             continue
           fi

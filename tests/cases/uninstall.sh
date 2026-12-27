@@ -1228,7 +1228,7 @@ else:
 
   preset_msg="${auto_acct_msg/autologin account/preset user}"
   if [[ "$auto_acct_kind" == warn ]]; then
-    preset_msg="${preset_msg%%;*}, so TTY1 cannot log it in; repair the account or switch the preset user on again."
+    preset_msg="${preset_msg%%;*}, so TTY1 cannot log it in; repair the account or switch the preset user on again with: sudo $CMD_AUTOLOGIN --preset-user <username>"
   fi
   for preset_script in enable-autologin.sh install.sh; do
     preset_cmd=(env PATH="$status_getent_bin:$PATH" STUB_AUTOLOGIN_GETENT="$auto_acct_mode"

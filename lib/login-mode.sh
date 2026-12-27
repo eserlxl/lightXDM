@@ -483,7 +483,7 @@ preview_password_getty() {
       [[ "$auto_line" == *"PAM keyring unlock is configured"* ||
         "$auto_line" == "Warning: autologin account "* ||
         "$auto_line" == *" with a later ExecStart="* ||
-        "$auto_line" == *"switch the preset user on again." ||
+        "$auto_line" == *"switch the preset user on again with: "* ||
         "$auto_line" == "Warning: $override_file still enables autologin." ]] && continue
       if [[ $remove_legacy -eq 1 && "$auto_line" == "Warning: $legacy_override still enables autologin." ]]; then
         continue
