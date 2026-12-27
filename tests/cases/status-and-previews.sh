@@ -353,9 +353,10 @@ done
 # backup and shows no .pacnew since but a util-linux upgrade logged within a minute after the file's ctime
 # (a silent upgrade after a hand removal), as --update leaves it; a .pacnew logged since, an earlier one
 # with no package change since, or an earlier one merged after the upgrade the hook's reminder followed
-# keeps the replacement. With the saved no_keyring=1 the update has no recorded line to put back.
+# keeps the replacement. With no_keyring=1 the update can still put back GNOME's session block.
 mkdir -p "$status_cmd_dir/pacnew_home/.local/state/lightxdm" "$status_cmd_dir/pacnew_off_home/.local/state/lightxdm" \
-  "$status_cmd_dir/pacnew_plasma_home/.local/state/lightxdm"
+  "$status_cmd_dir/pacnew_plasma_home/.local/state/lightxdm" "$status_cmd_dir/pacnew_gnome_home/.local/state/lightxdm"
+printf '%s\n' 'de=gnome' 'no_packages=1' 'no_keyring=1' >"$status_cmd_dir/pacnew_gnome_home/.local/state/lightxdm/install-choices"
 printf '%s\n' 'de=i3' 'no_packages=1' >"$status_cmd_dir/pacnew_home/.local/state/lightxdm/install-choices"
 printf '%s\n' 'de=i3' 'no_packages=1' 'no_keyring=1' >"$status_cmd_dir/pacnew_off_home/.local/state/lightxdm/install-choices"
 printf '%s\n' 'de=plasma' 'no_packages=1' >"$status_cmd_dir/pacnew_plasma_home/.local/state/lightxdm/install-choices"
@@ -382,6 +383,8 @@ for status_pac_case in \
   "gnome-silent-upgrade|$status_cmd_dir/pacnew_home|$status_cmd_dir/state/pam-keyring|$status_cmd_dir/pacnew_login [unmodified]|--de i3 --no-packages --no-keyring|--de i3 --no-packages --no-keyring|0|$status_cmd_dir/pacman-silent.log" \
   "gnome-hand|$status_cmd_dir/pacnew_home|$status_cmd_dir/state/pam-keyring|$status_cmd_dir/pacnew_login [modified]|--de i3 --no-packages --no-keyring|--de i3 --no-packages --no-keyring|0" \
   "gnome-merge-off|$status_cmd_dir/pacnew_off_home|$status_cmd_dir/state/pam-keyring|$status_cmd_dir/pacnew_login [unmodified]|--de i3 --no-packages --no-keyring|--de i3 --no-packages --no-keyring|0" \
+  "gnome-block-merge|$status_cmd_dir/pacnew_gnome_home|$status_cmd_dir/missing-pam-keyring|$status_cmd_dir/pacnew_login [unmodified]|--de gnome --no-packages --no-keyring|--de gnome --no-packages --no-keyring|1|$status_cmd_dir/pacman-merge.log" \
+  "gnome-block-silent|$status_cmd_dir/pacnew_gnome_home|$status_cmd_dir/missing-pam-keyring|$status_cmd_dir/pacnew_login [unmodified]|--de gnome --no-packages --no-keyring|--de gnome --no-packages --no-keyring|0|$status_cmd_dir/pacman-silent.log" \
   "kwallet-merge|$status_cmd_dir/pacnew_plasma_home|$status_cmd_dir/state/pam-keyring-kwallet|$status_cmd_dir/pacnew_login [unmodified]|--de plasma --no-packages|--de plasma --no-packages|1" \
   "kwallet-hand|$status_cmd_dir/pacnew_plasma_home|$status_cmd_dir/state/pam-keyring-kwallet|$status_cmd_dir/pacnew_login [modified]|--de plasma --no-packages --no-keyring|--de plasma --no-packages --no-keyring|0"; do
   IFS='|' read -r status_pac_name status_pac_home status_pac_pam status_pac_backup status_pac_expected_str status_pac_expected_args status_pac_replaced status_pac_log <<<"$status_pac_case"
@@ -424,7 +427,7 @@ for status_pac_case in \
     status_cmd_report+=" [pacnew-merge $status_pac_name text: sudo=$(cat "$status_sudo_log"), out=$status_pac_out]"
   fi
   if [[ "$status_pac_replaced" == 1 ]]; then
-    if [[ "$status_pac_out" == *" --no-keyring"* ]]; then
+    if [[ "$status_pac_expected_str" != *" --no-keyring"* && "$status_pac_out" == *" --no-keyring"* ]]; then
       status_cmd_report+=" [pacnew-merge $status_pac_name unexpectedly has --no-keyring: out=$status_pac_out]"
     fi
     if [[ "$status_pac_out" != *$'\n'"PAM pacnew: $status_cmd_dir/pacnew_login looks package-replaced (run $status_install_cmd)"$'\n'* ||
