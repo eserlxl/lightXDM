@@ -190,6 +190,10 @@ elif [[ "${1:-}" == -Sp ]]; then
     [[ ${#members[@]} -eq 0 ]] || printf '%s\n' "${members[@]}"
   done
   exit 0
+elif [[ "${1:-}" == -S ]]; then
+  for name in "${@:2}"; do
+    [[ "$name" != *[[:blank:]]* ]] || exit 1
+  done
 fi
 exit "${STUB_PACMAN_EXIT:-0}"
 EOF
@@ -219,7 +223,11 @@ if [[ "${1:-}" == "link" ]]; then
 fi
 if [[ "${1:-}" == "is-enabled" && -n "${STUB_SYSTEMCTL_STATE:-}" ]]; then
   echo "$STUB_SYSTEMCTL_STATE"
-  exit 1
+  case "$STUB_SYSTEMCTL_STATE" in
+    enabled | enabled-runtime | static | alias | indirect | generated) exit 0 ;;
+    not-found) exit 4 ;;
+    *) exit 1 ;;
+  esac
 fi
 exit "${STUB_SYSTEMCTL_EXIT:-0}"
 EOF
@@ -735,23 +743,16 @@ EOF
 case "${1:-}" in
   is-enabled)
     case "${2:-}" in
-      getty@tty1.service)
-        echo "${PREFLIGHT_GETTY:-enabled}"
-        [ "${PREFLIGHT_GETTY:-enabled}" = "enabled" ]
-        ;;
-      "${PREFLIGHT_DM:-}" )
-        if [ -n "${PREFLIGHT_DM:-}" ]; then
-          echo "${PREFLIGHT_DM_STATE:-enabled}"
-          [ "${PREFLIGHT_DM_STATE:-enabled}" = enabled ]
-          exit
-        fi
-        echo disabled
-        exit 1
-        ;;
-      *)
-        echo disabled
-        exit 1
-        ;;
+      getty@tty1.service) state="${PREFLIGHT_GETTY:-enabled}" ;;
+      "") state=disabled ;;
+      "${PREFLIGHT_DM:-}") state="${PREFLIGHT_DM_STATE:-enabled}" ;;
+      *) state=disabled ;;
+    esac
+    echo "$state"
+    case "$state" in
+      enabled | enabled-runtime | static | alias | indirect | generated) exit 0 ;;
+      not-found) exit 4 ;;
+      *) exit 1 ;;
     esac
     ;;
   list-unit-files)
@@ -967,6 +968,7 @@ chmod +x "$dr_bin/sudo" "$dr_bin/systemctl"
 
 ck_dir="$TMP_DIR/check-keyring"
 mkdir -p "$ck_dir/bin" "$ck_dir/home"
+ln -s "$sudo_hard_fail_dir/sudo" "$ck_dir/bin/sudo"
 cat >"$ck_dir/bin/busctl" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$KEYRING_CHECK_LOG"

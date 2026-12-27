@@ -118,7 +118,7 @@ json_contract_case() (
       : >"$root/pacman_db/sync/core.db"
       preflight_env+=("${jc_env[@]}" SESSION_ROOT="$root/session_root" PACMAN_DB_DIR="$root/pacman_db")
       json_contract_run preflight clean 0 env -i USER=testuser PATH="$preflight_bin" \
-        PREFLIGHT_SHELL=/usr/bin/zsh PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM=lightdm.service \
+        PREFLIGHT_SHELL=/usr/bin/zsh PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM=lightdm.service PREFLIGHT_GETTY=static \
         "${preflight_env[@]}" "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json || return 1
       json_contract_run preflight masked-getty 1 env -i USER=testuser PATH="$preflight_bin" \
         PREFLIGHT_SHELL=/usr/bin/zsh PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM=lightdm.service PREFLIGHT_GETTY=masked \

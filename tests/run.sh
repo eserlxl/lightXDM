@@ -30,13 +30,15 @@ fi
 : >"$STUB_LOG"
 i3_pkgs="$(list_packages i3 | tr '\n' ' ')"
 i3_pkgs="${i3_pkgs% }"
+i3_members="i3-wm i3blocks i3lock i3status"
 set +e
-output="$(STUB_PACMAN_MISSING="$i3_pkgs" install_packages "i3" 2>&1)"
+output="$(STUB_PACMAN_MISSING="$i3_pkgs $i3_members" STUB_PACMAN_GROUP_MEMBERS="i3=${i3_members// /,}" \
+  install_packages "i3" 2>&1)"
 status=$?
 set -e
 log_content="$(cat "$STUB_LOG")"
 if [[ $status -eq 0 && "$i3_pkgs" == *" i3 xterm dex gnome-keyring polkit-gnome" ]] &&
-  grep -Fxq -- "pacman -S --needed --noconfirm $i3_pkgs" "$STUB_LOG"; then
+  grep -Fxq -- "pacman -S --needed --noconfirm ${i3_pkgs/ i3 / $i3_members }" "$STUB_LOG"; then
   pass "install_packages invokes pacman for i3"
 else
   fail "install_packages invokes pacman for i3 (status=$status, log=$log_content)"
@@ -196,7 +198,7 @@ mkdir -p "$onb_case/bin" "$onb_case/home/.local/state/lightxdm" "$onb_case/dm" "
   "$onb_case/sess/usr/share/wayland-sessions" "$onb_case/sess/usr/share/xsessions" "$onb_case/sess/usr/bin"
 touch "$onb_pacman_db/sync/core.db"
 for onb_tool in cut dirname grep readlink stat date find uname; do
-  onb_path="$(command -v "$onb_tool")"
+  onb_path="$(command -p -v "$onb_tool")"
   ln -s "$onb_path" "$onb_case/bin/$onb_tool"
 done
 cat >"$onb_case/bin/id" <<'EOF'
@@ -419,6 +421,7 @@ printf '# >>> lightXDM TTY1 auto-start >>>\n' >"$onb_case/inc_home/.zprofile"
 printf '# regular zsh profile without hook\n' >"$onb_case/reg_home/.zprofile"
 printf '# read-only zsh profile without hook\n' >"$onb_case/ro_home/.zprofile"
 chmod 444 "$onb_case/ro_home/.zprofile"
+touch -d "9 days ago" "$onb_pacman_db/sync/core.db"
 
 set +e
 onb_sym_out="$(env -i HOME="$onb_case/sym_home" USER=testuser PATH="$onb_case/bin" \
@@ -450,6 +453,7 @@ onb_ro_rc=$?
 set -e
 chmod 644 "$onb_case/ro_home/.zprofile"
 if [[ $onb_sym_rc -ne 0 || $onb_sym_json_rc -ne 0 || -s "$onb_sym_json_err" ||
+  "$onb_sym_out" != *"Pacman sync database: WARN"*"older than 7 days"* ||
   "$onb_sym_out" != *"cannot be auto-configured"* ||
   "$onb_sym_out" != *"--shell-snippet zsh"* ||
   "$onb_sym_out" == *"--setup-shell zsh"* ||

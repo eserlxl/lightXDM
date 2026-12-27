@@ -2072,6 +2072,7 @@ cat >"$qemu_stale_bin/ssh-keygen" <<'EOF'
 #!/usr/bin/env bash
 while [[ $# -gt 0 ]]; do
   if [[ "$1" == -f ]]; then
+    [[ ! -e "$2" ]] || exit 1
     touch "$2"
     printf 'ssh-ed25519 stub-%s-%s\n' "$$" "$RANDOM" >"$2.pub"
     exit 0
@@ -2134,6 +2135,8 @@ if [[ -e "$REPO_ROOT/.git" ]] && git -C "$REPO_ROOT" rev-parse --is-inside-work-
   qemu_pkg="$TMP_DIR/qemu_pkg"
   mkdir -p "$qemu_pkg/bin" "$qemu_pkg/vm" "$qemu_pkg/tmp"
   git clone --quiet "$REPO_ROOT" "$qemu_pkg/repo"
+  qemu_pkg_origin=https://github.com/eserlxl/lightXDM.git
+  git -C "$qemu_pkg/repo" remote set-url origin "$qemu_pkg_origin"
   # shellcheck disable=SC2016  # The fixture script expands its own $REPO_ROOT.
   sed 's|/dev/kvm|$REPO_ROOT/kvm|g' "$REPO_ROOT/tests/qemu-arch.sh" >"$qemu_pkg/repo/tests/qemu-arch.sh"
   touch "$qemu_pkg/repo/kvm"
@@ -2161,6 +2164,7 @@ EOF
 #!/usr/bin/env bash
 while [[ $# -gt 0 ]]; do
   if [[ "$1" == -f ]]; then
+    [[ ! -e "$2" ]] || exit 1
     touch "$2"
     printf 'ssh-ed25519 stub-%s-%s\n' "$$" "$RANDOM" >"$2.pub"
     exit 0
@@ -2172,6 +2176,7 @@ EOF
   printf '%s\n' '#!/usr/bin/env bash' 'exit 1' >"$qemu_pkg/bin/python3"
   cat >"$qemu_pkg/bin/aurgen" <<'EOF'
 #!/usr/bin/env bash
+[[ "$(git remote get-url origin)" == "$AURGEN_STUB_ORIGIN" ]] || exit 1
 {
   echo "cwd=$PWD"
   echo "args=$*"
@@ -2184,7 +2189,7 @@ EOF
   set +e
   output="$(
     export PATH="$qemu_pkg/bin:$PATH" LIGHTXDM_VM_DIR="$qemu_pkg/vm" TMPDIR="$qemu_pkg/tmp" \
-      AURGEN_STUB_LOG="$qemu_pkg/aurgen.log"
+      AURGEN_STUB_LOG="$qemu_pkg/aurgen.log" AURGEN_STUB_ORIGIN="$qemu_pkg_origin"
     bash "$qemu_pkg/repo/tests/qemu-arch.sh" xfce+package 2>&1
   )"
   status=$?
@@ -2241,6 +2246,7 @@ elif [[ "\$1" == run ]]; then
       esac
     elif [[ "\$1" == -v ]]; then
       shift
+      echo "mount=\$1" >>"$qemu_rebuild_log"
       case "\${1%%:*}" in
         "$TMP_DIR/qemu_rebuild/"*) ;;
         *) touch "$TMP_DIR/qemu_rebuild/invalid-mount" ;;
@@ -2274,6 +2280,7 @@ EOF
 #!/usr/bin/env bash
 while [[ $# -gt 0 ]]; do
   if [[ "$1" == -f ]]; then
+    [[ ! -e "$2" ]] || exit 1
     touch "$2"
     printf 'ssh-ed25519 stub-%s-%s\n' "$$" "$RANDOM" >"$2.pub"
     exit 0
@@ -2339,6 +2346,8 @@ EOF
   relative_mounts_ok=0
   if [[ -f "$qemu_rebuild_log" && -f "$TMP_DIR/qemu_rebuild/relative-vm/build-image.sh" ]] &&
     grep -Fxq "run" "$qemu_rebuild_log" && grep -Fxq "token=1" "$qemu_rebuild_log" &&
+    grep -Fxq "mount=$TMP_DIR/qemu_rebuild/relative-vm:/out" "$qemu_rebuild_log" &&
+    grep -Fxq "mount=$TMP_DIR/qemu_rebuild/relative-vm/pkgcache:/var/cache/pacman/pkg" "$qemu_rebuild_log" &&
     [[ ! -e "$TMP_DIR/qemu_rebuild/invalid-mount" && ! -e "$TMP_DIR/qemu_rebuild/invalid-token" ]]; then
     relative_mounts_ok=1
   fi
@@ -2700,10 +2709,11 @@ run_image_hook_fixture() (
   fi
   # shellcheck disable=SC2317,SC2329  # called by the sourced image builder
   pacman() {
-    [[ " $* " == *" --root $dir/root "* && " $* " == *" --config $dir/pacman.conf "* ]] || return 1
+    [[ " $* " == *" --root $dir/root "* && " $* " == *" --config $dir/pacman.conf "* &&
+      " $* " == *" --cachedir $image_fixture "* ]] || return 1
     case " $* " in
       *" -Sw -- base fixture-desktop ") return 0 ;;
-      *" -Sp "*" -- base fixture-desktop ")
+      *" -Sp --print-format $image_fixture/%f -- base fixture-desktop ")
         printf '%s\n' "$image_fixture/base.pkg.tar"
         [[ "$scenario" != no-tmpfiles ]] || return 0
         printf '%s\n' "$image_fixture/dependency.pkg.tar"
@@ -2735,7 +2745,7 @@ for hook_case in protected bad-action missing-archive no-tmpfiles mask-failure l
     protected) [[ $status -eq 0 && -f "$called" ]] ;;
     bad-action) [[ $status -ne 0 && ! -e "$called" && "$output" == *99-unreadable-action.hook* ]] ;;
     missing-archive) [[ $status -ne 0 && ! -e "$called" && "$output" == *missing.pkg.tar* ]] ;;
-    no-tmpfiles) [[ $status -ne 0 && ! -e "$called" && "$output" == *tmpfiles* ]] ;;
+    no-tmpfiles) [[ $status -ne 0 && ! -e "$called" && "$output" == *"cannot identify systemd's tmpfiles hook"* ]] ;;
     mask-failure) [[ $status -ne 0 && ! -e "$called" && "$output" == *81-create-runtime.hook* ]] ;;
     logged) [[ $status -ne 0 && -f "$called" && "$output" == *72-prepare-devices.hook* ]] ;;
   esac || {
