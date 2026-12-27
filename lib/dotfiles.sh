@@ -259,11 +259,11 @@ is_last_start_script() {
   [[ -f "$file" && -r "$file" && -s "$file" && ! "$file" -ef "$1" ]] || return 0
   installed="$(start_script_de "$1")" saved="$(start_script_de "$file")"
   if [[ -z "$installed$saved" ]]; then
-    installed="$(template_session_exec "$1")" saved="$(template_session_exec "$file")"
-    # Without an exec line nothing shows that both scripts start the same session.
-    [[ -n "$installed" && -n "$saved" ]] || return 0
-    # A # inside quotes starts no comment.
-    if [[ "$installed$saved" != *[\"\'\\]* ]]; then
+    installed=$'\n'"$(<"$1")" saved=$'\n'"$(<"$file")"
+    # All text after the last exec counts, as a command can go on in the next lines. Without an exec the whole script does.
+    installed="${installed##*$'\n'exec[[:blank:]]}" saved="${saved##*$'\n'exec[[:blank:]]}"
+    # Inside quotes or on several lines, a # may start no comment, or one that does not end the command.
+    if [[ "$installed$saved" != *[\"\'\\$'\n']* ]]; then
       installed="${installed%%[[:blank:]]#*}" saved="${saved%%[[:blank:]]#*}"
     fi
   fi

@@ -508,8 +508,8 @@ fi
 # copy, or into none while the backup of the user's original or an earlier copy holds it. The template of the saved desktop
 # says nothing about a script that names another desktop, as after --recover --de dwm, and neither does a link to the script,
 # a folder or an empty file in its place.
-for rec_way in update accept backed-up copied other-desktop other-command continued same-continued quoted-hash \
-  no-exec linked saved-linked saved-folder saved-empty; do
+for rec_way in update accept backed-up copied other-desktop other-command continued same-continued quoted-lines \
+  commented after-comment quoted-hash no-exec linked saved-linked saved-folder saved-empty; do
   rec_home="$rec_dir/home_last_$rec_way"
   rec_expected="$REPO_ROOT/dotfiles/.xinitrc-xfce"
   rec_start="exec startxfce4 # mine" rec_other=""
@@ -520,6 +520,9 @@ for rec_way in update accept backed-up copied other-desktop other-command contin
       rec_other=$'exec env \\\n  FOO=1 \\\n  dwm'
       [[ "$rec_way" != same-continued ]] || rec_other=$'# mine\n'"$rec_start"
       ;;
+    quoted-lines) rec_start="exec sh -c '"$'\n'"  i3 '" rec_other="exec sh -c '"$'\n'"  dwm '" ;;
+    commented) rec_start=$'exec 3>&1 # log \\\nexec i3' rec_other=$'exec 3>&1 # log \\\nexec dwm' ;;
+    after-comment) rec_start=$'exec 3>&1 # log\ni3' rec_other=$'exec 3>&1 # log\ndwm' ;;
     quoted-hash) rec_start='exec env TITLE="Desk #1" i3' rec_other='exec env TITLE="Desk #2" dwm' ;;
     no-exec) rec_start=startxfce4 rec_other=dwm ;;
   esac
@@ -564,7 +567,8 @@ for rec_way in update accept backed-up copied other-desktop other-command contin
     fi
   )" || status=$?
   case "$rec_way" in
-    update | other-desktop | other-command | continued | quoted-hash | no-exec)
+    update | other-desktop | other-command | continued | quoted-lines | commented | after-comment | \
+      quoted-hash | no-exec)
       rec_want="Save edited $rec_home/.xinitrc to $rec_home/.xinitrc.lightxdm-edited" rec_copy=.xinitrc.lightxdm-edited
       ;;
     copied) rec_want="" rec_copy=.xinitrc.lightxdm-edited ;;
