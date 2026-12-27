@@ -2432,6 +2432,19 @@ check_gnome_session_import() (
   reset_isess_fixture
   mkdir -p "$isess_wl"
   printf 'session include system-local-login\n' >>"$login"
+  # Without DesktopNames, the session command alone has to identify GNOME.
+  local env_out
+  printf '[Desktop Entry]\nExec=env -- GNOME_SHELL_SESSION_MODE=classic /usr/bin/gnome-session\n' >"$entry"
+  if ! env_out="$(run_isess_cmd --install-session gnome --de work --no-keyring 2>&1)" ||
+    ! grep -Fxq "$gnome_marker" "$login" || ! grep -Fq 'pam_succeed_if.so quiet user != testuser' "$login" ||
+    ! cmp -s "$conf" "$REPO_ROOT/pam/gnome-session-type.conf" ||
+    ! grep -Fxq 'de=work' "$choices" || ! grep -Fxq 'gnome_session_type=1' "$choices"; then
+    echo "env -- without DesktopNames did not register the GNOME session type: $env_out"
+    return 1
+  fi
+
+  reset_isess_fixture
+  printf 'session include system-local-login\n' >>"$login"
   printf '[Desktop Entry]\nExec=/usr/bin/gnome-session\nDesktopNames=GNOME\n' >"$entry"
   run_isess_cmd --install-session gnome --no-keyring || return 1
   grep -Fxq 'de=gnome' "$choices" && grep -Fxq "$gnome_marker" "$login" &&
