@@ -209,8 +209,8 @@ pkgs="$(
     case "${de#*+}" in
       lightdm) printf '%s\n' lightdm lightdm-gtk-greeter ;;
       zsh | fish) printf '%s\n' "${de#*+}" ;;
-      custom) printf '%s\n' openbox ;;
-      uwsm) printf '%s\n' labwc uwsm ;;
+      custom) printf '%s\n' openbox xorg-server xorg-xinit gnome-keyring polkit-gnome ;;
+      uwsm) printf '%s\n' labwc uwsm gnome-keyring ;;
     esac
     de="${de%+*}"
     for part in ${de/:/ }; do list_packages "$part"; done

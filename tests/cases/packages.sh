@@ -2397,7 +2397,7 @@ EOF
   # Own VM directories keep the image above current; as for +zsh, the exit status of a +mode run says nothing.
   mode_pkgs=()
   set +e
-  for mode_spec in xfce xfce+custom xfce+uwsm; do
+  for mode_spec in xfce plasma+custom plasma+uwsm; do
     PATH="$qemu_rebuild_bin:$PATH" LIGHTXDM_VM_DIR="$qemu_vmdirs/pkgs-$mode_spec" \
       bash "$qemu_fixture/tests/qemu-arch.sh" "$mode_spec" >/dev/null 2>&1
     mode_pkgs+=(" $(<"$qemu_vmdirs/pkgs-$mode_spec/pkgs.txt") ")
@@ -2405,7 +2405,10 @@ EOF
   set -e
   if [[ "${mode_pkgs[0]}" == *" xfce4-session "* && ! "${mode_pkgs[0]}" =~ \ (openbox|labwc|uwsm)\  &&
     "${mode_pkgs[1]}" == *" openbox "* && ! "${mode_pkgs[1]}" =~ \ (labwc|uwsm)\  &&
-    "${mode_pkgs[2]}" == *" labwc "* && "${mode_pkgs[2]}" == *" uwsm "* && "${mode_pkgs[2]}" != *" openbox "* ]]; then
+    "${mode_pkgs[1]}" == *" xorg-server "* && "${mode_pkgs[1]}" == *" xorg-xinit "* &&
+    "${mode_pkgs[1]}" == *" gnome-keyring "* && "${mode_pkgs[1]}" == *" polkit-gnome "* &&
+    "${mode_pkgs[2]}" == *" labwc "* && "${mode_pkgs[2]}" == *" uwsm "* && "${mode_pkgs[2]}" == *" gnome-keyring "* &&
+    "${mode_pkgs[2]}" != *" openbox "* ]]; then
     pass "qemu-arch.sh adds openbox only for +custom, labwc and uwsm only for +uwsm"
   else
     fail "qemu-arch.sh adds openbox only for +custom, labwc and uwsm only for +uwsm (plain=${mode_pkgs[0]}, custom=${mode_pkgs[1]}, uwsm=${mode_pkgs[2]})"
