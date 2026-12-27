@@ -398,7 +398,9 @@ def _shell_guest(shell, answers=None):
     return _LaneGuest({
         f"test -x /usr/bin/{shell} && usermod -s /usr/bin/{shell} tester && getent passwd tester": set_shell,
         **_user_file_replies(path, state),
-        "--setup-shell auto": add_block,
+        _as_user("--de xfce --setup-shell auto"): add_block,
+        _as_user("--de plasma --setup-shell auto"): add_block,
+        _as_user("--setup-shell auto"): add_block,
         _as_user("--doctor"): lambda cmd, stdin: (
             0, f"Login shell auto-start: ok ({state['shell']} via ~/{path})\nDoctor: PASS\n", ""),
         _as_user("--status"): lambda cmd, stdin: (0, f"Login shell: {state['shell']} — managed (~/{path})\n", ""),
@@ -2413,6 +2415,8 @@ class VmPhaseHelpersTests(unittest.TestCase):
             ((0, report(ok=1), ""), "(ok is true: got False, expected True)"),
             ((0, report(status="fail"), ""), "(status: got 'fail', expected 'pass')"),
             ((0, report(failures=1), ""), "(failures: got 1, expected 0)"),
+            ((0, report(failures=False), ""), "(failures: got False, expected 0)"),
+            ((0, report(failures=0.0), ""), "(failures: got 0.0, expected 0)"),
             ((0, report(session={"tty": "tty2"}), ""), "(session.tty: got 'tty2', expected 'tty1')"),
             ((0, report(session={"type": "tty"}), ""), "(session.type: got 'tty', expected 'x11')"),
             ((0, report(session={"expected_type": None}), ""), "(session.expected_type: got None, expected 'x11')"),
@@ -2522,6 +2526,8 @@ class VmPhaseHelpersTests(unittest.TestCase):
             ((1, json.dumps(report)), "(rc=1, healthy=True, issues=0, de='xfce', failed checks: [])"),
             ((0, json.dumps({**report, "healthy": 1})), "healthy=1,"),
             ((0, json.dumps({**report, "issues": 1})), "issues=1,"),
+            ((0, json.dumps({**report, "issues": False})), "issues=False,"),
+            ((0, json.dumps({**report, "issues": 0.0})), "issues=0.0,"),
             ((0, json.dumps({**report, "de": "lxqt"})), "de='lxqt',"),
             ((0, json.dumps({**report, "checks": [failed]})), "failed checks: ['PAM login: line missing']"),
             ((0, "no json"), "(rc=0, unusable report: JSONDecodeError("),
@@ -3382,6 +3388,9 @@ class MainModeOrchestrationTests(unittest.TestCase):
         guest = _shell_guest("zsh", {"--setup-shell auto": (0, "", "")})
         self._lane_fail_path("xfce+zsh", guest, "--setup-shell auto wrote one block after the user's line in ~/.zprofile",
                              absent="login1")
+        guest = _shell_guest("zsh", {_as_user("--setup-shell auto"): (0, "", "")})
+        self._lane_fail_path("xfce+zsh", guest, "--setup-shell auto restored the block in ~/.zprofile",
+                             absent="uninstall.sh")
 
     def test_main_lane_fail_path_shell_remove(self):
         guest = _shell_guest("fish", {"--setup-shell remove": (0, "", "")})

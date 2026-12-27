@@ -733,7 +733,8 @@ def session_checks(tag, qmp, *, autologin=False):
             found.update({"ok is true": report["ok"] is True, "status": report["status"],
                           "failures": report["failures"], "exit status": rc})
             mismatch = next((f"{key}: got {found.get(key)!r}, expected {' or '.join(map(repr, allowed))}"
-                             for key, allowed in expected.items() if found.get(key) not in allowed), "")
+                             for key, allowed in expected.items()
+                             if (key == "failures" and type(found[key]) is not int) or found.get(key) not in allowed), "")
         except (ValueError, KeyError, TypeError) as exc:
             mismatch = f"rc={rc}, unusable report: {exc!r}; {(out + err).strip()}"
         check(name, not mismatch, mismatch)
@@ -850,8 +851,8 @@ def session_checks(tag, qmp, *, autologin=False):
                 details[item["status"]].append(f"{item['name']}: {item['detail']}")
         for detail in details["warn"]:
             log(f"{tag}: --doctor warning: {detail}")
-        healthy = (rc == 0 and report["healthy"] is True and report["issues"] == 0 and report["de"] == TARGET
-                   and not details["fail"])
+        healthy = (rc == 0 and report["healthy"] is True and type(report["issues"]) is int
+                   and report["issues"] == 0 and report["de"] == TARGET and not details["fail"])
         reason = (f"rc={rc}, healthy={report['healthy']!r}, issues={report['issues']!r}, de={report['de']!r}, "
                   f"failed checks: {details['fail']}")
     except (ValueError, KeyError, TypeError) as exc:
@@ -969,7 +970,7 @@ def prepare_login_shell():
 
 
 def shell_hook_checks():
-    """Check the block --setup-shell auto wrote and both reports about it; return whether the block is in place."""
+    """Check the block and both reports about it. Return the startup file with the verified block or an empty string."""
     path, seed = LOGIN_SHELLS[MODE]
     begin, end = "# >>> lightXDM TTY1 auto-start >>>\n", "# <<< lightXDM TTY1 auto-start <<<\n"
     text = user_file(path)
@@ -982,7 +983,7 @@ def shell_hook_checks():
     check(f"--status reports the {MODE} hook as managed",
           any(line.startswith(f"Login shell: /usr/bin/{MODE} ") and line.endswith(f" managed (~/{path})")
               for line in out.splitlines()), (out + err).strip())
-    return written
+    return text if written else ""
 
 
 def login_shell_check(tag):
@@ -992,14 +993,18 @@ def login_shell_check(tag):
     check(f"{tag}: {MODE} started the TTY1 session", rc == 0, f"rc={rc}, {(out + err).strip()}")
 
 
-def shell_removal_checks():
+def shell_removal_checks(original):
     """Remove the hook, then lightXDM itself; the user's own line has to outlive both."""
     path, seed = LOGIN_SHELLS[MODE]
     install_as_user("--setup-shell remove", "setup-shell-remove.log", timeout=120)
     text = user_file(path)
     check(f"--setup-shell remove leaves only the user's line in ~/{path}", text == seed, repr(text))
     # uninstall.sh strips the block only where it finds one, so put it back first.
-    if install_as_user("--setup-shell auto", "setup-shell-again.log", timeout=120) and uninstall_as_user():
+    if text != seed or not install_as_user("--setup-shell auto", "setup-shell-again.log", timeout=120):
+        return
+    text = user_file(path)
+    check(f"--setup-shell auto restored the block in ~/{path}", text == original, repr(text))
+    if text == original and uninstall_as_user():
         text = user_file(path)
         check(f"uninstall.sh leaves the user's line in ~/{path}", text == seed, repr(text))
 
@@ -1440,7 +1445,7 @@ def run_vm(port_lock):
             install_args += f" {GPG_ARGS}"
         if MODE not in CUSTOM_SESSIONS and not install_as_user(install_args, "install.log"):
             return 0
-        if MODE in LOGIN_SHELLS and not shell_hook_checks():
+        if MODE in LOGIN_SHELLS and not (hook_file := shell_hook_checks()):
             return 0  # without the hook both logins would only wait for their timeouts
         if MODE == "gpg":
             text = user_file(GPG_CONF)
@@ -1519,7 +1524,7 @@ def run_vm(port_lock):
                 check("login2: with session-journal the session launcher writes to a journal stream",
                       stdout.startswith("socket:"), f"stdout={stdout}, lightxdm journal lines={lines.strip()}")
         if MODE in LOGIN_SHELLS and login1_ok:
-            shell_removal_checks()
+            shell_removal_checks(hook_file)
         if MODE == "gpg" and login1_ok:
             install_as_user("--setup-gpg remove", "setup-gpg-remove.log", timeout=120)
             text = user_file(GPG_CONF)
