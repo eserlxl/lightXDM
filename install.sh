@@ -173,11 +173,11 @@ preview_pam_only() {
       UPDATE_LOGIN_SUM="$(set -o pipefail; read_pam_backup_file "${LOGIN_FILE}.pacnew" 1 2>/dev/null | sha256sum)" || UPDATE_LOGIN_SUM=""
       UPDATE_LOGIN_SUM="${UPDATE_LOGIN_SUM%% *}"
     elif [[ $takeover_rc -eq 1 ]]; then
-      log "Refusing --take-pacnew: $LOGIN_FILE has edits outside lightXDM's lines; merge ${LOGIN_FILE}.pacnew by hand (for example with pacdiff), then run lightxdm-update (or $(script_cmd install.sh) --update)."
+      log "Refusing --take-pacnew: $LOGIN_FILE has edits outside lightXDM's lines; merge ${LOGIN_FILE}.pacnew by hand (for example with pacdiff), then run: $(script_cmd install.sh) $(pam_restore_hint "$de" "$keyring")"
       [[ -z "$takeover_out" ]] || printf '%s\n' "$takeover_out" >&2
       return 1
     else
-      log "Refusing --take-pacnew: ${takeover_out:-cannot tell}; merge ${LOGIN_FILE}.pacnew by hand (for example with pacdiff), then run lightxdm-update (or $(script_cmd install.sh) --update)."
+      log "Refusing --take-pacnew: ${takeover_out:-cannot tell}; merge ${LOGIN_FILE}.pacnew by hand (for example with pacdiff), then run: $(script_cmd install.sh) $(pam_restore_hint "$de" "$keyring")"
       return 1
     fi
   fi
@@ -2772,11 +2772,11 @@ install_main() {
       local rollback_copy="${LOGIN_FILE}.lightxdm-pre-pacnew" rollback_dir_target=""
       takeover_out="$(login_pacnew_takeover_check 0 "$de" "$keyring" "$no_keyring")" || takeover_rc=$?
       if [[ $takeover_rc -eq 1 ]]; then
-        log "Refusing --take-pacnew: $LOGIN_FILE has edits outside lightXDM's lines; merge ${LOGIN_FILE}.pacnew by hand (for example with pacdiff), then run lightxdm-update (or $(script_cmd install.sh) --update)."
+        log "Refusing --take-pacnew: $LOGIN_FILE has edits outside lightXDM's lines; merge ${LOGIN_FILE}.pacnew by hand (for example with pacdiff), then run: $(script_cmd install.sh) $(pam_restore_hint "$de" "$keyring")"
         [[ -z "$takeover_out" ]] || printf '%s\n' "$takeover_out" >&2
         return 1
       elif [[ $takeover_rc -ne 0 ]]; then
-        log "Refusing --take-pacnew: ${takeover_out:-cannot tell}; merge ${LOGIN_FILE}.pacnew by hand (for example with pacdiff), then run lightxdm-update (or $(script_cmd install.sh) --update)."
+        log "Refusing --take-pacnew: ${takeover_out:-cannot tell}; merge ${LOGIN_FILE}.pacnew by hand (for example with pacdiff), then run: $(script_cmd install.sh) $(pam_restore_hint "$de" "$keyring")"
         return 1
       fi
       local checked_login_sum="$takeover_out"

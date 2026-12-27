@@ -1156,7 +1156,7 @@ else
   fail "--pam-only --take-pacnew clean takeover (ok=$pam_tp_a_ok/$pam_tp_a2_ok rc=$pam_tp_a_rc/$pam_tp_a2_rc/$pam_tp_anl_rc mode=$pam_tp_a_mode rollback_mode=$pam_tp_a_rollback_mode base=$pam_tp_a_base vs $pam_tp_v2_sum base2=$pam_tp_a2_base vs $pam_tp_v3_sum replaced_rc=$pam_tp_a_replaced_rc out=$pam_tp_a_out / $pam_tp_a2_out / $pam_tp_anl_out)"
 fi
 
-# (b) User edit outside lightXDM's lines: refuses, prints unified diff + pacdiff + lightxdm-update, files byte-identical
+# (b) User edit outside lightXDM's lines: refuses, prints unified diff + pacdiff + --pam-only command, files byte-identical
 for pam_tp_b_nl in with without; do
   reset_pam_tp_fixture
   printf '# user custom pam rule' >>"$pam_tp_etc/pam.d/login"
@@ -1171,8 +1171,9 @@ for pam_tp_b_nl in with without; do
   pam_tp_b_out="$(run_pam_tp_install --pam-only --take-pacnew --de i3 2>&1)" || pam_tp_b_rc=$?
   if [[ $pam_tp_b_dry_rc -ne 0 && $pam_tp_b_dry_sudo_empty -eq 1 && $pam_tp_b_rc -ne 0 &&
     "$pam_tp_b_dry_out" == *"--- "* && "$pam_tp_b_dry_out" == *"+++ "* && "$pam_tp_b_dry_out" == *"+# user custom pam rule"* &&
+    "$pam_tp_b_dry_out" == *"pacdiff"*"then run: "*" --pam-only --de i3"* &&
     "$pam_tp_b_out" == *"--- "* && "$pam_tp_b_out" == *"+++ "* && "$pam_tp_b_out" == *"+# user custom pam rule"* &&
-    "$pam_tp_b_out" == *"pacdiff"* && "$pam_tp_b_out" == *"lightxdm-update"* &&
+    "$pam_tp_b_out" == *"pacdiff"*"then run: "*" --pam-only --de i3"* &&
     ! -e "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew" && ! -e "$pam_tp_etc/lightxdm/pam-login-base" ]] &&
     cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/b_login_orig" &&
     cmp -s -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/b_pacnew_orig"; then
@@ -1219,9 +1220,23 @@ for pam_tp_b2_case in u2f include keyring plasma no-keyring packaged; do
         continue
       }
   elif [[ $pam_tp_b2_dry_rc -eq 1 && $pam_tp_b2_rc -eq 1 && "$pam_tp_b2_dry" == *"$pam_tp_b2_reason"* &&
-    "$pam_tp_b2_out" == *"$pam_tp_b2_reason"* ]] && diff -qr -- "$pam_tp_dir/b2_$pam_tp_b2_case" "$pam_tp_etc"; then
-    pass "--take-pacnew names an older rule it would drop and leaves files unchanged ($pam_tp_b2_case)"
-    continue
+    "$pam_tp_b2_out" == *"$pam_tp_b2_reason"* && "${pam_tp_b2_dry##*then run: }" == "${pam_tp_b2_out##*then run: }" ]] &&
+    diff -qr -- "$pam_tp_dir/b2_$pam_tp_b2_case" "$pam_tp_etc"; then
+    # Merge by hand, keep the rule and run the command that the refusal names.
+    printf '%s\n' "$pam_tp_b2_rule" >>"$pam_tp_b2_login.pacnew"
+    mv -- "$pam_tp_b2_login.pacnew" "$pam_tp_b2_login"
+    read -r -a pam_tp_b2_args <<<"--pam-only${pam_tp_b2_out##*then run: * --pam-only}"
+    pam_tp_b2_lines=("$PAM_GNOME_KEYRING_AUTH" "$PAM_GNOME_KEYRING_SESSION")
+    [[ "$pam_tp_b2_case" != plasma ]] || pam_tp_b2_lines=("$PAM_KWALLET_AUTH" "$PAM_KWALLET_SESSION")
+    [[ "$pam_tp_b2_case" != no-keyring ]] || pam_tp_b2_lines=()
+    cp -- "$pam_tp_b2_login" "$pam_tp_dir/b2_merged"
+    [[ ${#pam_tp_b2_lines[@]} -eq 0 ]] || printf '%s\n' "${pam_tp_b2_lines[@]}" >>"$pam_tp_dir/b2_merged"
+    pam_tp_b2_rc=0
+    pam_tp_b2_out+=$'\n'"$(run_pam_tp_install "${pam_tp_b2_args[@]}" 2>&1)" || pam_tp_b2_rc=$?
+    if [[ $pam_tp_b2_rc -eq 0 ]] && diff -- "$pam_tp_dir/b2_merged" "$pam_tp_b2_login"; then
+      pass "--take-pacnew names an older rule it would drop and the command for the merged file ($pam_tp_b2_case)"
+      continue
+    fi
   fi
   fail "--take-pacnew older rule ($pam_tp_b2_case) dry=$pam_tp_b2_dry_rc live=$pam_tp_b2_rc $pam_tp_b2_dry / $pam_tp_b2_out"
 done
@@ -1261,7 +1276,7 @@ if [[ $EUID -ne 0 ]]; then
 fi
 if [[ $pam_tp_c_dry_rc -ne 0 && $pam_tp_c_dry_sudo_empty -eq 1 && $pam_tp_c_rc -ne 0 &&
   "$pam_tp_c_dry_out" == *"cannot tell"* && "$pam_tp_c_out" == *"cannot tell"* &&
-  "$pam_tp_c_out" == *"pacdiff"* && "$pam_tp_c_out" == *"lightxdm-update"* &&
+  "$pam_tp_c_out" == *"pacdiff"*"then run: "*" --pam-only --de i3"* &&
   $pam_tp_csym_rc -ne 0 && "$pam_tp_csym_out" == *"cannot tell"* && $pam_tp_cunr_ok -eq 1 &&
   ! -e "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew" && ! -e "$pam_tp_etc/lightxdm/pam-login-base" ]] &&
   cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/c_login_orig" &&
@@ -1324,7 +1339,7 @@ for pam_tp_e_case in symlink empty noauth dir missing; do
   pam_tp_e_rc=0
   pam_tp_e_out="$(run_pam_tp_install --pam-only --take-pacnew --de i3 2>&1)" || pam_tp_e_rc=$?
   if [[ $pam_tp_e_rc -eq 0 || "$pam_tp_e_out" != *"$pam_tp_e_want"* ||
-    "$pam_tp_e_out" != *"pacdiff"* || "$pam_tp_e_out" != *"lightxdm-update"* ||
+    "$pam_tp_e_out" != *"pacdiff"*"then run: "*" --pam-only --de i3"* ||
     -e "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew" || -e "$pam_tp_etc/lightxdm/pam-login-base" ]] ||
     ! cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/e_login_orig"; then
     pam_tp_e_ok=0
@@ -1393,7 +1408,7 @@ pam_tp_f_edit_rc=0
 pam_tp_f_edit_out="$(run_pam_tp_install --pam-only --take-pacnew --de gnome 2>&1)" || pam_tp_f_edit_rc=$?
 if [[ $pam_tp_f_clean_ok -eq 1 && $pam_tp_f_edit_rc -ne 0 &&
   "$pam_tp_f_edit_out" == *"+$GNOME_PAM_MARKER"* &&
-  "$pam_tp_f_edit_out" == *"pacdiff"* && "$pam_tp_f_edit_out" == *"lightxdm-update"* ]] &&
+  "$pam_tp_f_edit_out" == *"pacdiff"*"then run: "*" --pam-only --de gnome"* ]] &&
   cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/f_edited_orig" &&
   [[ -f "$pam_tp_etc/pam.d/login.pacnew" ]]; then
   pass "--pam-only --take-pacnew strips complete 4-line GNOME block plus kwallet lines and refuses an edited GNOME block"
@@ -1931,7 +1946,7 @@ pam_tp_g_out="$(run_pam_tp_install --pam-only --take-pacnew --de i3 2>&1)" || pa
 if [[ $pam_tp_g_dry_rc -ne 0 && $pam_tp_g_dry_sudo_empty -eq 1 && $pam_tp_g_rc -ne 0 &&
   "$pam_tp_g_dry_out" == *"cannot tell:"*"does not match the packaged checksum in $pam_tp_g_mtree"* &&
   "$pam_tp_g_out" == *"cannot tell:"*"does not match the packaged checksum in $pam_tp_g_mtree"* &&
-  "$pam_tp_g_out" == *"pacdiff"* && "$pam_tp_g_out" == *"lightxdm-update"* &&
+  "$pam_tp_g_out" == *"pacdiff"*"then run: "*" --pam-only --de i3"* &&
   ! -e "$pam_tp_etc/pam.d/login.lightxdm-pre-pacnew" && ! -e "$pam_tp_etc/lightxdm/pam-login-base" ]] &&
   cmp -s -- "$pam_tp_etc/pam.d/login" "$pam_tp_dir/g_login_orig" &&
   cmp -s -- "$pam_tp_etc/pam.d/login.pacnew" "$pam_tp_dir/g_pacnew_orig"; then
