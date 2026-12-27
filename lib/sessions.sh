@@ -1406,7 +1406,7 @@ check_template_not_self() {
 template_session_exec() {
   local LC_ALL=C line next session_line=""
   local syntax=$'\'"$`\\;&|<>()*?[{}~'
-  local assignment="^([a-zA-Z_][a-zA-Z0-9_]*)=([^[:blank:]$syntax]*|'[^$syntax]*'|\"[^$syntax]*\")[[:blank:]]+"
+  local assignment="^([a-zA-Z_][a-zA-Z0-9_]*)=([^[:blank:]$syntax]*|'[^']*'|\"[^\"\$\`\\]*\")[[:blank:]]+"
   while IFS= read -r line || [[ -n "$line" ]]; do
     while [[ "$line" =~ $assignment ]]; do
       [[ "${BASH_REMATCH[1]}" != PATH ]] || continue 2
