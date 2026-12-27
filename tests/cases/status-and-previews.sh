@@ -554,7 +554,7 @@ for status_refuse_case in \
   status_refuse_cmd="${status_refuse_args:+$CMD_INSTALL $status_refuse_args}"
   status_refuse_cmd="${status_refuse_cmd:-lightxdm-update}"
   for status_refuse_text in "waiting; $status_cmd_dir/pacnew_login looks package-replaced (run $status_refuse_cmd)" \
-    "looks package-replaced (run $status_refuse_cmd)" "waiting (run $status_refuse_cmd after merging if needed, or preview "; do
+    "looks package-replaced (run $status_refuse_cmd)" "waiting (run $status_refuse_cmd after taking it over unchanged, or preview "; do
     # With keyring unlock off, --status reports a replaced file only while the .pacnew is there.
     [[ "$status_refuse_name" != "switch, keyring off" || "$status_refuse_text" != looks* ]] || continue
     status_refuse_file="$status_cmd_dir/pacnew_login.pacnew" status_refuse_backup="unmodified"
@@ -587,7 +587,7 @@ for status_refuse_case in "no desktop saved||" "switch|de=xfce|de=i3 update=0" "
   [[ -z "$status_refuse_pending" ]] || printf '%s\n' "${status_refuse_pending// /$'\n'}" >"$status_cmd_dir/refuse_state/lightxdm/install-pending"
   for status_refuse_text in ".pacnew waiting; $status_cmd_dir/pacnew_login looks package-replaced ($status_second_for: run lightxdm-update)" \
     " looks package-replaced ($status_second_for: run lightxdm-update)" \
-    ".pacnew waiting ($status_second_for: run lightxdm-update after merging if needed, or preview automatic takeover with: $CMD_INSTALL --pam-only --take-pacnew --dry-run)"; do
+    ".pacnew waiting ($status_second_for: run lightxdm-update after taking it over unchanged, or preview automatic takeover with: $CMD_INSTALL --pam-only --take-pacnew --dry-run)"; do
     status_refuse_backup="unmodified"
     printf '# packaged login.pacnew\n' >"$status_cmd_dir/pacnew_login.pacnew"
     case "$status_refuse_text" in
