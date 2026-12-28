@@ -69,7 +69,7 @@ A block added this way is yours: `lightxdm-update`, `--setup-shell`, and `uninst
 
 Your own lines may stand around the whole block, also ones that name `startx`, such as an alias or a function. In a file without the block, `--doctor` and `--setup-shell` call the TTY1 trigger ambiguous when they cannot tell whether your code starts the desktop: remove your own start block, or move a function that names `startx` to another file (`~/.zshrc`, or `~/.config/fish/functions/<name>.fish`), then run `bash install.sh --setup-shell auto`.
 
-lightXDM never writes through a symlink. If `~/.zprofile`, `config.fish` or a folder above it is a link into a dotfiles folder, `--setup-shell` refuses it: add the block to the file behind the link with `--shell-snippet`, as above. `--status` and `--doctor` accept a start block there as your own, and `--fix` goes on to its other repairs.
+lightXDM never writes through a symlink. If `~/.zprofile`, `config.fish` or a folder above it is a link into a dotfiles folder, `--setup-shell` refuses it: add the block to the file behind the link with `--shell-snippet`, as above. `--status` and `--doctor` accept a start block there as your own, and `--fix` goes on to its other repairs. The same holds for a linked `~/.bash_profile`; when `--update` brings another version of it, that one waits beside the link as `~/.bash_profile.lightxdm-new` for you to merge.
 
 zsh, in `~/.zprofile`:
 ```zsh

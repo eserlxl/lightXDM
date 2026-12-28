@@ -723,6 +723,22 @@ if [[ "$(readlink "$upd_home/.xinitrc")" != "$TMP_DIR/update_dotfiles_dir" ]] ||
   upd_report+=" [symlinked directory .xinitrc replaced or given no .lightxdm-new: $upd_log]"
 fi
 rm -f -- "$upd_home/.xinitrc" "$upd_home/.xinitrc.lightxdm-new"
+# A link to a file with the current text, as a dotfile manager leaves it, has nothing to merge, so a waiting copy goes.
+cp -- "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$TMP_DIR/update_dotfiles_adopted"
+cp -- "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$upd_home/.xinitrc.lightxdm-new"
+ln -s -- "$TMP_DIR/update_dotfiles_adopted" "$upd_home/.xinitrc"
+upd_preview="$(upd_dotfiles preview)" || upd_report+=" [preview with an adopted .xinitrc failed: $upd_preview]"
+upd_log="$(upd_dotfiles update)" || upd_report+=" [update with an adopted .xinitrc failed: $upd_log]"
+[[ "$upd_preview" == *"Dotfile: $upd_home/.xinitrc (stays: a link to a file with the current text; --update)"$'\n'"Remove pending update: $upd_home/.xinitrc.lightxdm-new"* ]] ||
+  upd_report+=" [preview lacks the adopted .xinitrc lines: $upd_preview]"
+[[ -L "$upd_home/.xinitrc" && ! -e "$upd_home/.xinitrc.lightxdm-new" && "$upd_log" != *"$upd_home/.xinitrc has your own edits"* ]] ||
+  upd_report+=" [adopted .xinitrc replaced or left with a .lightxdm-new: $upd_log]"
+# The waiting copy stays when it is the file behind the link.
+mv -- "$TMP_DIR/update_dotfiles_adopted" "$upd_home/.xinitrc.lightxdm-new"
+ln -sfn -- .xinitrc.lightxdm-new "$upd_home/.xinitrc"
+upd_log="$(upd_dotfiles update)" || upd_report+=" [update with a .xinitrc linked to its waiting copy failed: $upd_log]"
+cmp -s "$upd_home/.xinitrc" "$REPO_ROOT/dotfiles/.xinitrc-xfce" || upd_report+=" [the waiting copy behind a linked .xinitrc removed: $upd_log]"
+rm -f -- "$upd_home/.xinitrc" "$upd_home/.xinitrc.lightxdm-new"
 if [[ -z "$upd_report" ]]; then
   pass "install.sh --update refreshes only unchanged lightXDM dotfiles and leaves edited, symlinked and removed ones as they are"
 else

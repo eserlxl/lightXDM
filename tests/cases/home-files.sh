@@ -4938,15 +4938,22 @@ for fx_link_row in "zsh|.zprofile|.zprofile" "zsh|zdot|zdot/.zprofile" \
   fi
 done
 
-# Whatever a link leads to, lightXDM owns ~/.bash_profile: --fix puts its own file there.
+# --fix leaves a linked ~/.bash_profile that starts the desktop and puts its own file in place of one that starts nothing.
 reset_fix_fixture i3
 mv -- "$fix_home/.bash_profile" "$fix_home/linked-profile"
 ln -s linked-profile "$fix_home/.bash_profile"
 fx_rc=0
 fx_out="$(FAKE_SHELL=/usr/bin/bash run_fix_cmd --fix 2>&1)" || fx_rc=$?
-if [[ $fx_rc -ne 0 || -L "$fix_home/.bash_profile" || "$fx_out" != *"Recovering lightXDM home session"* ]]; then
+if [[ $fx_rc -ne 0 || ! -L "$fix_home/.bash_profile" || "$fx_out" == *"Recovering lightXDM home session"* ]]; then
   fix_ok=0
   fix_report+=" linked-bash rc=$fx_rc out=[$fx_out];"
+fi
+printf 'echo hello\n' >"$fix_home/linked-profile"
+fx_rc=0
+fx_out="$(FAKE_SHELL=/usr/bin/bash run_fix_cmd --fix 2>&1)" || fx_rc=$?
+if [[ $fx_rc -ne 0 || -L "$fix_home/.bash_profile" || "$fx_out" != *"Recovering lightXDM home session"* ]]; then
+  fix_ok=0
+  fix_report+=" linked-bash-nothing rc=$fx_rc out=[$fx_out];"
 fi
 
 reset_fix_fixture i3

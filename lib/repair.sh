@@ -547,7 +547,7 @@ fix_inspect_launch_triggers() {
     return 1
   fi
   case "$SHELL_HOOK_STATUS_KIND" in
-    bash) [[ "$SHELL_HOOK_STATUS_STATE" == configured ]] || need_home_recover=1 ;;
+    bash) [[ "$SHELL_HOOK_STATUS_STATE" == @(configured|custom) ]] || need_home_recover=1 ;;
     unknown)
       local trigger_rc=0
       if [[ -L "$HOME/.bash_profile" ]]; then

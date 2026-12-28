@@ -3639,11 +3639,11 @@ fi
 
 reset_doctor_gnome_fixture
 rm -f "$doctor_home/.bash_profile"
-printf 'exec ~/.wayland-session\n' >"$doctor_dir/bp_sym_target"
+printf 'echo hello\n' >"$doctor_dir/bp_sym_target"
 ln -s "$doctor_dir/bp_sym_target" "$doctor_home/.bash_profile"
 doc_rc=0
 doc_out="$(FAKE_SHELL=/usr/bin/bash run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
-if [[ $doc_rc -ne 1 || "$doc_out" != *"Login shell auto-start: FAIL"* ]]; then
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Login shell auto-start: FAIL"*"(symlink)"*"restore with: $CMD_INSTALL --recover"* ]]; then
   doctor_ok=0
   doctor_report+=" doc-symlink-bash rc=$doc_rc out=[$doc_out];"
 fi

@@ -1655,8 +1655,8 @@ reset_doctor_gnome_fixture
 mv "$doctor_home/.bash_profile" "$doctor_dir/bash_profile_target"
 ln -s "$doctor_dir/bash_profile_target" "$doctor_home/.bash_profile"
 sym_doc_out="$(FAKE_SHELL=/usr/bin/bash run_doctor_cmd --doctor 2>&1)" || true
-[[ "$sym_doc_out" == *"Login shell auto-start: FAIL"*"restore with: $CMD_INSTALL --recover"* && "$sym_doc_out" != *"usermod"* ]] ||
-  sym_doc_report+=" [symlinked ~/.bash_profile: out=$sym_doc_out]"
+[[ "$sym_doc_out" == *"Login shell auto-start: ok (/usr/bin/bash via ~/.bash_profile, behind a link that lightXDM does not change)"* &&
+  "$sym_doc_out" != *"usermod"* ]] || sym_doc_report+=" [symlinked ~/.bash_profile: out=$sym_doc_out]"
 reset_doctor_gnome_fixture
 mv "$doctor_home/.config" "$doctor_dir/config_target"
 ln -s "$doctor_dir/config_target" "$doctor_home/.config"

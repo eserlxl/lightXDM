@@ -850,8 +850,9 @@ doctor_check_login_hooks() {
         ;;
       bash)
         case "$SHELL_HOOK_STATUS_STATE" in
-          configured)
+          configured | custom)
             printf -v diag_msg '%s via ~/.bash_profile' "$login_shell"
+            [[ "$SHELL_HOOK_STATUS_STATE" == configured ]] || diag_msg+=", behind a link that lightXDM does not change"
             diag_record_check "$json_mode" "Login shell auto-start" "ok" "$diag_msg"
             ;;
           missing | missing-trigger)

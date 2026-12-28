@@ -518,8 +518,8 @@ inspect_shell_hook_status() {
   fi
   if [[ -n "$link_text" ]]; then
     SHELL_HOOK_STATUS_TEXT="$link_text"
-    # zsh and fish read through the link, so a start block there is one of the user's own. lightXDM owns ~/.bash_profile.
-    if [[ "$SHELL_HOOK_STATUS_KIND" != bash ]] && shell_has_tty1_hook "$SHELL_HOOK_STATUS_KIND"; then
+    # The login shell reads through the link, so a start block there is one of the user's own.
+    if shell_has_tty1_hook "$SHELL_HOOK_STATUS_KIND"; then
       SHELL_HOOK_STATUS_STATE="custom"
       SHELL_HOOK_STATUS_TEXT="$login_shell — custom ($SHELL_HOOK_STATUS_DISPLAY, behind a link that lightXDM does not change)"
     fi

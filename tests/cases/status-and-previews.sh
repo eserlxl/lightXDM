@@ -3472,8 +3472,8 @@ for js_shell in zsh fish; do
   done
 done
 
-# zsh and fish read their login file through a link, so a start block behind one, or in a linked folder, is one of the user's
-# own. What starts nothing or cannot be followed there keeps the state of a link, and so does every ~/.bash_profile.
+# A shell reads its login file through a link, so a start block behind one, or in a linked folder, is one of the user's own.
+# What starts nothing or cannot be followed there keeps the state of a link.
 bash "$REPO_ROOT/install.sh" --shell-snippet zsh >"$js_dir/link.zsh"
 bash "$REPO_ROOT/install.sh" --shell-snippet fish >"$js_dir/link.fish"
 cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$js_dir/link.bash"
@@ -3495,7 +3495,7 @@ for js_link_row in "zsh|.zprofile|.zprofile|symlink" "zsh|zdot|zdot/.zprofile|re
       missing) ;;
       start)
         cp -- "$js_dir/link.$js_shell" "$js_link_home/dots/${js_rel##*/}"
-        [[ "$js_shell" == bash ]] || js_trigger_state=custom
+        js_trigger_state=custom
         ;;
       nothing) printf 'echo hello\n' >"$js_link_home/dots/${js_rel##*/}" ;;
       ambiguous) printf 'eval "exec startx"\n' >"$js_link_home/dots/${js_rel##*/}" ;;
