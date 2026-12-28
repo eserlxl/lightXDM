@@ -999,7 +999,7 @@ EOF
 
   if [[ $EUID -ne 0 ]]; then
   # (a) session-journal on + marker + 60s crash-window file -> -t lightxdm --since @S --until @U
-  # (marker 1700000100, window 60 => since = 1700000100 - 60 - 5 = 1700000035, until = 1700000105).
+  # (marker 1700000100, window 60 => since = 1700000100 - 60 - 30 = 1700000010, until = 1700000105).
   reset_sl_home
   printf 'de=gnome\nno_packages=1\n' >"$state/lightxdm/install-choices"
   cp "$REPO_ROOT/dotfiles/.wayland-session-gnome" "$home/.wayland-session"
@@ -1012,9 +1012,9 @@ EOF
   run_sl --session-log
   snap_after="$(sl_snapshot)"
   if [[ $rc -ne 0 || -s "$sudo_log" || -s "$tail_log" || -n "$err" || "$snap_before" != "$snap_after" ||
-    "$(<"$jctl_log")" != "--no-pager -o short-iso -t lightxdm _UID=$EUID --since @1700000035 --until @1700000105" ||
-    "$head_line" != "Session log: journalctl -t lightxdm ("*"2023-11-14T22:13:55Z..2023-11-14T22:15:05Z"*"crash window 60s)" ||
-    "$out" != *$'\n'"STUB_JOURNAL: --no-pager -o short-iso -t lightxdm _UID=$EUID --since @1700000035 --until @1700000105" ]]; then
+    "$(<"$jctl_log")" != "--no-pager -o short-iso -t lightxdm _UID=$EUID --since @1700000010 --until @1700000105" ||
+    "$head_line" != "Session log: journalctl -t lightxdm ("*"2023-11-14T22:13:30Z..2023-11-14T22:15:05Z"*"crash window 60s)" ||
+    "$out" != *$'\n'"STUB_JOURNAL: --no-pager -o short-iso -t lightxdm _UID=$EUID --since @1700000010 --until @1700000105" ]]; then
     echo "(a) tag+marker+60s failed: rc=$rc jctl=[$(<"$jctl_log")] head=[$head_line] err=[$err] out=[$out]"
     return 1
   fi
@@ -1028,9 +1028,9 @@ EOF
   run_sl --session-log
   snap_after="$(sl_snapshot)"
   if [[ $rc -ne 0 || -s "$sudo_log" || -s "$tail_log" || -n "$err" || "$snap_before" != "$snap_after" ||
-    "$(<"$jctl_log")" != "--user --no-pager --since @1700000165 --until @1700000205" ||
-    "$head_line" != "Session log: journalctl --user ("*"2023-11-14T22:16:05Z..2023-11-14T22:16:45Z"*"crash window 30s)" ||
-    "$out" != *$'\n'"STUB_JOURNAL: --user --no-pager --since @1700000165 --until @1700000205" ]]; then
+    "$(<"$jctl_log")" != "--user --no-pager --since @1700000140 --until @1700000205" ||
+    "$head_line" != "Session log: journalctl --user ("*"2023-11-14T22:15:40Z..2023-11-14T22:16:45Z"*"crash window 30s)" ||
+    "$out" != *$'\n'"STUB_JOURNAL: --user --no-pager --since @1700000140 --until @1700000205" ]]; then
     echo "(b1) plasma failed: rc=$rc jctl=[$(<"$jctl_log")] head=[$head_line] err=[$err]"
     return 1
   fi
@@ -1043,7 +1043,7 @@ EOF
   touch -d '@1700000300' "$home/.config/lightxdm/no-autostart"
   run_sl --session-log
   if [[ $rc -ne 0 || -s "$sudo_log" || -s "$tail_log" || -n "$err" ||
-    "$(<"$jctl_log")" != "--user --no-pager --since @1700000265 --until @1700000305" ||
+    "$(<"$jctl_log")" != "--user --no-pager --since @1700000240 --until @1700000305" ||
     "$head_line" != "Session log: journalctl --user ("* ]]; then
     echo "(b2) uwsm failed: rc=$rc jctl=[$(<"$jctl_log")] head=[$head_line] err=[$err]"
     return 1

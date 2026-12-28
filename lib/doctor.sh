@@ -337,7 +337,8 @@ run_session_log() {
     if [[ "$marker_mtime" =~ ^[0-9]+$ ]]; then
       has_marker=1
       crash_window="$(crash_window_seconds)"
-      since=$((marker_mtime - crash_window - 5))
+      # The start block counts 25 s longer after a login without a graphics device.
+      since=$((marker_mtime - crash_window - 30))
       (( since >= 0 )) || since=0
       until=$((marker_mtime + 5))
       since_iso="$(date -u -d "@$since" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '@%s' "$since")"
