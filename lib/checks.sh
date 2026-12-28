@@ -398,8 +398,10 @@ light_locker_note() {
 }
 
 # Check whether the running kernel's module directory exists in /usr/lib/modules.
-# Sets $1 (or prints) the warning message and returns 1 when missing; returns 0 when present.
+# Sets $1 (or prints) the warning message and returns 1 when missing; returns 0 when present, and before the first boot,
+# where the running kernel is that of the installation medium.
 check_kernel_modules() {
+  ! system_is_offline || return 0
   command -v uname >/dev/null 2>&1 || return 0
   local kver=""
   kver="$(uname -r 2>/dev/null || true)"

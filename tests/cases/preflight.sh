@@ -2319,7 +2319,7 @@ set +e
 pf_kmod_warn="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_kmod_bin" \
   PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
   "${preflight_env[@]}" \
-  KERNEL_MODULES_DIR="$preflight_kmod_dir/updated" \
+  KERNEL_MODULES_DIR="$preflight_kmod_dir/updated" SYSTEMD_RUN_DIR="$preflight_kmod_dir" \
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 pf_kmod_warn_rc=$?
 set -e
@@ -2334,7 +2334,7 @@ set +e
 pf_kmod_warn_js="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_kmod_bin" \
   PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
   "${preflight_env[@]}" \
-  KERNEL_MODULES_DIR="$preflight_kmod_dir/updated" \
+  KERNEL_MODULES_DIR="$preflight_kmod_dir/updated" SYSTEMD_RUN_DIR="$preflight_kmod_dir" \
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight --json 2>"$preflight_dir/js_kmod_warn.err")"
 pf_kmod_warn_js_rc=$?
 set -e
@@ -2364,22 +2364,31 @@ set +e
 pf_kmod_ok="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_kmod_bin" \
   PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
   "${preflight_env[@]}" \
-  KERNEL_MODULES_DIR="$preflight_kmod_dir/present" \
+  KERNEL_MODULES_DIR="$preflight_kmod_dir/present" SYSTEMD_RUN_DIR="$preflight_kmod_dir" \
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 pf_kmod_ok_rc=$?
 pf_kmod_empty="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_kmod_bin" \
   PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
   "${preflight_env[@]}" \
-  KERNEL_MODULES_DIR="$preflight_kmod_dir/empty" \
+  KERNEL_MODULES_DIR="$preflight_kmod_dir/empty" SYSTEMD_RUN_DIR="$preflight_kmod_dir" \
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
 pf_kmod_empty_rc=$?
+# Before the first boot the running kernel is that of the installation medium.
+pf_kmod_medium="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_kmod_bin" \
+  PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= \
+  "${preflight_env[@]}" \
+  KERNEL_MODULES_DIR="$preflight_kmod_dir/updated" SYSTEMD_RUN_DIR="$preflight_kmod_dir/none" \
+  "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)"
+pf_kmod_medium_rc=$?
 set -e
 if [[ $pf_kmod_ok_rc -ne 0 || "$pf_kmod_ok" == *"Kernel modules"* ||
   "$pf_kmod_ok" != *"Preflight: PASS"* ||
   $pf_kmod_empty_rc -ne 0 || "$pf_kmod_empty" == *"Kernel modules"* ||
-  "$pf_kmod_empty" != *"Preflight: PASS"* ]]; then
+  "$pf_kmod_empty" != *"Preflight: PASS"* ||
+  $pf_kmod_medium_rc -ne 0 || "$pf_kmod_medium" == *"Kernel modules"* ||
+  "$pf_kmod_medium" != *"Preflight: PASS"* ]]; then
   preflight_ok=0
-  preflight_report+=" [present/empty kernel modules preflight rc=$pf_kmod_ok_rc/$pf_kmod_empty_rc out=$pf_kmod_ok | $pf_kmod_empty]"
+  preflight_report+=" [present/empty/medium kernel modules preflight rc=$pf_kmod_ok_rc/$pf_kmod_empty_rc/$pf_kmod_medium_rc out=$pf_kmod_ok | $pf_kmod_empty | $pf_kmod_medium]"
 fi
 
 preflight_decoy_root="$preflight_dir/decoy_session_root"

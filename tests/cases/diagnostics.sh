@@ -4434,7 +4434,7 @@ EOF
 chmod +x "$doctor_bin/uname"
 
 doc_rc=0
-doc_out="$(DOCTOR_KERNEL_MODULES_DIR="$doctor_kmod_dir/updated" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+doc_out="$(SYSTEMD_RUN_DIR="$doctor_kmod_dir" DOCTOR_KERNEL_MODULES_DIR="$doctor_kmod_dir/updated" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Kernel modules: WARN"* ||
   "$doc_out" != *"running kernel 6.12.1-arch1-1 has no modules in $doctor_kmod_dir/updated (kernel updated without a reboot) — reboot before starting the desktop"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
@@ -4443,7 +4443,7 @@ if [[ $doc_rc -ne 0 || "$doc_out" != *"Kernel modules: WARN"* ||
 fi
 
 doc_rc=0
-doc_kmod_js="$(DOCTOR_KERNEL_MODULES_DIR="$doctor_kmod_dir/updated" run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_kmod_js.err")" || doc_rc=$?
+doc_kmod_js="$(SYSTEMD_RUN_DIR="$doctor_kmod_dir" DOCTOR_KERNEL_MODULES_DIR="$doctor_kmod_dir/updated" run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_kmod_js.err")" || doc_rc=$?
 if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_kmod_js.err" ]] ||
   ! JSON_OUT="$doc_kmod_js" EXP_DIR="$doctor_kmod_dir/updated" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
@@ -4467,14 +4467,14 @@ then
 fi
 
 doc_rc=0
-doc_out="$(DOCTOR_KERNEL_MODULES_DIR="$doctor_kmod_dir/present" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+doc_out="$(SYSTEMD_RUN_DIR="$doctor_kmod_dir" DOCTOR_KERNEL_MODULES_DIR="$doctor_kmod_dir/present" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" == *"Kernel modules"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
   doctor_ok=0
   doctor_report+=" doc-kmod-present rc=$doc_rc out=[$doc_out];"
 fi
 
 doc_rc=0
-doc_out="$(DOCTOR_KERNEL_MODULES_DIR="$doctor_kmod_dir/empty" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+doc_out="$(SYSTEMD_RUN_DIR="$doctor_kmod_dir" DOCTOR_KERNEL_MODULES_DIR="$doctor_kmod_dir/empty" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" == *"Kernel modules"* || "$doc_out" != *"Doctor: PASS"* || "$doc_out" == *"warning(s)"* ]]; then
   doctor_ok=0
   doctor_report+=" doc-kmod-empty rc=$doc_rc out=[$doc_out];"
