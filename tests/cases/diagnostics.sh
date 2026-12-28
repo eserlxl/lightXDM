@@ -1197,13 +1197,15 @@ EOF
     }
   done
 
-  # (c7) Plasma crashed, and an older ~/.xinitrc and its log are still there. Plasma's launcher, here a link into a dotfiles
-  # folder, was switched off after the pause: the user journal. One that was off before the pause leaves the crash to Xfce,
-  # and without a pause the next login starts Xfce as well.
+  # (c7) Sway under uwsm crashed, and an older ~/.xinitrc and its log are still there. Sway's launcher, here a link into a
+  # dotfiles folder, was switched off after the pause: the user journal. One that was off before the pause leaves the crash
+  # to Xfce, and without a pause the next login starts Xfce as well.
   cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$home/.xinitrc"
-  printf 'de=plasma\nno_packages=1\n' >"$state/lightxdm/install-choices"
-  mv -- "$home/.wayland-session" "$home/plasma-session"
-  ln -s plasma-session "$home/.wayland-session"
+  printf 'de=sway\nno_packages=1\n' >"$state/lightxdm/install-choices"
+  rm -- "$home/.wayland-session"
+  printf '#!/bin/bash\nexec uwsm start -- sway\n' >"$home/sway-session"
+  chmod 755 "$home/sway-session"
+  ln -s sway-session "$home/.wayland-session"
   paused="$(stat -c %Z -- "$home/.wayland-session")"
   sleep 1
   chmod a-x "$home/.wayland-session"
