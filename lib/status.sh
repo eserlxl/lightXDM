@@ -559,7 +559,7 @@ shell_hook_link_remedy() {
 # such as "exec startx" beside a Wayland desktop; $3 brings back ~/.bash_profile. Fails for every other file; lightXDM's own
 # blocks name both commands.
 own_start_block_note() {
-  local runs=startx names='startx|xinit' remedy
+  local runs=startx names='startx|xinit([^r]|$)' remedy # naming ~/.xinitrc starts nothing
   # shellcheck disable=SC2088 # literal home-relative display path for user instructions
   [[ "$2" != wayland ]] || { runs='~/.wayland-session'; names='[.]wayland-session'; }
   [[ "$SHELL_HOOK_STATUS_STATE" == @(configured|custom) ]] || return 1

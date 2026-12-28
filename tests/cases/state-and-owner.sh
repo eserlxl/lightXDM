@@ -3944,6 +3944,29 @@ EOF
     [[ "$hook_shell" == bash ]] || rm -- "$hook_file"
   done
 
+  # 4c. --update keeps a ~/.bash_profile of the user's own. One whose start block never runs what starts the saved desktop
+  # gets no promise, neither from the owner nor for a second account; one that runs it does.
+  local own_owner="" own_command=""
+  mv -- "$h/.bash_profile" "$root/kept-bash-profile"
+  for own_owner in "$owner_file" "$other_owner_file"; do
+    # shellcheck disable=SC2088,SC2016 # the literal line of the user
+    for own_command in startx 'xinit ~/.xinitrc' '~/.wayland-session'; do
+      printf 'export XINITRC="$HOME/.xinitrc"\n[[ -z $DISPLAY && $XDG_VTNR -eq 1 ]] && exec %s\n' "$own_command" \
+        >"$h/.bash_profile"
+      run_uls "$h" "$h/.config" "$h/.local/state" "$with_startx" "$own_owner" /bin/bash --update
+      if [[ $rc -ne 0 || "$(<"$h/.bash_profile")" != *"exec $own_command" ]] ||
+        [[ "$own_command" != *wayland-session && "$out" == *"your own start block"* ]] ||
+        [[ "$own_command" != *wayland-session && "$own_owner" == "$owner_file" && "$out" != *"- i3 will auto-start on TTY1 for testuser"* ]] ||
+        [[ "$own_command" == *wayland-session && ( "$out" == *"auto-start on TTY1 for"* || "$out" == *"start automatically on TTY1"* ||
+          "$out" != *"/bin/bash — configured (~/.bash_profile) — your own start block there never runs startx, which starts i3; restore lightXDM's with: $CMD_INSTALL --recover (it keeps the present file beside the new one)"* ) ]]; then
+        echo "own Bash start line '$own_command' misreported by an update (owner file $own_owner, rc=$rc, out=$out)"
+        return 1
+      fi
+    done
+  done
+  rm -f -- "$h/.bash_profile.lightxdm-new"
+  mv -- "$root/kept-bash-profile" "$h/.bash_profile"
+
   # 5. Disabled Wayland launcher with startx reports startx fallback and no unconditional Wayland promise.
   local w="$root/wayland_upd"
   mkdir -p "$w" "$w/.config" "$w/.local/state"

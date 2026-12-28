@@ -1460,6 +1460,9 @@ print_install_summary() {
   if [[ "$login_shell" == *bash && ( "$SHELL_HOOK_STATUS_STATE" == @(missing|missing-trigger) || $link_rc -eq 1 ) ]]; then
     bash_recovery=" — restore with: $(script_cmd install.sh) --recover"
     summary_delay=""
+  elif [[ "$login_shell" == *bash && -n "$shell_hint" ]]; then
+    bash_recovery=" — $shell_hint"
+    summary_delay=""
   fi
   if [[ $shared_login -eq 0 ]]; then
     printf 'Configured the %s home files for %s.\n' "$de" "$real_user"
@@ -1711,9 +1714,13 @@ apply_install() {
   local SHELL_HOOK_STATUS_DISPLAY=""
   inspect_shell_hook_status "$real_user"
   login_shell="$SHELL_HOOK_STATUS_LOGIN_SHELL"
-  if [[ -n "$login_shell" && "$login_shell" != *bash && "$SHELL_HOOK_STATUS_STATE" != ambiguous ]]; then
-    local main_hook_kind="" main_env_outside=0 main_hook_problem=0 main_mode=x11
-    [[ $is_wayland -eq 0 ]] || main_mode=wayland
+  local main_mode=x11
+  [[ $is_wayland -eq 0 ]] || main_mode=wayland
+  if [[ "$login_shell" == *bash ]]; then
+    # --update keeps an edited ~/.bash_profile. The summary shows this note.
+    shell_hint="$(own_start_block_note "$de" "$main_mode" "$(script_cmd install.sh) --recover")" || :
+  elif [[ -n "$login_shell" && "$SHELL_HOOK_STATUS_STATE" != ambiguous ]]; then
+    local main_hook_kind="" main_env_outside=0 main_hook_problem=0
     case "$login_shell" in
       *zsh) main_hook_kind="zsh" ;;
       *fish) main_hook_kind="fish" ;;
