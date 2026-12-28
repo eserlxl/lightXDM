@@ -3098,6 +3098,16 @@ PY
     assert_psl_row "paused-$kind-recovered" "Auto-start pause" "fail" 1 "$pause_head — $want_detail$resume_tail" || return 1
   done
 
+  # Plasma's own launcher, switched off after the pause, is still the one that crashed.
+  setup_psl_fixture plasma
+  cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$home/.xinitrc"
+  : >"$home/.config/lightxdm/no-autostart"
+  touch -d '@1700000700' "$home/.config/lightxdm/no-autostart"
+  touch -d '@1700000100' "$home/.wayland-session"
+  chmod a-x "$home/.wayland-session"
+  want_detail="${user_hint}session journal capture is off (enable for next start: $CMD_INSTALL --session-journal on)$log_alt"
+  assert_psl_row "paused-plasma-switched-off" "Auto-start pause" "fail" 1 "$pause_head — $want_detail$resume_tail" || return 1
+
   # The same after a recovery to a Wayland desktop. Budgie writes to no journal, also while Plasma is the saved desktop.
   for kind in xfce:plasma xfce:budgie plasma:budgie; do
     setup_psl_fixture "${kind%:*}"

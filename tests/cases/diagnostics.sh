@@ -987,7 +987,7 @@ session_log_case() (
   local jctl_log="$root/journalctl.log"
   local tail_log="$root/tail.log"
   local SL_XDG_DATA_HOME="" SL_PATH=""
-  local out="" err="" rc=0 head_line="" snap_before="" snap_after="" extra_case="" tool=""
+  local out="" err="" rc=0 head_line="" snap_before="" snap_after="" extra_case="" tool="" paused=0
 
   rm -rf -- "$root"
   mkdir -p "$home/.config/lightxdm" "$state/lightxdm" "$xdg_data/xorg" "$bin" "$nojctl_bin"
@@ -1181,6 +1181,34 @@ EOF
       [[ $rc -eq 1 && ! -s "$jctl_log" && "$err" == *"No session log source applies"* ]]
     fi || {
       echo "(c6) $extra_case failed: rc=$rc out=[$out] err=[$err] jctl=[$(<"$jctl_log")]"
+      return 1
+    }
+  done
+
+  # (c7) Plasma crashed, and an older ~/.xinitrc and its log are still there. Plasma's launcher, here a link into a dotfiles
+  # folder, was switched off after the pause: the user journal. One that was off before the pause leaves the crash to Xfce,
+  # and without a pause the next login starts Xfce as well.
+  cp "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$home/.xinitrc"
+  printf 'de=plasma\nno_packages=1\n' >"$state/lightxdm/install-choices"
+  mv -- "$home/.wayland-session" "$home/plasma-session"
+  ln -s plasma-session "$home/.wayland-session"
+  paused="$(stat -c %Z -- "$home/.wayland-session")"
+  sleep 1
+  chmod a-x "$home/.wayland-session"
+  : >"$home/.config/lightxdm/no-autostart"
+  for extra_case in "@$paused" '+1 hour' none; do
+    if [[ "$extra_case" == none ]]; then
+      rm -- "$home/.config/lightxdm/no-autostart"
+    else
+      touch -d "$extra_case" "$home/.config/lightxdm/no-autostart"
+    fi
+    run_sl --session-log
+    if [[ "$extra_case" == @* ]]; then
+      [[ "$(<"$jctl_log")" == "--user --no-pager --since @$((paused - 60)) --until @$((paused + 5))" && ! -s "$tail_log" ]]
+    else
+      [[ ! -s "$jctl_log" && "$(<"$tail_log")" == "-n 50 -- "*"$xdg_data/xorg/Xorg.0.log" ]]
+    fi && [[ $rc -eq 0 && -z "$err" ]] || {
+      echo "(c7) pause at $extra_case failed: rc=$rc out=[$out] err=[$err] jctl=[$(<"$jctl_log")] tail=[$(<"$tail_log")]"
       return 1
     }
   done

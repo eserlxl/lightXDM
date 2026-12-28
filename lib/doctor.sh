@@ -265,13 +265,17 @@ session_log_source() {
 # Set the caller's de, active_launcher and expected_mode to the desktop whose start file TTY1 runs now. The saved one can be
 # another: --recover --de leaves it as it is. Without a start file nothing changes.
 tty1_started_desktop() {
-  local named=""
+  local named="" marker="$HOME/.config/lightxdm/no-autostart"
   if [[ -f "$HOME/.wayland-session" && -x "$HOME/.wayland-session" ]]; then
     active_launcher="$HOME/.wayland-session"
     expected_mode="wayland"
     named="$(start_script_de "$active_launcher" 2>/dev/null)" || named=""
     de="${named:-$de}"
   elif [[ -f "$HOME/.xinitrc" ]] && command -v startx >/dev/null 2>&1; then
+    # A ~/.wayland-session switched off after the pause is the start file that crashed.
+    [[ ! -f "$marker" ]] ||
+      (( $(stat -Lc %Z -- "$HOME/.wayland-session" 2>/dev/null || echo 0) <= $(stat -c %Y -- "$marker" 2>/dev/null || echo 0) )) ||
+      return 0
     active_launcher="$HOME/.xinitrc"
     expected_mode="x11"
     de=""
