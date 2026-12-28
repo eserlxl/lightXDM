@@ -511,7 +511,7 @@ remove_old_issue() {
 save_edited_autologin_dropin() {
   [[ -f "$OVERRIDE_FILE" && ! -L "$OVERRIDE_FILE" ]] || return 0
   local LC_ALL=C lines=() name='[[:alnum:]_.][[:alnum:]_.-]*'
-  local preset="--skip-login (--login-program [^[:space:]]+ )?-o '-- $name' --noclear --issue-file [^[:space:]]+"
+  local preset="--skip-login (--login-program ${TTY1_LOGIN//./\\.} )?-o '-- $name' --noclear --issue-file ${ISSUE_FILE//./\\.}"
   local exec_re="^ExecStart=-/usr/bin/agetty (--autologin $name --noclear|$preset) %I [$]TERM$"
   if mapfile -n 4 -t lines <"$OVERRIDE_FILE" && [[ ${#lines[@]} -eq 3 &&
     "${lines[0]}" == "[Service]" && "${lines[1]}" == "ExecStart=" && "${lines[2]}" =~ $exec_re ]]; then

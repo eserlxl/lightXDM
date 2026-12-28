@@ -3620,17 +3620,16 @@ EOF
     dropin-picture|dropin-password)
       argv=(--preset-user testuser --picture tux)
       [[ "$part" != dropin-password ]] || argv=(--disable --require-password)
-      for item in autologin old current edited; do
+      for item in autologin old current edited own-picture; do
         getty --preset-user testuser
         is_preset arch || broken "prepare the $item drop-in"
         case "$item" in
           autologin) printf '%s\n' "$legacy" >"$dropin" ;;
           old) sed -i "s| --login-program $start||" "$dropin" ;;
-          edited)
-            printf 'Type=simple\n' >>"$dropin"
-            cp -- "$dropin" "$lm_case/edited"
-            ;;
+          edited) printf 'Type=simple\n' >>"$dropin" ;;
+          own-picture) sed -i "s|--issue-file $picture |--issue-file $lm_case/own.issue |" "$dropin" ;;
         esac
+        cp -- "$dropin" "$lm_case/edited"
         getty "${argv[@]}"
         [[ $rc -eq 0 ]] || broken "switch with the $item drop-in"
         if [[ "$part" == dropin-picture ]]; then
@@ -3638,9 +3637,9 @@ EOF
         else
           [[ ! -e "$dropin" ]] || broken "drop-in left after the switch"
         fi
-        if [[ "$item" == edited ]]; then
+        if [[ "$item" == edited || "$item" == own-picture ]]; then
           { [[ "$out" == *"Saving edited $dropin to $dropin.lightxdm-edited"* ]] &&
-            cmp -s -- "$lm_case/edited" "$dropin.lightxdm-edited"; } || broken "edited drop-in was not saved"
+            cmp -s -- "$lm_case/edited" "$dropin.lightxdm-edited"; } || broken "$item drop-in was not saved"
         else
           [[ ! -e "$dropin.lightxdm-edited" && "$out" != *"Saving edited $dropin"* ]] || broken "saved the $item drop-in"
         fi
@@ -3971,13 +3970,9 @@ EOF
       for item in "" --json; do
         uninstall_preview ${item:+"$item"}
         [[ $rc -eq 0 && "$out" == *"Would make TTY1 ask for the user name again (remove $dropin)."* &&
+          "$out" == *"Would first save $dropin as $dropin.lightxdm-edited if you edited it."* &&
           "$out" == *"Would remove the TTY1 picture $picture."* && "$out" != *"later ExecStart="* ]] ||
           broken "uninstall preview $item"
-        if [[ -z "$item" ]]; then
-          [[ "$out" == *"(saved as $dropin.lightxdm-edited if you edited it)"* ]] || broken "uninstall drop-in preview"
-        else
-          [[ "$out" != *"$dropin.lightxdm-edited"* ]] || broken "uninstall JSON changed"
-        fi
       done
       [[ "$(tr -d ' \n' <<<"$out")" == *'"remove_files":["'"$dropin"'","'"$start"'","'"$picture"'"]'* ]] || broken "removed files in the JSON preview"
       rm -- "$dropins/zz-later.conf" "$picture"
