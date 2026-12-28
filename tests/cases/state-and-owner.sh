@@ -3529,7 +3529,7 @@ exec "\$@"
 EOF
   cat >"$root/bin/getent" <<EOF
 #!/usr/bin/env bash
-printf 'testuser:x:$EUID:$EUID::%s:/bin/bash\n' "\$HOME"
+printf 'testuser:x:$EUID:$EUID::%s:/bin/%s\n' "\$HOME" "\${UOQ_SHELL:-bash}"
 EOF
   printf '#!/usr/bin/env bash\nexit 0\n' >"$root/bin/xfce4-session"
   chmod +x "$root"/bin/{sudo,getent,xfce4-session}
@@ -3686,30 +3686,51 @@ PY
     return 1
   fi
 
-  # Only the home folder survived a reinstall. The saved package choice belongs in both commands.
-  new_machine old_home
-  mv "$c/etc/pam.d/login.lightxdm.bak" "$c/etc/pam.d/login"
-  rm -- "$c/etc/lightxdm/pam-keyring"
+  # Only the home folder survived a reinstall. The saved package choice belongs in each command, and so does the start block
+  # that the login file of zsh or fish lacks. The command leaves out a block that is there, or that it could not write.
   ln -s "$dr_bin/systemctl" "$root/bin/systemctl"
-  shared="$(files_of etc)"
-  local install="$CMD_INSTALL --de xfce --no-packages"
-  on_terminal $'n\n' --update
-  if ! ends_with_check || [[ $doctor_rc -ne 1 || "$doctor" == *"--set-owner"* ||
-    "$doctor" != *"Machine login owner: WARN (this computer's login settings are not set up for lightXDM — run $install)"* ||
-    "$doctor" != *"Display managers: FAIL"*" — see Machine login owner first:"* ]]; then
-    echo "old home --doctor: $doctor"
-    return 1
-  fi
-  if ! status="$("${run[@]}" --status 2>&1)" ||
-    ! grep -Fqx "Machine login owner: unassigned. This computer's login settings are not set up for lightXDM; run $install." <<<"$status"; then
-    echo "old home --status: $status"
-    return 1
-  fi
-  if [[ $rc -ne 0 || "$out" != *"$reinstall $install"$'\n'"$asked"*"$skipped"* ||
-    "$(files_of etc)" != "$shared" || -e "$c/sudo.log" ]]; then
-    echo "old home --update: rc=$rc out=$out"
-    return 1
-  fi
+  local case_row="" shell="" file="" text="" option="" install=""
+  local managed='# >>> lightXDM TTY1 auto-start >>>' managed_end='# <<< lightXDM TTY1 auto-start <<<'
+  for case_row in 'bash|||' 'zsh||| --setup-shell zsh' 'fish||| --setup-shell fish' \
+    "zsh|.zprofile|$managed"$'\n'"old"$'\n'"$managed_end"'| --setup-shell zsh' 'zsh|.zprofile|alias ll=ls| --setup-shell zsh' \
+    'zsh|.zprofile|current|' 'fish|.config/fish/config.fish|current|' 'zsh|.zprofile|exec startx|' \
+    'zsh|.zprofile|->|' 'zsh|.zprofile|locked|' "zsh|.zshenv|export ZDOTDIR=\$HOME/.zsh|"; do
+    shell="${case_row%%|*}" option="${case_row##*|}"
+    text="${case_row#*|}" text="${text%|*}" file="${text%%|*}" text="${text#*|}"
+    new_machine "old_home$((++number))"
+    run=(env "UOQ_SHELL=$shell" "ZSHENV_FILE=$c/no-zshenv" "${run[@]}")
+    case "$text" in
+      '') ;;
+      '->') ln -s dots/zprofile "$c/home/$file" ;;
+      current) "${run[@]}" --setup-shell "$shell" >/dev/null 2>&1 && [[ -s "$c/home/$file" ]] || return 1 ;;
+      *) printf '%s\n' "$text" >"$c/home/$file" ;;
+    esac
+    [[ "$text" != locked ]] || chmod 444 -- "$c/home/$file"
+    mv "$c/etc/pam.d/login.lightxdm.bak" "$c/etc/pam.d/login"
+    rm -- "$c/etc/lightxdm/pam-keyring"
+    shared="$(files_of etc)"
+    install="$CMD_INSTALL --de xfce --no-packages$option"
+    # The checks come first, because an update renews an outdated block itself.
+    doctor_rc=0
+    doctor="$("${run[@]}" --doctor 2>&1)" || doctor_rc=$?
+    if [[ $doctor_rc -ne 1 || "$doctor" == *"--set-owner"* ||
+      "$doctor" != *"Machine login owner: WARN (this computer's login settings are not set up for lightXDM — run $install)"* ||
+      "$doctor" != *"Display managers: FAIL"*" — see Machine login owner first:"* ]]; then
+      echo "old home ($case_row) --doctor: $doctor"
+      return 1
+    fi
+    if ! status="$("${run[@]}" --status 2>&1)" ||
+      ! grep -Fqx "Machine login owner: unassigned. This computer's login settings are not set up for lightXDM; run $install." <<<"$status"; then
+      echo "old home ($case_row) --status: $status"
+      return 1
+    fi
+    on_terminal $'n\n' --update
+    if ! ends_with_check || [[ $rc -ne 0 || "$out" != *"$reinstall $install"$'\n'"$asked"*"$skipped"* ||
+      "$(files_of etc)" != "$shared" || -e "$c/sudo.log" ]]; then
+      echo "old home ($case_row) --update: rc=$rc out=$out"
+      return 1
+    fi
+  done
 )
 if [[ $EUID -eq 0 ]] || ! command -v python3 >/dev/null 2>&1; then
   skip "install.sh --update asks for a missing machine login owner (running as root, or python3 missing)"

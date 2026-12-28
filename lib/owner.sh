@@ -163,7 +163,7 @@ ask_update_owner() {
   log "No account is recorded as the machine login owner, so this update would leave the shared login settings as they are."
   machine_login_is_fresh 0 || fresh_rc=$?
   if [[ $fresh_rc -ne 1 ]] && saved_de="$(saved_install_de 2>/dev/null)"; then
-    saved_cmd="$(saved_install_command "$(script_cmd install.sh)" "$saved_de")"
+    saved_cmd="$(saved_install_command "$(script_cmd install.sh)" "$saved_de")$(missing_hook_option)"
     log "This computer's login settings show no sign of lightXDM. If you reinstalled the system and kept your home folder, answer no and run $saved_cmd"
   fi
   IFS= read -r -p "Did $DESKTOP_USER, and not another account, set lightXDM up on this computer? Yes makes it the owner (needs sudo). [y/N]: " reply || { reply=""; echo >&2; }

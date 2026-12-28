@@ -2232,7 +2232,7 @@ run_doctor() {
           diag_msg="unassigned while lightXDM state is present; adopt it with: sudo $install_cmd --set-owner <user>"
         else
           printf -v diag_msg "this computer's login settings are not set up for lightXDM — run %s%s" \
-            "$(saved_install_command "$install_cmd" "$saved_de")" "$home_wait"
+            "$(saved_install_command "$install_cmd" "$saved_de")$(missing_hook_option)" "$home_wait"
         fi
         diag_record_check "$json_mode" "Machine login owner" "warn" "$diag_msg"
         warnings=$((warnings + 1))

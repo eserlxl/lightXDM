@@ -244,7 +244,7 @@ run_preflight_checks() {
   # shellcheck disable=SC2034  # scoped for inspect_shell_hook_status in lib/status.sh
   local SHELL_HOOK_STATUS_DISPLAY="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
   inspect_shell_hook_status
-  local login_shell="$SHELL_HOOK_STATUS_LOGIN_SHELL" missing_hook_kind=""
+  local login_shell="$SHELL_HOOK_STATUS_LOGIN_SHELL"
   local hook_kind="$SHELL_HOOK_STATUS_KIND" hook_display="$SHELL_HOOK_STATUS_DISPLAY"
   case "$hook_kind" in
     unknown)
@@ -284,7 +284,6 @@ run_preflight_checks() {
           else
             printf -v diag_msg '%s — managed TTY1 hook in %s is outdated — update with: %s --setup-shell %s%s' \
               "$login_shell" "$hook_display" "$install_cmd" "$hook_kind" "$home_wait"
-            missing_hook_kind="$hook_kind"
             diag_record_check "$json_mode" "Login shell" "warn" "$diag_msg"
             warnings=$((warnings + 1))
           fi
@@ -293,7 +292,6 @@ run_preflight_checks() {
           if validate_setup_shell "$hook_kind" 0 >/dev/null 2>&1; then
             printf -v diag_msg '%s does not read ~/.bash_profile — run: %s --setup-shell %s%s (or: %s --shell-snippet %s >> %s)' \
               "$login_shell" "$install_cmd" "$hook_kind" "$home_wait" "$install_cmd" "$hook_kind" "$hook_display"
-            missing_hook_kind="$hook_kind"
           else
             printf -v diag_msg '%s does not read ~/.bash_profile and %s cannot be auto-configured (symlink, permissions, or incomplete markers) — inspect %s and add snippet via: %s --shell-snippet %s' \
               "$login_shell" "$hook_display" "$hook_display" "$install_cmd" "$hook_kind"
@@ -322,13 +320,14 @@ run_preflight_checks() {
       ;;
   esac
 
-  local first_install=""
+  local first_install="" hook_flag=""
+  hook_flag="$(missing_hook_option)"
   if [[ -n "$pending_other_de" ]]; then
     printf -v diag_msg 'an install for de=%s did not finish (saved: de=%s) — finish: %s --dry-run %s, or keep de=%s: %s --dry-run%s' \
       "$pending_other_de" "$existing_de" "$pending_cmd" "$PENDING_OPTIONS_NOTE" "$existing_de" "$saved_cmd" "$home_wait"
     diag_record_check "$json_mode" "Existing setup" "info" "$diag_msg" "$diag_msg"
   elif [[ -n "$existing_de" && $claim_owner -eq 1 ]]; then
-    first_install="$(saved_install_command "$install_cmd" "$existing_de") --dry-run${missing_hook_kind:+ --setup-shell $missing_hook_kind}"
+    first_install="$(saved_install_command "$install_cmd" "$existing_de") --dry-run$hook_flag"
     printf -v diag_msg 'recorded for %s, but login on this computer is not set up for lightXDM — run %s%s' \
       "$existing_de" "$first_install" "$home_wait"
     diag_record_check "$json_mode" "Existing setup" "info" "$diag_msg" "$diag_msg"
@@ -379,8 +378,7 @@ run_preflight_checks() {
     done
   fi
 
-  local detected_raw="" first_de="" next_step="" hook_flag="" existing_next="$install_cmd --update --dry-run"
-  [[ -n "$missing_hook_kind" ]] && hook_flag=" --setup-shell $missing_hook_kind"
+  local detected_raw="" first_de="" next_step="" existing_next="$install_cmd --update --dry-run"
   if [[ -n "$pending_other_de" ]]; then
     existing_next="$pending_cmd --dry-run$hook_flag"
   elif [[ -n "$first_install" ]]; then

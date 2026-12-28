@@ -589,6 +589,21 @@ managed_shell_hook_is_current() {
   [[ "$actual" == "$expected"$'\n' ]]
 }
 
+# Print " --setup-shell zsh" (or fish) for an install command while the regular user's login file has no current start block
+# and can take one, so that this one command also starts the desktop at the login. Prints nothing for any other login.
+missing_hook_option() {
+  local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_PATH=""
+  local SHELL_HOOK_STATUS_DISPLAY="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
+  inspect_shell_hook_status
+  case "$SHELL_HOOK_STATUS_KIND:$SHELL_HOOK_STATUS_STATE" in
+    zsh:managed | fish:managed) ! managed_shell_hook_is_current "$SHELL_HOOK_STATUS_KIND" "$SHELL_HOOK_STATUS_PATH" || return 0 ;;
+    zsh:missing | zsh:missing-trigger | fish:missing | fish:missing-trigger) ;;
+    *) return 0 ;;
+  esac
+  [[ "$SHELL_HOOK_STATUS_KIND" != zsh ]] || ! unseen_zdotdir_note >/dev/null || return 0
+  ! validate_setup_shell "$SHELL_HOOK_STATUS_KIND" 0 >/dev/null 2>&1 || printf ' --setup-shell %s' "$SHELL_HOOK_STATUS_KIND"
+}
+
 # Inspect the regular user's GPG agent pinentry/SSH configuration into GPG_SETUP_STATUS_* without writing or using sudo.
 inspect_gpg_setup_status() {
   local rel="" home="${HOME%/}" target="" parent="" seg segs=() dir_check="" marker_rc=0
@@ -843,7 +858,7 @@ inspect_machine_owner_status() {
       local fresh_rc=0 saved_de=""
       machine_login_is_fresh 0 || fresh_rc=$?
       if [[ $fresh_rc -ne 1 ]] && saved_de="$(saved_install_de 2>/dev/null)"; then
-        OWNER_NOTE="Machine login owner: unassigned. This computer's login settings are not set up for lightXDM; run $(saved_install_command "$(script_cmd install.sh)" "$saved_de")."
+        OWNER_NOTE="Machine login owner: unassigned. This computer's login settings are not set up for lightXDM; run $(saved_install_command "$(script_cmd install.sh)" "$saved_de")$(missing_hook_option)."
       fi
       ;;
     unknown) MACHINE_OWNER_STATUS_STATE=unknown-needs-root ;;
