@@ -20,6 +20,8 @@ Why lightXDM exists and what it sets up for each desktop.
 - Simpler troubleshooting (session config in dotfiles; system changes include `/etc/pam.d/login`, GNOME's `/etc/lightxdm/gnome-session-type.conf`, and systemd units)
 - No graphical login: boots to TTY1, and your DE auto-starts after login—no need to run `startx` manually
 
+A few things do need a display manager, such as Switch User. See [What the display manager did](installation.md#what-the-display-manager-did).
+
 ## Features
 
 lightXDM supports built-in and custom X11/Wayland desktop sessions, non-bash login shells, safe package updates, and built-in recovery diagnostics:
