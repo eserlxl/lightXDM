@@ -3503,7 +3503,7 @@ rm -rf "$TMP_DIR/update_install_pending"
 # account and updates the shared login settings too; any other answer, and a run that cannot ask, leaves them alone. A finished
 # update ends with the problem rows and the verdict of --doctor and keeps its own exit status.
 update_owner_question_case() (
-  local root="$TMP_DIR/update_owner_question" c="" out="" rc=0 answer="" number=0 doctor="" doctor_rc=0 all="" shared=""
+  local root="$TMP_DIR/update_owner_question" c="" out="" rc=0 answer="" number=0 doctor="" doctor_rc=0 status="" all="" shared=""
   local asked="Did testuser, and not another account, set lightXDM up on this computer?"
   local reinstall="If you reinstalled the system and kept your home folder, answer no and run"
   local would_ask="Without --dry-run, the update asks on a terminal whether testuser is the owner."
@@ -3698,6 +3698,11 @@ PY
     "$doctor" != *"Machine login owner: WARN (this computer's login settings are not set up for lightXDM — run $install)"* ||
     "$doctor" != *"Display managers: FAIL"*" — see Machine login owner first:"* ]]; then
     echo "old home --doctor: $doctor"
+    return 1
+  fi
+  if ! status="$("${run[@]}" --status 2>&1)" ||
+    ! grep -Fqx "Machine login owner: unassigned. This computer's login settings are not set up for lightXDM; run $install." <<<"$status"; then
+    echo "old home --status: $status"
     return 1
   fi
   if [[ $rc -ne 0 || "$out" != *"$reinstall $install"$'\n'"$asked"*"$skipped"* ||
