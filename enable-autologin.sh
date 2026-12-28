@@ -35,7 +35,8 @@ The script saves an edited drop-in as lightxdm-autologin.conf.lightxdm-edited be
                             save an edited start script as /etc/lightxdm/tty1-login.lightxdm-edited before replacing it
   --picture <tux|arch>  with --preset-user, show the Arch Linux logo (default) or Tux
   --disable   remove lightXDM's drop-in, so that TTY1 asks for the user name and the password
-  --require-password  with --disable, verify the loaded TTY1 login command after reloading systemd
+  --require-password  with --disable, verify the TTY1 login command that systemd has loaded, or, before the
+                      first boot, the one in the unit files on the disk
   --status    show whether autologin or a preset user is enabled; read-only, no sudo needed
   --json      with --status, print the read-only status as structured JSON on stdout
   -h, --help  show this help
