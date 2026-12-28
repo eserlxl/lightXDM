@@ -328,7 +328,7 @@ run_preflight_checks() {
       "$pending_other_de" "$existing_de" "$pending_cmd" "$PENDING_OPTIONS_NOTE" "$existing_de" "$saved_cmd" "$home_wait"
     diag_record_check "$json_mode" "Existing setup" "info" "$diag_msg" "$diag_msg"
   elif [[ -n "$existing_de" && $claim_owner -eq 1 ]]; then
-    first_install="$(saved_install_command "$install_cmd" "$existing_de") --dry-run"
+    first_install="$(saved_install_command "$install_cmd" "$existing_de") --dry-run${missing_hook_kind:+ --setup-shell $missing_hook_kind}"
     printf -v diag_msg 'recorded for %s, but login on this computer is not set up for lightXDM — run %s%s' \
       "$existing_de" "$first_install" "$home_wait"
     diag_record_check "$json_mode" "Existing setup" "info" "$diag_msg" "$diag_msg"
@@ -384,7 +384,7 @@ run_preflight_checks() {
   if [[ -n "$pending_other_de" ]]; then
     existing_next="$pending_cmd --dry-run$hook_flag"
   elif [[ -n "$first_install" ]]; then
-    existing_next="$first_install$hook_flag"
+    existing_next="$first_install"
   fi
   if [[ $have_pacman -eq 1 ]]; then
     detected_raw="$(detect_de 2>/dev/null || true)"

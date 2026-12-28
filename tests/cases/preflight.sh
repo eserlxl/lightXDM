@@ -2553,30 +2553,36 @@ fi
 # directory detail (empty: no Home directory failure).
 run_pf_state() {
   env -i HOME="$1" ${2:+"XDG_STATE_HOME=$2"} USER=testuser PATH="$preflight_bin" \
-    PREFLIGHT_SHELL=/bin/bash PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= "${preflight_env[@]}" \
+    PREFLIGHT_SHELL="/bin/${pf_state_shell:-bash}" PREFLIGHT_PKG=xfce4-session PREFLIGHT_DM= "${preflight_env[@]}" \
     "$preflight_bash" "$REPO_ROOT/install.sh" "${@:3}"
 }
 
 pf_old_home="$preflight_dir/old_home"
 mkdir -p "$pf_old_home/.local/state/lightxdm"
 printf 'de=xfce\nno_keyring=1\n' >"$pf_old_home/.local/state/lightxdm/install-choices"
-pf_old_next="$CMD_INSTALL --de xfce --no-keyring --dry-run"
-pf_old_setup="recorded for xfce, but login on this computer is not set up for lightXDM — run $pf_old_next"
-if pf_old_out="$(run_pf_state "$pf_old_home" "" --preflight 2>&1)" &&
-  pf_old_js="$(run_pf_state "$pf_old_home" "" --preflight --json 2>&1)" &&
-  [[ "$pf_old_out" == *"Existing setup: $pf_old_setup"$'\n'*"Next step: $pf_old_next"$'\n'* &&
-    "$pf_old_out$pf_old_js" != *"--update"* && ! -s "$preflight_log" ]] &&
-  JSON_OUT="$pf_old_js" SETUP="$pf_old_setup" NEXT="$pf_old_next" python3 -B - <<'PY'
+pf_old_report=""
+for pf_state_shell in bash zsh; do
+  pf_old_next="$CMD_INSTALL --de xfce --no-keyring --dry-run"
+  [[ "$pf_state_shell" == bash ]] || pf_old_next+=" --setup-shell $pf_state_shell"
+  pf_old_setup="recorded for xfce, but login on this computer is not set up for lightXDM — run $pf_old_next"
+  pf_old_out="$(run_pf_state "$pf_old_home" "" --preflight 2>&1)" &&
+    pf_old_js="$(run_pf_state "$pf_old_home" "" --preflight --json 2>&1)" &&
+    [[ "$pf_old_out" == *"Existing setup: $pf_old_setup"$'\n'*"Next step: $pf_old_next"$'\n'* &&
+      "$pf_old_out$pf_old_js" != *"--update"* && ! -s "$preflight_log" ]] &&
+    JSON_OUT="$pf_old_js" SETUP="$pf_old_setup" NEXT="$pf_old_next" python3 -B - <<'PY' ||
 import json, os
 d = json.loads(os.environ["JSON_OUT"])
 assert d["ready"] and d["next_step"] == os.environ["NEXT"], d
 rows = [c for c in d["checks"] if c["name"] == "Existing setup"]
 assert rows == [{"name": "Existing setup", "status": "info", "detail": os.environ["SETUP"]}], rows
 PY
-then
+    pf_old_report+=" [$pf_state_shell out=$pf_old_out json=${pf_old_js:-}]"
+done
+pf_state_shell=bash
+if [[ -z "$pf_old_report" ]]; then
   pass "install.sh --preflight and --json offer one full install for a saved desktop on a clean machine"
 else
-  fail "install.sh --preflight with an old home: out=$pf_old_out json=${pf_old_js:-}"
+  fail "install.sh --preflight with an old home:$pf_old_report"
 fi
 
 pf_state_rows=()
