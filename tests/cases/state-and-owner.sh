@@ -3733,7 +3733,7 @@ update_launcher_summary_case() (
   mkdir -p "$base_bin" "$startx_bin" "$etc/pam.d" "$etc/lightxdm" "$dm_dir" "$getty_dir"
   chmod 755 "$etc/lightxdm"
 
-  for tool in awk basename bash cat chmod chown cmp cp cut date diff dirname env find flock grep head \
+  for tool in awk basename bash cat chmod chown cp cut date diff dirname env find flock grep head \
     install ln mkdir mktemp mv readlink realpath rm sed sha256sum sort tail touch tr uname wc; do
     tool_path="$(command -v "$tool" 2>/dev/null || true)"
     [[ -n "$tool_path" ]] || continue
@@ -4038,7 +4038,7 @@ EOF
     "$out" == *"start automatically on TTY1"* ||
     "$out" == *"fall back to startx"* ||
     "$out" != *"No TTY1 desktop launcher is available (~/.wayland-session is not executable and startx is not on PATH"* ||
-    "$out" != *"chmod +x ~/.wayland-session"* ]]; then
+    "$out" != *"chmod +x ~/.wayland-session"* || -e "$w/.bash_profile.lightxdm-new" ]]; then
     echo "disabled Wayland update without startx mismatch (rc=$rc, out=$out)"
     return 1
   fi

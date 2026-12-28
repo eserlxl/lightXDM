@@ -435,7 +435,7 @@ update_dotfile() {
     return 0
   fi
   # A link to a file with the current text has nothing to merge.
-  if [[ -L "$target" && -f "$target" ]] && cmp -s -- "$source" "$target"; then
+  if [[ -L "$target" && -f "$target" && -r "$target" && "$(sha256sum <"$target")" == "$(sha256sum <"$source")" ]]; then
     [[ "$preview" != 1 ]] || printf 'Dotfile: %s (stays: a link to a file with the current text; --update)\n' "$target"
     # The link can lead to the waiting copy itself.
     [[ "$target" -ef "$new" ]] || remove_pending_dotfile "$preview" "$target"
