@@ -233,17 +233,17 @@ session_log_source() {
   SESSION_LOG_USER_JOURNAL=0
 
   # Plasma, GNOME and a uwsm-managed compositor run as systemd user services, so a crash is in the user journal
-  # already. The saved desktop or the active launcher's last exec command tells: a bundled launcher's command names
-  # its desktop when none is saved, and uwsm start counts with any target (unwrap_uwsm_start_exec fails on default
-  # and select). As in the other exec-line parsers, read -a joins a path's printf %q escapes as the shell does
-  # (it fails on a trailing backslash, but keeps the words).
+  # already. The desktop's name (gnome-classic in a start script is GNOME too) or the active launcher's last exec command
+  # tells: a bundled launcher's command names its desktop when none is saved, and uwsm start counts with any target
+  # (unwrap_uwsm_start_exec fails on default and select). As in the other exec-line parsers, read -a joins a path's
+  # printf %q escapes as the shell does (it fails on a trailing backslash, but keeps the words).
   if [[ "$active_launcher" == "$wl" && -f "$wl" && -r "$wl" ]]; then
     exec_line="$(template_session_exec "$wl")"
   fi
   # shellcheck disable=SC2162
   read -a words <<<"$exec_line" || :
   names=" ${words[*]##*/} "
-  if [[ "$de" == plasma || "$de" == gnome || "$names" == *" gnome-session "* || "$names" == *" startplasma-wayland "* ||
+  if [[ "$de" == plasma* || "$de" == gnome* || "$names" == *" gnome-session "* || "$names" == *" startplasma-wayland "* ||
     ( ( "${words[0]:-}" == uwsm || "${words[0]:-}" == */uwsm ) && "${words[1]:-}" == start ) ]]; then
     SESSION_LOG_USER_JOURNAL=1
   fi

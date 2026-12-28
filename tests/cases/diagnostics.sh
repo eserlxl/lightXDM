@@ -1170,7 +1170,19 @@ EOF
     return 1
   fi
 
-  # (c6) After a recovery to another Wayland desktop its launcher decides: Budgie writes to no journal, Plasma to the user's.
+  # (c6) A start script of the user's own can call the saved desktop by another name.
+  for extra_case in gnome:gnome-classic plasma:plasmawayland; do
+    printf 'de=%s\nno_packages=1\n' "${extra_case%:*}" >"$state/lightxdm/install-choices"
+    printf '%s\n' '#!/bin/bash' "export DESKTOP_SESSION=${extra_case#*:}" 'exec my-session' >"$home/.wayland-session"
+    chmod 755 "$home/.wayland-session"
+    run_sl --session-log
+    if [[ $rc -ne 0 || "$(<"$jctl_log")" != "--user "* || -n "$err" ]]; then
+      echo "(c6) $extra_case failed: rc=$rc out=[$out] err=[$err] jctl=[$(<"$jctl_log")]"
+      return 1
+    fi
+  done
+
+  # After a recovery to another Wayland desktop its launcher decides: Budgie writes to no journal, Plasma to the user's.
   for extra_case in gnome:budgie xfce:plasma; do
     printf 'de=%s\nno_packages=1\n' "${extra_case%:*}" >"$state/lightxdm/install-choices"
     install -m755 "$REPO_ROOT/dotfiles/.wayland-session-${extra_case#*:}" "$home/.wayland-session"
