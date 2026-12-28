@@ -1372,17 +1372,24 @@ prepare_install_session() {
   return 0
 }
 
-# Parse Bash templates without executing them, before installing packages or previewing changes.
+# Parse Bash and sh templates without executing them, before installing packages or previewing changes.
 check_template_syntax() {
   local template="$1"
   # Leave unreadable templates to check_session_commands and the preview's existing reporting.
   [[ -r "$template" ]] || return 0
   local first_line="" parse_error
   IFS= read -r first_line < "$template" || true
-  if [[ "$first_line" =~ ^'#!'[[:blank:]]*((/usr)?/bin/|/usr/bin/env[[:blank:]]+(-S[[:blank:]]+)?)bash([[:blank:]]|$) ]]; then
+  if [[ "$first_line" =~ ^'#!'[[:blank:]]*((/usr)?/bin/|/usr/bin/env[[:blank:]]+(-S[[:blank:]]+)?)(ba)?sh([[:blank:]]|$) ]]; then
     # Templates may enable extglob before using it; -n never runs that shopt, so enable it here.
-    if ! parse_error="$(bash -O extglob -n -- "$template" 2>&1)"; then
-      log "Invalid Bash syntax in $template: ${parse_error//$'\n'/ }"
+    local shell=Bash
+    local -a parser=(bash -O extglob)
+    # sh has no extended globs before a template enables them, and it can be another shell than Bash.
+    if [[ -z "${BASH_REMATCH[4]}" ]] && ! grep -q extglob -- "$template"; then
+      shell="sh"
+      parser=(sh)
+    fi
+    if ! parse_error="$("${parser[@]}" -n -- "$template" 2>&1)"; then
+      log "Invalid $shell syntax in $template: ${parse_error//$'\n'/ }"
       return 1
     fi
   fi

@@ -237,7 +237,7 @@ for syntax_session_type in x11 wayland; do
   fi
   # shellcheck disable=SC2016  # expand inside the child shell
   syntax_template_body=$'printf executed > "$HOME/template-executed"\nif true; then\nexec dwm'
-  for syntax_shebang in '#!/bin/bash' '#!/usr/bin/bash' '#!/usr/bin/env bash' '#!/bin/bash   ' \
+  for syntax_shebang in '#!/bin/sh' '#!/usr/bin/env sh' '#!/bin/bash' '#!/usr/bin/bash' '#!/usr/bin/env bash' '#!/bin/bash   ' \
     '#!/bin/bash -l' '#!/usr/bin/env -S bash -e' $'#!\t/usr/bin/env -S bash -e' '#! /bin/bash'; do
     printf '%s\n' "$syntax_shebang" "$syntax_template_body" >"$syntax_template"
     set +e
@@ -245,7 +245,9 @@ for syntax_session_type in x11 wayland; do
     output="$(HOME="$syntax_home" bash -c 'source "$1/install.sh"; check_template_syntax "$2"' bash "$REPO_ROOT" "$syntax_template" 2>&1)"
     status=$?
     set -e
-    if [[ $status -eq 1 && "$output" == *"Invalid Bash syntax in $syntax_template:"* &&
+    syntax_shell=Bash
+    [[ "$syntax_shebang" == *bash* ]] || syntax_shell="sh"
+    if [[ $status -eq 1 && "$output" == *"Invalid $syntax_shell syntax in $syntax_template:"* &&
       "$output" == *"syntax error: unexpected end of file"* && "$output" != *$'\n'* &&
       ! -e "$syntax_home/template-executed" ]]; then
       pass "check_template_syntax refuses malformed $syntax_session_type Bash syntax ($syntax_shebang)"
@@ -298,7 +300,7 @@ for syntax_session_type in x11 wayland; do
   fi
 
   # Other interpreters skip Bash parsing even with the same malformed body.
-  printf '%s\n' '#!/bin/sh' "$syntax_template_body" >"$syntax_template"
+  printf '%s\n' '#!/bin/dash' "$syntax_template_body" >"$syntax_template"
   set +e
   # shellcheck disable=SC2016  # expand inside the child shell
   output="$(HOME="$syntax_home" bash -c 'source "$1/install.sh"; check_template_syntax "$2"' bash "$REPO_ROOT" "$syntax_template" 2>&1)"
@@ -324,19 +326,21 @@ for syntax_session_type in x11 wayland; do
     fail "valid $syntax_session_type template (status=$status, output=$output)"
   fi
 
-  # Extended globs are valid once the template enables them, so parsing must not reject them.
-  # shellcheck disable=SC2016  # expand inside the child shell
-  printf '%s\n' '#!/bin/bash' 'printf executed > "$HOME/template-executed"' 'shopt -s extglob' \
-    'case "$XDG_SESSION_TYPE" in @(x11|wayland)) : ;; esac' 'exec dwm' >"$syntax_template"
-  set +e
-  # shellcheck disable=SC2016  # expand inside the child shell
-  output="$(HOME="$syntax_home" bash -c 'source "$1/install.sh"; check_template_syntax "$2"' bash "$REPO_ROOT" "$syntax_template" 2>&1)"
-  status=$?
-  set -e
-  if [[ $status -eq 0 && -z "$output" && ! -e "$syntax_home/template-executed" ]]; then
+  # Extended globs are valid once the template enables them, so parsing must not reject them; sh has none before.
+  syntax_results=""
+  for syntax_case in '#!/bin/bash|shopt -s extglob' '#!/bin/sh|shopt -s extglob' '#!/bin/sh|:'; do
+    # shellcheck disable=SC2016  # expand inside the child shell
+    printf '%s\n' "${syntax_case%%|*}" 'printf executed > "$HOME/template-executed"' "${syntax_case#*|}" \
+      'case "$XDG_SESSION_TYPE" in @(x11|wayland)) : ;; esac' 'exec dwm' >"$syntax_template"
+    status=0
+    # shellcheck disable=SC2016  # expand inside the child shell
+    output="$(HOME="$syntax_home" bash -c 'source "$1/install.sh"; check_template_syntax "$2"' bash "$REPO_ROOT" "$syntax_template" 2>&1)" || status=$?
+    syntax_results+="$status ${output%%:*};"
+  done
+  if [[ "$syntax_results" == "0 ;0 ;1 => Invalid sh syntax in $syntax_template;" && ! -e "$syntax_home/template-executed" ]]; then
     pass "check_template_syntax accepts a valid $syntax_session_type template that uses extended globs"
   else
-    fail "extglob $syntax_session_type template (status=$status, output=$output)"
+    fail "extglob $syntax_session_type template ($syntax_results)"
   fi
 done
 
