@@ -3733,7 +3733,7 @@ update_launcher_summary_case() (
   mkdir -p "$base_bin" "$startx_bin" "$etc/pam.d" "$etc/lightxdm" "$dm_dir" "$getty_dir"
   chmod 755 "$etc/lightxdm"
 
-  for tool in awk basename bash cat chmod chown cp cut date diff dirname env find flock grep head \
+  for tool in awk basename bash cat chmod chown cmp cp cut date diff dirname env find flock grep head \
     install ln mkdir mktemp mv readlink realpath rm sed sha256sum sort tail touch tr uname wc; do
     tool_path="$(command -v "$tool" 2>/dev/null || true)"
     [[ -n "$tool_path" ]] || continue
@@ -3863,7 +3863,8 @@ EOF
     return 1
   fi
 
-  # 1b. Lines the user added before and after the shipped ~/.bash_profile keep the prediction.
+  # 1b. Lines of the user's own before the start block and in place of the line behind it keep the prediction, also around the
+  # start block of v1.2.0 to v1.6.2, which has no wait for a graphics device: --update leaves that file as it is.
   local he="$root/shadow_x11_edited"
   mkdir -p "$he" "$he/.config" "$he/.local/state"
   run_uls "$he" "$he/.config" "$he/.local/state" "$with_startx" "$owner_file" /bin/bash \
@@ -3871,17 +3872,22 @@ EOF
   [[ $rc -eq 0 ]] || { echo "shadow_x11_edited seed failed (rc=$rc, out=$out)"; return 1; }
   # shellcheck disable=SC2016  # a literal line the user added
   local path_line='export PATH="$HOME/bin:$PATH"'
-  { printf '# user line before\n'; cat -- "$he/.bash_profile"; printf '%s\n' "$path_line"; } >"$he/.bash_profile.tmp"
+  { printf '# user line before\n'; head -n -1 -- "$he/.bash_profile"; printf '%s\n' "$path_line"; } >"$he/.bash_profile.tmp"
   mv -- "$he/.bash_profile.tmp" "$he/.bash_profile"
   printf '#!/bin/bash\nexec custom-wayland\n' >"$he/.wayland-session"
   chmod 755 "$he/.wayland-session"
-  run_uls "$he" "$he/.config" "$he/.local/state" "$with_startx" "$owner_file" /bin/bash --update
-  if [[ $rc -ne 0 || "$out" == *"will auto-start on TTY1"* ||
-    "$out" != *"TTY1 will keep starting ~/.wayland-session instead of startx"* ]] ||
-    ! grep -qxF -- "$path_line" "$he/.bash_profile"; then
-    echo "shadow_x11_edited update summary mismatch (rc=$rc, out=$out)"
-    return 1
-  fi
+  local he_waits=""
+  for he_waits in 1 0; do
+    [[ $he_waits -eq 1 ]] || sed -i '/^    # The graphics driver can load later/,/^$/d' "$he/.bash_profile"
+    run_uls "$he" "$he/.config" "$he/.local/state" "$with_startx" "$owner_file" /bin/bash --update
+    if [[ $rc -ne 0 || "$out" == *"will auto-start on TTY1"* ||
+      "$out" != *"TTY1 will keep starting ~/.wayland-session instead of startx"* ]] ||
+      ! grep -qxF -- "$path_line" "$he/.bash_profile" ||
+      [[ "$(grep -c 'waits up to 5 s for a graphics device' "$he/.bash_profile")" != "$he_waits" ]]; then
+      echo "shadow_x11_edited update summary mismatch (waits=$he_waits, rc=$rc, out=$out)"
+      return 1
+    fi
+  done
 
   # 2. Explicit X11 installation still moves the executable ~/.wayland-session aside and promises i3 auto-start.
   run_uls "$h" "$h/.config" "$h/.local/state" "$with_startx" "$owner_file" /bin/bash \
@@ -3915,12 +3921,16 @@ EOF
   rmdir -- "$h/.wayland-session"
 
   # 4b. With startx available, a removed ~/.xinitrc still prevents the saved desktop from starting, whichever shell has
-  # lightXDM's start block.
-  local hook_shell="" hook_file=""
+  # lightXDM's start block, also when the login file is a link into a folder of dotfiles. A start file that was moved to
+  # where XINITRC points does start it.
+  local hook_shell="" hook_file="" hook_link=""
   mkdir -p "$h/.config/fish"
   for hook_shell in bash zsh fish; do
-    hook_file="$h/.zprofile"
-    [[ "$hook_shell" != fish ]] || hook_file="$h/.config/fish/config.fish"
+    case "$hook_shell" in
+      bash) hook_file="$h/.bash_profile" ;;
+      zsh) hook_file="$h/.zprofile" ;;
+      fish) hook_file="$h/.config/fish/config.fish" ;;
+    esac
     if [[ "$hook_shell" != bash ]]; then
       { printf '%s\n' "$SHELL_HOOK_BEGIN"; HOME="$h" bash "$REPO_ROOT/install.sh" --shell-snippet "$hook_shell"
         printf '%s\n' "$SHELL_HOOK_END"; } >"$hook_file"
@@ -3931,17 +3941,27 @@ EOF
       return 1
     fi
     mv -- "$h/.xinitrc" "$root/removed-xinitrc"
-    run_uls "$h" "$h/.config" "$h/.local/state" "$with_startx" "$owner_file" "/usr/bin/$hook_shell" --update
-    if [[ $rc -ne 0 || -e "$h/.xinitrc" ||
-      "$out" == *"will auto-start on TTY1"* ||
-      "$out" == *"start automatically on TTY1"* ||
-      "$out" != *"i3 will not auto-start on TTY1 for testuser because ~/.xinitrc is missing (--update leaves it out)"* ||
-      "$out" != *"Restore ~/.xinitrc with '$CMD_INSTALL --recover' to start i3 on TTY1"* ]]; then
-      echo "removed X11 launcher update misreported for $hook_shell (rc=$rc, out=$out)"
+    for hook_link in "" linked; do
+      [[ -z "$hook_link" ]] || { mv -- "$hook_file" "$h/dots-login" && ln -s -- "$h/dots-login" "$hook_file"; } || return 1
+      XINITRC="$h/.xinitrc" run_uls "$h" "$h/.config" "$h/.local/state" "$with_startx" "$owner_file" "/usr/bin/$hook_shell" --update
+      if [[ $rc -ne 0 || -e "$h/.xinitrc" ||
+        "$out" == *"will auto-start on TTY1"* ||
+        "$out" == *"start automatically on TTY1"* ||
+        "$out" != *"i3 will not auto-start on TTY1 for testuser because ~/.xinitrc is missing (--update leaves it out)"* ||
+        "$out" != *"Restore ~/.xinitrc with '$CMD_INSTALL --recover' to start i3 on TTY1"* ]]; then
+        echo "removed X11 launcher update misreported for $hook_link $hook_shell (rc=$rc, out=$out)"
+        return 1
+      fi
+    done
+    XINITRC="$root/removed-xinitrc" run_uls "$h" "$h/.config" "$h/.local/state" "$with_startx" "$owner_file" \
+      "/usr/bin/$hook_shell" --update
+    if [[ $rc -ne 0 || "$out" != *"- i3 will auto-start on TTY1 for testuser"* || "$out" == *"because ~/.xinitrc is missing"* ]]; then
+      echo "X11 launcher moved to XINITRC misreported for $hook_shell (rc=$rc, out=$out)"
       return 1
     fi
     mv -- "$root/removed-xinitrc" "$h/.xinitrc"
-    [[ "$hook_shell" == bash ]] || rm -- "$hook_file"
+    rm -- "$hook_file"
+    [[ "$hook_shell" != bash ]] || mv -- "$h/dots-login" "$hook_file"
   done
 
   # 4c. --update keeps a ~/.bash_profile of the user's own. One whose start block never runs what starts the saved desktop
@@ -3992,7 +4012,10 @@ EOF
     return 1
   fi
 
-  # 6. Disabled Wayland launcher without startx reports absence of a launcher (never startx fallback).
+  # 6. Disabled Wayland launcher without startx reports absence of a launcher (never startx fallback), also when
+  # ~/.bash_profile is a link into a folder of dotfiles.
+  mv -- "$w/.bash_profile" "$w/dots-login"
+  ln -s -- dots-login "$w/.bash_profile"
   run_uls "$w" "$w/.config" "$w/.local/state" "$base_bin" "$owner_file" /bin/bash --update
   if [[ $rc -ne 0 || -x "$w/.wayland-session" ||
     "$out" == *"- plasma will auto-start on TTY1"* ||
@@ -4101,7 +4124,10 @@ EOF
     --de i3 --no-packages --no-keyring
   [[ $rc -eq 0 ]] || { echo "shadow_custom_bash seed failed (rc=$rc, out=$out)"; return 1; }
   cat >"$hcust/.bash_profile" <<'EOF'
-[[ -z ${DISPLAY:-} && $(tty) == /dev/tty1 ]] && exec startx
+[[ -f ~/.bashrc ]] && . ~/.bashrc
+if [[ -z ${DISPLAY:-} && $(tty) == /dev/tty1 ]]; then
+    exec startx
+fi
 EOF
   printf '#!/bin/bash\nexec custom-wayland\n' >"$hcust/.wayland-session"
   chmod 755 "$hcust/.wayland-session"

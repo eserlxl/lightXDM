@@ -1508,13 +1508,15 @@ EOF
     local bash_profile_text="" shipped_bash_profile_text="" verify_hint=""
     [[ "${UPDATE_RUN:-0}" == 1 ]] ||
       verify_hint=$'\n'"After that login, check the session from a terminal in the desktop: $(script_cmd install.sh) --verify-session"
-    # Stricter than shell_file_has_trigger, which looks for the start block alone: accept only the complete shipped
-    # file, so lines the user added before or after it keep the prediction; any edit inside keeps the plain wording.
-    if [[ "${UPDATE_RUN:-0}" == 1 && "$login_shell" == *bash && "$SHELL_HOOK_STATUS_STATE" == configured &&
-      -f "$bash_profile" && ! -L "$bash_profile" && -r "$bash_profile" &&
+    # The part of the start block that chooses the launcher stands between _lightxdm_record_attempt and the unset behind it
+    # and is the same since v1.2.0. The user's lines around the block keep the prediction; an edit inside keeps the plain wording.
+    if [[ "${UPDATE_RUN:-0}" == 1 && "$login_shell" == *bash && "$SHELL_HOOK_STATUS_STATE" == @(configured|custom) &&
+      -f "$bash_profile" && -r "$bash_profile" &&
       -f "$shipped_bash_profile" && -r "$shipped_bash_profile" ]] &&
       bash_profile_text=$'\n'"$(<"$bash_profile")"$'\n' &&
       shipped_bash_profile_text="$(<"$shipped_bash_profile")" &&
+      shipped_bash_profile_text="${shipped_bash_profile_text#*$'\n)\n'}" &&
+      shipped_bash_profile_text="${shipped_bash_profile_text%$'\n'unset -f _lightxdm_record_attempt$'\n'*}" &&
       [[ -n "$shipped_bash_profile_text" && "$bash_profile_text" == *$'\n'"$shipped_bash_profile_text"$'\n'* ]]; then
       managed_update=1
     fi
@@ -1576,7 +1578,8 @@ lightXDM install complete!
 $wl_remedy to start $de on TTY1, then $test_summary_after_then.
 EOF
       fi
-    elif [[ $managed_update -eq 1 && $is_wayland -eq 0 && ! -e "$HOME/.xinitrc" ]]; then
+    # startx runs the file that XINITRC names, where there is one.
+    elif [[ "${UPDATE_RUN:-0}" == 1 && $is_wayland -eq 0 && ! -e "$HOME/.xinitrc" && ! -f "${XINITRC:-}" ]]; then
       cat <<EOF
 
 lightXDM install complete!

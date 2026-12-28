@@ -1020,6 +1020,7 @@ hook_upd_login="$TMP_DIR/hook_upd_login"
 hook_upd_kr="$TMP_DIR/hook_upd_kr"
 hook_upd_base="$TMP_DIR/hook_upd_base"
 mkdir -p "$zsh_hook_home" "$fish_hook_home/.config/fish" "$zsh_nohook_home"
+touch "$zsh_hook_home/.xinitrc" "$fish_hook_home/.xinitrc"
 cat >"$zsh_hook_home/.zprofile" <<'EOF'
 [[ -z ${DISPLAY:-} && ${XDG_VTNR:-} -eq 1 ]] && exec startx
 EOF

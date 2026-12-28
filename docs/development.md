@@ -1826,8 +1826,10 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
   `~/.wayland-session` if it is a regular executable file (`-f` and `-x`), else `startx` if the command
   exists. `status_collect_tty1` (`lib/status.sh`) holds the same test. `tty1_started_desktop` (`lib/doctor.sh`)
   also asks for a regular `~/.xinitrc`, and `run_session_log` goes on with `startx` where there is none.
-  Change them all together. The summary suggests `--recover` for a dangling Bash profile link or a missing
-  X11 start file.
+  Change them all together. In `~/.bash_profile`, also behind a link, the summary compares only the text between
+  `_lightxdm_record_attempt` and the `unset` after it, the same since v1.2.0, because `--update` leaves an older
+  start block in a file with lines of the user. It suggests `--recover` for a dangling Bash profile link and for a
+  missing `~/.xinitrc`, the latter also beside a start line of the user's own, unless `XINITRC` names a file.
 
 #### Fenced-block helpers
 
