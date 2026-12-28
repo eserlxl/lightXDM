@@ -1476,6 +1476,7 @@ printf 'wrapper|%s\n' "$*" >>"$HOME/wrapper.log"
 exec "$@"
 EOF
   chmod +x "$snippet_home/.local/bin/lightxdm-test-session" "$snippet_home/.wayland-session" "$snippet_dir/bin/tty"
+  ln -s "$READY_LOGINCTL" "$snippet_dir/bin/"
   # Reaching after-source proves the login shell survived. With a terminal attached, an interactive shell stops itself for
   # good outside the foreground process group, where timeout puts it without --foreground, and it ignores SIGTERM.
   # shellcheck disable=SC2016  # expand inside the child shell
@@ -1832,6 +1833,7 @@ fi
 exec "$@"
 EOF
   chmod +x "$zsh_bin/tty" "$zsh_bin/startx" "$zsh_bin/systemd-cat"
+  ln -s "$READY_LOGINCTL" "$zsh_bin/"
 
   run_zsh_tty1() {
     # $3: zsh code run before the snippet is sourced, as a user's earlier startup files would.

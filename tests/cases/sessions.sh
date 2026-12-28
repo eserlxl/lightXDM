@@ -1399,6 +1399,7 @@ printf 'wrapper|%s\n' "$*" >>"$HOME/profile.log"
 exec "$@"
 EOF
 chmod +x "$profile_bin/tty" "$profile_bin/startx" "$profile_bin/systemd-cat" "$profile_home/wrapper-stub"
+ln -s "$READY_LOGINCTL" "$profile_bin/"
 profile_wrapper="$profile_home/.config/lightxdm/session-wrapper"
 # The journal and Wayland cases restrict PATH to exclude host launchers. Keep the counter utilities available.
 for utility in mkdir stat flock mktemp mv; do
@@ -1752,6 +1753,81 @@ if [[ $profile_window_sym_absent_ok -eq 1 ]]; then
   pass ".bash_profile stays quiet when a symlinked ~/.config or ~/.config/lightxdm has no crash-window"
 else
   fail ".bash_profile symlinked parent without crash-window:$profile_window_sym_absent_detail"
+fi
+
+# While logind reports no graphics device (a driver that loads late after power-on), the block waits before it records
+# the start. A driver that never comes does not stop the start, and a pause set meanwhile counts. Without an answer from
+# logind there is no wait.
+profile_seat_dir="$TMP_DIR/bash_profile/seat"
+mkdir -p "$profile_seat_dir"
+cat >"$profile_seat_dir/loginctl" <<'EOF'
+#!/bin/bash
+# Answer "no" as often as $HOME/seat-no says, then "yes"; a negative number is a logind that does not answer.
+printf 'loginctl %s\n' "$*" >>"$HOME/seat.log"
+[[ ! -s $HOME/.local/state/lightxdm/startx-attempts ]] || echo recorded >>"$HOME/seat.log"
+left="$(<"$HOME/seat-no")"
+((left >= 0)) || exit 1
+((left > 0)) || { echo yes; exit; }
+echo "$((left - 1))" >"$HOME/seat-no"
+echo no
+EOF
+cat >"$profile_seat_dir/sleep" <<'EOF'
+#!/bin/bash
+printf 'sleep %s\n' "$*" >>"$HOME/seat.log"
+[[ ! -e $HOME/seat-pause ]] || : >"$HOME/.config/lightxdm/no-autostart"
+[[ ! -e $HOME/seat-clock ]] || /usr/bin/sleep 0.4
+printf '%(%s)T\n' -1 >"$HOME/seat-end"
+EOF
+chmod +x "$profile_seat_dir/loginctl" "$profile_seat_dir/sleep"
+ln -sf "$profile_seat_dir/loginctl" "$profile_seat_dir/sleep" "$profile_bin/"
+profile_seat_detail=""
+for profile_seat_case in late never silent marker; do
+  rm -f "$profile_home/.config/lightxdm/no-autostart" "$profile_attempts" "$profile_home"/seat{-pause,-clock}
+  mkdir -p "${profile_attempts%/*}" "$profile_home/.config/lightxdm"
+  : >"$profile_home/seat.log"
+  printf '0\n' >"$profile_home/seat-end"
+  printf '99\n' >"$profile_home/seat-no"
+  profile_seat_calls=25 profile_seat_sleeps=25 profile_seat_log="$profile_expected_startx"
+  profile_seat_err="TTY1 auto-start waits up to 5 s for a graphics device."
+  case "$profile_seat_case" in
+    late)
+      printf '3\n' >"$profile_home/seat-no"
+      : >"$profile_home/seat-clock"
+      profile_seat_calls=4 profile_seat_sleeps=3
+      ;;
+    silent)
+      printf '%s\n' -1 >"$profile_home/seat-no"
+      profile_seat_calls=1 profile_seat_sleeps=0 profile_seat_err=""
+      ;;
+    marker)
+      : >"$profile_home/seat-pause"
+      profile_seat_log="$profile_expected_bashrc"
+      ;;
+  esac
+  run_tty1_profile
+  profile_seat_state="paused$([[ ! -e "$profile_attempts" ]] || echo ' and recorded')"
+  if [[ ! -e "$profile_home/.config/lightxdm/no-autostart" ]]; then
+    # The recorded time is the one after the wait, so the wait uses up nothing of the crash window.
+    profile_seat_state="$(<"$profile_attempts")"
+    [[ ! "$profile_seat_state" =~ ^[0-9]+$ || "$profile_seat_state" -lt "$(<"$profile_home/seat-end")" ]] ||
+      profile_seat_state=recorded
+  fi
+  if [[ $status -ne 0 || "$actual_log" != "$profile_seat_log" ||
+    "$profile_seat_state" != "$([[ "$profile_seat_log" == bashrc* ]] && echo paused || echo recorded)" ||
+    "$(cat "$profile_home/profile.err")" != "$profile_seat_err" ||
+    "$(grep -Fxc 'loginctl show-seat seat0 -p CanGraphical --value' "$profile_home/seat.log")" -ne $profile_seat_calls ||
+    "$(grep -Fxc 'sleep 0.2' "$profile_home/seat.log")" -ne $profile_seat_sleeps ]] ||
+    grep -Fxq recorded "$profile_home/seat.log"; then
+    profile_seat_detail+=" [$profile_seat_case status=$status log=$actual_log state=$profile_seat_state output=$output stderr=$(cat "$profile_home/profile.err") seat=$(cat "$profile_home/seat.log")]"
+  fi
+done
+rm -f "$profile_bin/sleep" "$profile_home/.config/lightxdm/no-autostart" "$profile_attempts" \
+  "$profile_home"/seat{.log,-no,-end,-pause,-clock}
+ln -sf "$READY_LOGINCTL" "$profile_bin/loginctl"
+if [[ -z "$profile_seat_detail" ]]; then
+  pass ".bash_profile waits up to 5 s for a graphics device before it records the start"
+else
+  fail ".bash_profile wait for a graphics device:$profile_seat_detail"
 fi
 
 # An autostart-delay file under a symlinked ~/.config or ~/.config/lightxdm is skipped with a warning, without
@@ -2240,6 +2316,7 @@ for delay_keys_shell in bash zsh fish; do
   # shellcheck disable=SC2016  # expanded by the stand-in
   printf '#!/bin/sh\necho "desktop-started $(stty -a | grep -o "intr = [^;]*")"\n' >"$delay_keys_home/bin/startx"
   chmod +x "$delay_keys_home/bin/tty" "$delay_keys_home/bin/startx"
+  ln -s "$READY_LOGINCTL" "$delay_keys_home/bin/"
   delay_keys_ok=1
   case "$delay_keys_shell" in
     bash)
@@ -2381,6 +2458,40 @@ else
     pass ".bash_profile timestamps the launch after the autostart-delay wait (75,80,95 at t=100+10s starts and records 80,95,110)"
   else
     fail ".bash_profile controlled-clock post-wait launch (status=$status, log=$actual_log, output=$output, clock=$(cat "$delay_clock_file"), recorded=[$delay_clock_recorded], marker=$([[ -e "$profile_home/.config/lightxdm/no-autostart" ]] && echo present || echo absent), stderr=$(cat "$profile_home/profile.err"))"
+  fi
+
+  # A computer that never gets a graphics device waits 5 s at each login. With 8 s for the user name and the password it
+  # still pauses at the fourth login, as without that wait. A device that comes just before the wait ends leaves the
+  # crash window as it is: a start 31 s ago does not count.
+  ln -sf "$profile_seat_dir/loginctl" "$profile_seat_dir/sleep" "$profile_bin/"
+  rm -f "$profile_attempts" "$profile_delay_file" "$profile_home/.config/lightxdm/no-autostart"
+  : >"$profile_home/seat.log"
+  delay_clock_logins=""
+  for delay_clock_now in 100 113 126 139 late; do
+    printf '%s\n' "${delay_clock_now/late/100}" >"$delay_clock_file"
+    printf '99\n' >"$profile_home/seat-no"
+    if [[ "$delay_clock_now" == late ]]; then
+      rm -f "$profile_home/.config/lightxdm/no-autostart"
+      printf '%s\n' 69 80 90 >"$profile_attempts"
+      printf '24\n' >"$profile_home/seat-no"
+    fi
+    run_tty1_profile "" "" "$delay_clock_profile"
+    if [[ $status -eq 0 && "$actual_log" == "$profile_expected_startx" ]]; then
+      delay_clock_logins+="desktop "
+    elif [[ $status -eq 0 && "$actual_log" == "$profile_expected_bashrc" && "$output" == *" within 55s;"* &&
+      -e "$profile_home/.config/lightxdm/no-autostart" ]]; then
+      delay_clock_logins+="paused "
+    else
+      delay_clock_logins+="[$delay_clock_now status=$status log=$actual_log output=$output stderr=$(cat "$profile_home/profile.err")] "
+    fi
+  done
+  rm -f "$profile_bin/sleep" "$profile_home"/seat{.log,-no,-end}
+  ln -sf "$READY_LOGINCTL" "$profile_bin/loginctl"
+  printf '10\n' >"$profile_delay_file"
+  if [[ "$delay_clock_logins" == "desktop desktop desktop paused desktop " ]]; then
+    pass ".bash_profile still pauses after three starts without a graphics device, and a late one leaves the crash window alone"
+  else
+    fail ".bash_profile pause without a graphics device: $delay_clock_logins"
   fi
 
   # Three attempts still inside the 30s window at 110 (80, 95, 100) still pause auto-start.

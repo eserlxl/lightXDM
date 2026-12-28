@@ -70,6 +70,16 @@ _lightxdm_record_attempt() (
         fi
     fi
 
+    # The graphics driver can load later than TTY1 logs in, and a desktop started before it ends at once: wait up to
+    # 5 s for it. A wait in vain lengthens the crash window by more than three starts spend on it, so a computer that
+    # never gets the driver still pauses.
+    for ((i = 0; i < 25; i++)); do
+        [[ $(loginctl show-seat seat0 -p CanGraphical --value 2>/dev/null) == no ]] || break
+        (( i )) || printf "%s\n" "TTY1 auto-start waits up to 5 s for a graphics device." >&2
+        sleep 0.2
+    done
+    (( i < 25 )) || window=$((window + 25))
+
     # Sample the clock after any keypress wait so the escape window consumes no launch history.
     printf -v now "%(%s)T" -1
 

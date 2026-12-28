@@ -512,6 +512,11 @@ copy_without_host_cmdline() {
 HERMETIC_BASH_PROFILE="$TMP_DIR/hermetic/.bash_profile"
 mkdir -p "${HERMETIC_BASH_PROFILE%/*}"
 copy_without_host_cmdline "$REPO_ROOT/dotfiles/.bash_profile" "$HERMETIC_BASH_PROFILE" || exit 1
+# The guard also asks logind for a graphics device. Launch rows link this answer into their PATH, so that a host without
+# one delays none of them.
+READY_LOGINCTL="$TMP_DIR/hermetic/loginctl"
+printf '#!/bin/sh\necho yes\n' >"$READY_LOGINCTL"
+chmod +x "$READY_LOGINCTL"
 
 # shellcheck source=install.sh disable=SC1091
 source "$REPO_ROOT/install.sh"

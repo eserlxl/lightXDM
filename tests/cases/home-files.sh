@@ -6363,6 +6363,7 @@ cat >"$state_umask_dir/bin/startx" <<'EOF'
 printf 'startx\n' >>"$HOME/launch.log"
 EOF
 chmod +x "$state_umask_dir/bin/tty" "$state_umask_dir/bin/startx"
+ln -s "$READY_LOGINCTL" "$state_umask_dir/bin/"
 : >"$state_umask_report"
 
 if (

@@ -3353,11 +3353,17 @@ for js_own_lines in $'missing-trigger|  # startx runs from the menu\neval "$(ssh
     "/usr/bin/bash" "bash" "$js_dir/sh_bash_home/.bash_profile" ".bash_profile" "${js_own_lines%%|*}"
 done
 
-# The start block of v1.1.0, like the current one, still starts the desktop with the user's own lines around it, whatever they
-# name, but not with a changed line inside, behind a return, or from within a function or here-document.
+# The start blocks of v1.1.0 and v1.6.2, like the current one, still start the desktop with the user's own lines around them,
+# whatever they name, but not with a changed line inside, behind a return, or from within a function or here-document.
 write_v110_bash_profile "$js_dir/v110_profile"
 js_v110="$(<"$js_dir/v110_profile")"
 js_current="$(<"$REPO_ROOT/dotfiles/.bash_profile")"
+# The block of v1.2.0 to v1.6.2 is this version's without the wait for a graphics device. Its pinned hash proves this copy, so
+# whoever changes the block again takes that change out here as well.
+v162_block() {
+  sed '/# The graphics driver can load later/,/^$/d' <<<"$1"
+}
+js_v162="$(v162_block "$js_current")"
 # shellcheck disable=SC2016  # the login file holds a literal $HOME
 js_own_path='export PATH="$HOME/go/bin:$HOME/.local/bin:$PATH"'
 js_named=$'alias sx=startx\nexport EDITOR=vim # not for startx\ncommand -v startx >/dev/null\nll() {\nstartx\n  return\n}\n'
@@ -3370,6 +3376,9 @@ for js_own_lines in $'v110-line-before|configured|export EDITOR=vim\n'"$js_v110"
   $'current-extglob-unset|ambiguous|case $TERM in\n  @(linux|xterm)) export EDITOR=vim ;;\nesac\n'"$js_current" \
   $'current-function|configured|editor() {\n  export EDITOR=vim\n}\n'"$js_current" \
   $'current-here-document|configured|cat <<EOF\nEDITOR=vim\nEOF\n'"$js_current" \
+  $'v162-line-before|configured|export EDITOR=vim\n'"$js_v162" "v162-named|configured|$js_named$js_v162"$'\n'"$js_named" \
+  "v162-changed|ambiguous|${js_v162/exec systemd-cat -t lightxdm/exec systemd-cat -t mine}" \
+  $'v162-in-function|ambiguous|editor() {\nexport EDITOR=vim\n'"$js_v162"$'\n}' \
   "v110-named|configured|$js_named$js_v110" "current-named|configured|$js_named$js_current"$'\n'"$js_named" \
   "current-named-return|ambiguous|$js_named"$'return 0\n'"$js_current" \
   "current-named-in-function|ambiguous|$js_named"$'editor() {\n'"$js_current"$'\n}' \
@@ -3387,7 +3396,8 @@ for js_own_lines in $'v110-line-before|configured|export EDITOR=vim\n'"$js_v110"
   done
 done
 
-# The same for zsh and fish: the start block that the guides of v1.0.0 to v1.1.0 showed, and the present --shell-snippet.
+# The same for zsh and fish: the start block that the guides of v1.0.0 to v1.1.0 showed, and the --shell-snippet of v1.6.2 and
+# of this version.
 cat >"$js_dir/v110.zsh" <<'EOF'
 if [[ -o interactive && -z $DISPLAY && -z $WAYLAND_DISPLAY && $(tty) == /dev/tty1 && ! -e ~/.config/lightxdm/no-autostart ]]; then
   export PATH="$HOME/.local/bin:$PATH"
@@ -3421,6 +3431,7 @@ for js_shell in zsh fish; do
   fi
   js_old="$(<"$js_dir/v110.$js_shell")"
   js_new="$(bash "$REPO_ROOT/install.sh" --shell-snippet "$js_shell")"
+  js_v162="$(v162_block "$js_new")"
   if [[ "$js_shell" == zsh ]]; then
     js_rel=.zprofile
     js_rows=("now-function|custom|$js_zsh_function$js_new" "now-own-lines|custom|$js_zsh_own$js_new"
@@ -3428,6 +3439,8 @@ for js_shell in zsh fish; do
       $'v110-agent|custom|eval "$(ssh-agent -s)"\n'"$js_old" "v110-function|custom|$js_zsh_function$js_old"
       "v110-named|custom|$js_named$js_old" "now-named|custom|$js_named$js_new"$'\n'"$js_named" "named-alone|ambiguous|$js_named"
       "named-return|ambiguous|$js_named"$'[[ -o interactive ]] && return\n'"$js_new" $'startx-function|ambiguous|startx() {\n  :\n}\n'"$js_new"
+      "v162|custom|$js_v162" "v162-own-lines|custom|$js_zsh_own$js_v162"$'\n'"$js_zsh_own"
+      "v162-changed|ambiguous|$js_zsh_function${js_v162/-t lightxdm/-t mine}"
       "v110-changed|ambiguous|$js_zsh_function${js_old/exec startx/exec  startx}"
       "v110-operator|ambiguous|$js_zsh_function"$'true && \n'"$js_old" "v110-continued|missing-trigger|$js_zsh_function"$'export A=1 \\\n'"$js_old")
     for js_block in "$js_old" "$js_new"; do
@@ -3441,6 +3454,8 @@ for js_shell in zsh fish; do
       $'v110-agent|custom|eval (ssh-agent -c)\n'"$js_old" "v110-function|custom|$js_fish_function$js_old"
       "v110-named|custom|$js_fish_named$js_old" "now-named|custom|$js_fish_named$js_new"$'\n'"$js_fish_named"
       "named-alone|ambiguous|$js_fish_named" "named-exec|ambiguous|$js_fish_named"$'if status is-interactive\n  exec bash\nend\n'"$js_new"
+      "v162|custom|$js_v162" "v162-own-lines|custom|$js_fish_own$js_v162"$'\n'"$js_fish_own"
+      "v162-changed|ambiguous|${js_v162/-t lightxdm/-t mine}"
       "v110-changed|ambiguous|${js_old/exec startx/exec  startx}")
     # A syntax error anywhere in the file keeps fish from running any of it.
     for js_block in "$js_old" "$js_new"; do

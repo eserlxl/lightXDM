@@ -65,7 +65,7 @@ You can also print either snippet directly to stdout without opening this file (
 bash install.sh --shell-snippet zsh >> ~/.zprofile
 mkdir -p ~/.config/fish && bash install.sh --shell-snippet fish >> ~/.config/fish/config.fish
 ```
-A block added this way is yours: `lightxdm-update`, `--setup-shell`, and `uninstall.sh` neither refresh nor remove it. After an update that changes the block, `--doctor` fails its `Login shell auto-start` check: delete the old block, then run `bash install.sh --setup-shell auto` or add the new one. Delete it by hand when you uninstall.
+A block added this way is yours: `lightxdm-update`, `--setup-shell`, and `uninstall.sh` neither refresh nor remove it. After an update that changes the block, the old one still starts the desktop, but it lacks what is new: delete it, then run `bash install.sh --setup-shell auto` or add the new one. Delete it by hand when you uninstall.
 
 Your own lines may stand around the whole block, also ones that name `startx`, such as an alias or a function. In a file without the block, `--doctor` and `--setup-shell` call the TTY1 trigger ambiguous when they cannot tell whether your code starts the desktop: remove your own start block, or move a function that names `startx` to another file (`~/.zshrc`, or `~/.config/fish/functions/<name>.fish`), then run `bash install.sh --setup-shell auto`.
 
@@ -151,6 +151,16 @@ if [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == 
             printf "%s\n" "TTY1 crash window ignored: ~/.config or ~/.config/lightxdm is a symlink; using 30s." >&2
         fi
     fi
+
+    # The graphics driver can load later than TTY1 logs in, and a desktop started before it ends at once: wait up to
+    # 5 s for it. A wait in vain lengthens the crash window by more than three starts spend on it, so a computer that
+    # never gets the driver still pauses.
+    for ((i = 0; i < 25; i++)); do
+        [[ $(loginctl show-seat seat0 -p CanGraphical --value 2>/dev/null) == no ]] || break
+        (( i )) || printf "%s\n" "TTY1 auto-start waits up to 5 s for a graphics device." >&2
+        sleep 0.2
+    done
+    (( i < 25 )) || window=$((window + 25))
 
     # Sample the clock after any keypress wait so the escape window consumes no launch history.
     printf -v now "%(%s)T" -1
@@ -347,6 +357,16 @@ if status is-login; and status is-interactive; and test -z "$DISPLAY"; and test 
         fi
     fi
 
+    # The graphics driver can load later than TTY1 logs in, and a desktop started before it ends at once: wait up to
+    # 5 s for it. A wait in vain lengthens the crash window by more than three starts spend on it, so a computer that
+    # never gets the driver still pauses.
+    for ((i = 0; i < 25; i++)); do
+        [[ $(loginctl show-seat seat0 -p CanGraphical --value 2>/dev/null) == no ]] || break
+        (( i )) || printf "%s\\n" "TTY1 auto-start waits up to 5 s for a graphics device." >&2
+        sleep 0.2
+    done
+    (( i < 25 )) || window=$((window + 25))
+
     # Sample the clock after any keypress wait so the escape window consumes no launch history.
     printf -v now "%(%s)T" -1
 
@@ -523,6 +543,8 @@ This prints `enabled for <user> (<file>)` for the lightXDM drop-in (or an accept
 ## Recovery
 
 Before starting the desktop, the Bash, zsh, and fish TTY1 hooks record the attempt by atomically renaming a temporary file to `${XDG_STATE_HOME:-~/.local/state}/lightxdm/startx-attempts`, falling back to `$XDG_RUNTIME_DIR/lightxdm-startx-attempts` if you own the runtime directory and its mode is `700`. If neither location can record the attempt, the hook prints a diagnostic and leaves you at the interactive TTY1 shell.
+
+Right after power-on the graphics driver may still be loading. While systemd reports no graphics device (`loginctl show-seat seat0 -p CanGraphical` says `no`), the hooks print `TTY1 auto-start waits up to 5 s for a graphics device.` and record the attempt after the wait. If none appears, they start the desktop all the same and count the starts of that login in a crash window that is 25 seconds longer, so a computer that never gets a graphics device still pauses after three starts.
 
 When a TTY1 login finds three attempts across both counters within the past 30 seconds (or the configured crash window in `~/.config/lightxdm/crash-window`, from 30 to 300 seconds), it pauses auto-start, creates `~/.config/lightxdm/no-autostart`, clears the counters, and prints how to resume. Run [`bash install.sh --crash-window <seconds|default>`](cli-reference.md#tty1-start-block-and-settings) (`lightxdm-install` with the package) to raise the window when a desktop crashes more than 10 seconds after starting (so three starts no longer fit in 30 seconds). The Bash, zsh, and fish TTY1 hooks read only the first line of a regular, non-symlink file containing 30 to 300 under real `~/.config` and `~/.config/lightxdm` directories; anything else (including a file under a symlinked `~/.config` or `~/.config/lightxdm`) prints `TTY1 crash window ignored: ...` on stderr and falls back to 30 seconds. `install.sh --status` shows `Crash window: <n> s (<file>)` (or `ignored` / `unknown`, omitted when absent) and `Recent TTY1 launch attempts (<window>s): <n>` (`--status --json` adds `tty1.launch_attempt_window_seconds` and `tty1.recent_launch_attempts` while keeping `tty1.recent_launch_attempts_30s` at 30 seconds), and `--doctor` uses the configured window in its `Auto-start status` warning and adds a `Crash window` warning with a remedy when `~/.config/lightxdm/crash-window` is ignored. `install.sh --status` and `--doctor` combine recent timestamps from both `startx-attempts` and a safe mode-`700` `$XDG_RUNTIME_DIR/lightxdm-startx-attempts` counter (ignoring unsafe runtime directories or symlinks), and `--recover`, `--resume-autostart` and `--fix` clear both counters. `uninstall.sh` removes the persistent counter from the resolved state directory—the custom root saved in `~/.lightxdm-state-home`, an absolute `XDG_STATE_HOME` without newlines or `..` components passed through `sudo` (for older installations), or `~/.local/state/lightxdm` by default—and removes the state directory if empty (plus `~/.lightxdm-state-home` once cleanup succeeds).
 

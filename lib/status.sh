@@ -222,7 +222,7 @@ autologin_note_needs_root() {
 # An alias or abbr definition starts nothing.
 # shellcheck disable=SC2016  # The patterns match literal shell text.
 shell_file_has_trigger() {
-  local file="$1" profile own bundled="" named=0 begin end rest block old_begin="" old_end="fi" old_sum="" parse=()
+  local file="$1" profile own bundled="" named=0 begin end rest block old=() parse=()
   local launch=$'\nstartx # lightXDM\n' # the comment tells it from a startx line of the user's
   profile=$'\n'"$(<"$file")"$'\n' || return 2
   own="$profile"
@@ -237,24 +237,27 @@ shell_file_has_trigger() {
         begin='_lightxdm_record_attempt() (' end='unset -f _lightxdm_record_attempt'
         bundled="$begin"$'\n'"${bundled#*$'\n'"$begin"$'\n'}"
         bundled="${bundled%%$'\n'"$end"$'\n'*}"$'\n'"$end"
-        old_begin='if [[ $- == *i* && -z $DISPLAY' old_sum=ff97a88cd03f5f1bebec6628324c443409c289dddf1a43659553997b5045f537
+        old=('if [[ $- == *i* && -z $DISPLAY' 'fi' ff97a88cd03f5f1bebec6628324c443409c289dddf1a43659553997b5045f537
+          "$begin" "$end" fef3da459921cbe4d33b61beb62fc1b06264af9335ddd3cef5b6f33e93c0c467)
         parse=(bash -n)
         [[ "$profile" != *extglob* ]] || parse=(bash -O extglob -n)
         ;;
       .zprofile)
         bundled="$(print_shell_snippet zsh 2>/dev/null)" || bundled=""
-        old_begin='if [[ -o interactive && -z $DISPLAY' old_sum=df497c8fd8b98e4b1ffaf35a2e852919ea43dc0fd2281c5cc0cd6399d62c2ec7
+        old=('if [[ -o interactive && -z $DISPLAY' 'fi' df497c8fd8b98e4b1ffaf35a2e852919ea43dc0fd2281c5cc0cd6399d62c2ec7
+          'if [[ -o interactive && -z ${DISPLAY:-}' 'fi' 16abe14e248556e868d8ef0505181525755865ae14f538b7722f3ebc606b76e6)
         parse=(zsh -f -n)
         ;;
       config.fish)
         bundled="$(print_shell_snippet fish 2>/dev/null)" || bundled=""
-        old_begin='if status is-login; and status is-interactive; and test -z' old_end=end
-        old_sum=9078abc8f617ff50cffb37934228cd5eb56969a6ae0ab31c6b405e9f01a81014
+        begin='if status is-login; and status is-interactive; and test -z'
+        old=("$begin" end 9078abc8f617ff50cffb37934228cd5eb56969a6ae0ab31c6b405e9f01a81014
+          "$begin" end 1c7ca525df7d64ef561564d9e9be1f0a2feb27b54adaf93afe7d48be7a3f7b4c)
         parse=(fish --no-config -n)
         ;;
     esac
     # Without the shell of the file nothing can tell what stands around an old block.
-    command -v "${parse[0]:-}" >/dev/null 2>&1 || old_begin="" parse=()
+    command -v "${parse[0]:-}" >/dev/null 2>&1 || old=() parse=()
     if [[ -n "$bundled" && "$profile" == *$'\n'"$bundled"$'\n'* ]]; then
       own="${profile//$'\n'"$bundled"$'\n'/$'\n'}"
       profile="${profile//$'\n'"$bundled"$'\n'/$launch}"
@@ -262,16 +265,19 @@ shell_file_has_trigger() {
       return 0
     fi
     # --update leaves an edited ~/.bash_profile alone, and nothing ever changed a pasted zsh or fish block, so a file can still
-    # hold the start block of v1.0.0, v1.0.1, v1.0.2 and v1.1.0 (the same text in all four), pinned above by its hash. Whoever
-    # changes a released block pins the old one here too.
-    rest="$profile"
-    while [[ -n "$old_begin" && "$rest" == *$'\n'"$old_begin"*$'\n'"$old_end"$'\n'* ]]; do
-      rest="$old_begin${rest#*$'\n'"$old_begin"}"
-      block="${rest%%$'\n'"$old_end"$'\n'*}"$'\n'"$old_end"
-      [[ "$(sha256sum <<<"$block")" == "$old_sum"* ]] || continue
-      own="${own//$'\n'"$block"$'\n'/$'\n'}"
-      profile="${profile//$'\n'"$block"$'\n'/$launch}"
-      break
+    # hold an older start block. Each one is pinned above by its first line, last line and hash: first the block of v1.0.0 to
+    # v1.1.0, then that of v1.2.0 to v1.6.2. Whoever changes a released block pins the old one here too.
+    for ((; ${#old[@]} > 0; )); do
+      rest="$profile"
+      while [[ "$rest" == *$'\n'"${old[0]}"*$'\n'"${old[1]}"$'\n'* ]]; do
+        rest="${old[0]}${rest#*$'\n'"${old[0]}"}"
+        block="${rest%%$'\n'"${old[1]}"$'\n'*}"$'\n'"${old[1]}"
+        [[ "$(sha256sum <<<"$block")" == "${old[2]}"* ]] || continue
+        own="${own//$'\n'"$block"$'\n'/$'\n'}"
+        profile="${profile//$'\n'"$block"$'\n'/$launch}"
+        break
+      done
+      old=("${old[@]:3}")
     done
     # fish runs nothing of a file with a syntax error (status 127), wherever the error stands.
     if [[ "${parse[0]:-}" == fish && "$own" != "$profile" ]]; then
