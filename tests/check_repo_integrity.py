@@ -14,6 +14,7 @@ import re
 import shlex
 import subprocess
 import sys
+from urllib.parse import unquote
 
 FROZEN_POLKIT_PATH = "polkit/49-nopasswd.rules"
 FROZEN_POLKIT_SHA256 = "5f0b2207f050dd9f56f748c54cb2956abbc894f5bb85aecc47cdbee230316b2a"
@@ -579,7 +580,7 @@ def check_installed_paths(
         text = doc.read_text(encoding="utf-8")
         images = MARKDOWN_IMAGE_RE.findall(text) + HTML_IMAGE_RE.findall(text)
         for target in dict.fromkeys(MARKDOWN_LINK_RE.findall(text) + images):
-            link_path, _, anchor = target.partition("#")
+            link_path, _, anchor = map(unquote, target.partition("#"))
             if link_path and (
                 link_path.startswith("/") or URL_SCHEME_RE.match(link_path)
                 or (not link_path.endswith(".md") and Path(link_path).name != FROZEN_LICENSE_PATH and target not in images)

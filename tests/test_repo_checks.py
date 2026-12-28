@@ -826,13 +826,15 @@ class RepoIntegrityTests(unittest.TestCase):
             (root / "README.md").write_text(
                 "# lightXDM\nSee [the guide](docs/guide.md#setup), the [LICENSE](LICENSE) and "
                 "[upstream notes](https://example.org/notes.md).\n## Uninstall\n"
-                '<img src="docs/images/tty1-arch.png" width="560">\n',
+                '<img src="docs/images/tty1-arch.png" width="560">\n![Login](docs/images/tty1%20login.png)\n',
                 encoding="utf-8",
             )
             (root / "docs" / "images").mkdir()
             (root / "docs" / "images" / "tty1-arch.png").touch()
+            (root / "docs" / "images" / "tty1 login.png").touch()
             (root / "docs" / "guide.md").write_text(
-                "## Setup\nRead [the README](../README.md#uninstall) before [this guide](guide.md).\n", encoding="utf-8"
+                "## Setup\nRead [the README](../README.md#uninstall) before [the end](guide.md#r%C3%A9sum%C3%A9).\n## Résumé\n",
+                encoding="utf-8",
             )
             (root / "docs" / "development.md").write_text(MODULE_DOCS_WITH_GUIDE, encoding="utf-8")
             proc_ok = _run_integrity(root)
