@@ -4183,6 +4183,21 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# tests/fixtures.sh stops where Bash would find the host's sudo instead of the stand-in. A colon hides it like noexec does.
+# ---------------------------------------------------------------------------
+mkdir -p "$TMP_DIR/no:stand-ins"
+standin_rc=0
+# shellcheck disable=SC2016 # LIGHTXDM_FIXTURES expands inside the child shell
+standin_out="$(env TMPDIR="$TMP_DIR/no:stand-ins" LIGHTXDM_FIXTURES="$REPO_ROOT/tests/fixtures.sh" \
+  bash -c 'source "$LIGHTXDM_FIXTURES"; echo sourced' 2>&1)" || standin_rc=$?
+if [[ $standin_rc -eq 1 && "$standin_out" == "The tests cannot run their stand-ins in $TMP_DIR/no:stand-ins/"*"Set TMPDIR to "* &&
+  "$standin_out" != *sourced* && -z "$(ls -A "$TMP_DIR/no:stand-ins")" ]]; then
+  pass "tests/fixtures.sh stops where its stand-ins cannot run"
+else
+  fail "tests/fixtures.sh stops where its stand-ins cannot run (rc=$standin_rc out=$standin_out)"
+fi
+
+# ---------------------------------------------------------------------------
 # tests/fixtures.sh fails a run that ends before finish_harness, whatever status it ended with
 # ---------------------------------------------------------------------------
 for early_exit in 0 3; do

@@ -395,6 +395,11 @@ link_gpg_stubs() {
   ln -sf -- "$STUB_BIN/gpgconf" "$STUB_BIN/gpg-connect-agent" "$1/"
 }
 export PATH="$STUB_BIN:$PATH"
+# Bash passes over a file on a noexec file system, and a colon splits PATH: a case would reach the host's own sudo.
+if [[ "$(command -v sudo)" != "$STUB_BIN/sudo" ]]; then
+  echo "The tests cannot run their stand-ins in $STUB_BIN. Set TMPDIR to a folder without \":\" on a file system that is not mounted noexec." >&2
+  exit 1
+fi
 export STUB_LOG="$TMP_DIR/stub.log"
 export LOGIN_FILE="$TMP_DIR/login"
 export GNOME_SESSION_TYPE_DEST="$TMP_DIR/gnome-session-type.conf"
