@@ -17,6 +17,8 @@ rm -rf "$doctor_dir"
 mkdir -p "$doctor_home/.config/lightxdm" "$doctor_state" "$doctor_bin" "$doctor_etc/pam.d" "$doctor_etc/lightxdm" "$doctor_etc/systemd/system" "$doctor_etc/getty@tty1.service.d" "$doctor_root/usr/bin" "$doctor_root/usr/lib/security"
 
 ln -sf "$STUB_BIN/stat" "$doctor_bin/stat"
+# In a chroot the installed findmnt tells that this system has not booted, and --doctor leaves out the kernel check.
+ln -sf "$STUB_BIN/findmnt" "$doctor_bin/findmnt"
 cat >"$doctor_bin/id" <<'EOF'
 #!/bin/sh
 case "${1:-}" in
