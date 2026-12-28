@@ -237,6 +237,10 @@ status_set_no_update_path "$status_cmd_dir/bin:$STUB_BIN:$status_pkg_bin:$status
 status_pkg_no_update_path="$status_no_update_path"
 status_set_no_update_path "$status_cmd_dir/bin:$STUB_BIN:$PATH" "$status_cmd_dir/nolxu_bin"
 printf -v status_install_cmd 'bash %q --update' "$REPO_ROOT/install.sh"
+# A login file that the package has replaced: its row names the update command.
+printf '# packaged login\n' >"$status_cmd_dir/replaced_login"
+printf '# login before lightXDM\n' >"$status_cmd_dir/replaced_login.lightxdm.bak"
+: >"$status_cmd_dir/replaced_login.pacnew"
 for status_update_case in "with-update|$status_cmd_dir/update_bin:$status_no_update_path|lightxdm-update" \
   "without-update|$status_no_update_path|$status_install_cmd" \
   "packaged-with-update|$status_cmd_dir/update_bin:$status_pkg_no_update_path|lightxdm-update" \
@@ -249,18 +253,20 @@ for status_update_case in "with-update|$status_cmd_dir/update_bin:$status_no_upd
       USER=statususer \
       PATH="$status_update_path" \
       STATUS_SUDO_LOG="$status_sudo_log" \
-      LOGIN_FILE="$status_cmd_dir/active_login" \
+      LOGIN_FILE="$status_cmd_dir/replaced_login" \
       GNOME_SESSION_TYPE_DEST="$status_cmd_dir/state/gnome-session-type.conf" \
       PAM_KEYRING_STATE="$status_cmd_dir/state/pam-keyring" \
       PAM_LOGIN_BASE_STATE="$status_cmd_dir/state/pam-login-base" \
       DM_STATE_FILE="$status_cmd_dir/state/disabled-display-managers" \
       AUTOLOGIN_DROPIN_DIR="$status_cmd_dir/getty.d" \
+      STUB_PACMAN_OWNER=util-linux \
+      STUB_PACMAN_BACKUP="$status_cmd_dir/replaced_login [unmodified]" \
       bash "$REPO_ROOT/install.sh" --status 2>&1
   )"
   status_update_rc=$?
   set -e
   if [[ $status_update_rc -ne 0 ||
-    "$status_update_out" != *"PAM pacnew: $status_cmd_dir/active_login.pacnew waiting"*"(run $status_update_expect"*"--pam-only --take-pacnew --dry-run)"* ]]; then
+    "$status_update_out" != *"PAM pacnew: $status_cmd_dir/replaced_login.pacnew waiting; $status_cmd_dir/replaced_login looks package-replaced (run $status_update_expect)"* ]]; then
     status_cmd_report+=" [pacnew $status_update_name: rc=$status_update_rc, out=$status_update_out]"
   fi
   if [[ "$status_update_name" == *without-update && "$status_update_out" == *"run lightxdm-update"* ]]; then
@@ -554,7 +560,7 @@ for status_refuse_case in \
   status_refuse_cmd="${status_refuse_args:+$CMD_INSTALL $status_refuse_args}"
   status_refuse_cmd="${status_refuse_cmd:-lightxdm-update}"
   for status_refuse_text in "waiting; $status_cmd_dir/pacnew_login looks package-replaced (run $status_refuse_cmd)" \
-    "looks package-replaced (run $status_refuse_cmd)" "waiting (run $status_refuse_cmd after taking it over unchanged, or preview "; do
+    "looks package-replaced (run $status_refuse_cmd)" "waiting (merge carefully without dropping lightXDM PAM lines, or preview "; do
     # With keyring unlock off, --status reports a replaced file only while the .pacnew is there.
     [[ "$status_refuse_name" != "switch, keyring off" || "$status_refuse_text" != looks* ]] || continue
     status_refuse_file="$status_cmd_dir/pacnew_login.pacnew" status_refuse_backup="unmodified"
@@ -587,7 +593,7 @@ for status_refuse_case in "no desktop saved||" "switch|de=xfce|de=i3 update=0" "
   [[ -z "$status_refuse_pending" ]] || printf '%s\n' "${status_refuse_pending// /$'\n'}" >"$status_cmd_dir/refuse_state/lightxdm/install-pending"
   for status_refuse_text in ".pacnew waiting; $status_cmd_dir/pacnew_login looks package-replaced ($status_second_for: run lightxdm-update)" \
     " looks package-replaced ($status_second_for: run lightxdm-update)" \
-    ".pacnew waiting ($status_second_for: run lightxdm-update after taking it over unchanged, or preview automatic takeover with: $CMD_INSTALL --pam-only --take-pacnew --dry-run)"; do
+    ".pacnew waiting ($status_second_for: merge carefully without dropping lightXDM PAM lines, or preview automatic takeover with: $CMD_INSTALL --pam-only --take-pacnew --dry-run)"; do
     status_refuse_backup="unmodified"
     printf '# packaged login.pacnew\n' >"$status_cmd_dir/pacnew_login.pacnew"
     case "$status_refuse_text" in

@@ -1232,7 +1232,7 @@ status_print_prose() {
     else
       local pacnew_de_arg=""
       [[ -n "$de" ]] || pacnew_de_arg=" --de ${pending_de:-<id>}"
-      printf 'PAM pacnew: %s.pacnew waiting (%srun %s after taking it over unchanged, or preview automatic takeover with: %s %s)\n' "$LOGIN_FILE" "$pacnew_for" "$pacnew_update_cmd" "$(script_cmd install.sh)" "$(take_pacnew_preview_opts "$pacnew_de_arg")"
+      printf 'PAM pacnew: %s.pacnew waiting (%smerge carefully without dropping lightXDM PAM lines, or preview automatic takeover with: %s %s)\n' "$LOGIN_FILE" "$pacnew_for" "$(script_cmd install.sh)" "$(take_pacnew_preview_opts "$pacnew_de_arg")"
     fi
   fi
   local rollback_copy="${LOGIN_FILE}.lightxdm-pre-pacnew" rollback_dir="${LOGIN_FILE%/*}" rollback_prev
