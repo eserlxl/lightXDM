@@ -4938,23 +4938,24 @@ for fx_link_row in "zsh|.zprofile|.zprofile" "zsh|zdot|zdot/.zprofile" \
   fi
 done
 
-# --fix leaves a linked ~/.bash_profile that starts the desktop and puts its own file in place of one that starts nothing.
-reset_fix_fixture i3
-mv -- "$fix_home/.bash_profile" "$fix_home/linked-profile"
-ln -s linked-profile "$fix_home/.bash_profile"
-fx_rc=0
-fx_out="$(FAKE_SHELL=/usr/bin/bash run_fix_cmd --fix 2>&1)" || fx_rc=$?
-if [[ $fx_rc -ne 0 || ! -L "$fix_home/.bash_profile" || "$fx_out" == *"Recovering lightXDM home session"* ]]; then
-  fix_ok=0
-  fix_report+=" linked-bash rc=$fx_rc out=[$fx_out];"
-fi
-printf 'echo hello\n' >"$fix_home/linked-profile"
-fx_rc=0
-fx_out="$(FAKE_SHELL=/usr/bin/bash run_fix_cmd --fix 2>&1)" || fx_rc=$?
-if [[ $fx_rc -ne 0 || -L "$fix_home/.bash_profile" || "$fx_out" != *"Recovering lightXDM home session"* ]]; then
-  fix_ok=0
-  fix_report+=" linked-bash-nothing rc=$fx_rc out=[$fx_out];"
-fi
+# --fix leaves a linked ~/.bash_profile that starts the desktop, and puts its own file in place of one that starts nothing or
+# only a desktop of the other kind.
+for fx_line in "" 'exec startx' 'echo hello' 'exec ~/.wayland-session'; do
+  reset_fix_fixture i3
+  mv -- "$fix_home/.bash_profile" "$fix_home/linked-profile"
+  [[ -z "$fx_line" ]] || printf '%s\n' "$fx_line" >"$fix_home/linked-profile"
+  ln -s linked-profile "$fix_home/.bash_profile"
+  fx_plan="$(FAKE_SHELL=/usr/bin/bash run_fix_cmd --fix --dry-run 2>&1)" || fx_plan="failed: $fx_plan"
+  fx_rc=0 fx_got=replaced
+  fx_out="$(FAKE_SHELL=/usr/bin/bash run_fix_cmd --fix 2>&1)" || fx_rc=$?
+  [[ ! -L "$fix_home/.bash_profile" || "$fx_plan$fx_out" == *"Recovering lightXDM home session"* ]] || fx_got=kept
+  [[ "$fx_got" == kept || ( "$fx_plan" == *"Recovering lightXDM home session"* && -L "$fix_home/.bash_profile.lightxdm-edited" ) ]] || fx_got="lost [$fx_plan]"
+  case "$fx_line" in "" | *startx) fx_want=kept ;; *) fx_want=replaced ;; esac
+  if [[ $fx_rc -ne 0 || "$fx_got" != "$fx_want" ]]; then
+    fix_ok=0
+    fix_report+=" linked-bash[$fx_line] $fx_got rc=$fx_rc out=[$fx_out];"
+  fi
+done
 
 reset_fix_fixture i3
 fx_rc=0

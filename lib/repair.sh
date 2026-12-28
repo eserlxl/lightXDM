@@ -547,7 +547,14 @@ fix_inspect_launch_triggers() {
     return 1
   fi
   case "$SHELL_HOOK_STATUS_KIND" in
-    bash) [[ "$SHELL_HOOK_STATUS_STATE" == @(configured|custom) ]] || need_home_recover=1 ;;
+    bash)
+      case "$SHELL_HOOK_STATUS_STATE" in
+        configured) ;;
+        # A linked ~/.bash_profile stays only while it starts this desktop.
+        custom) ! own_start_block_note "$target_de" "$expected_mode" "" >/dev/null || need_home_recover=1 ;;
+        *) need_home_recover=1 ;;
+      esac
+      ;;
     unknown)
       local trigger_rc=0
       if [[ -L "$HOME/.bash_profile" ]]; then
