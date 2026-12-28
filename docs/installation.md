@@ -206,7 +206,7 @@ session    [success=1 default=ignore] pam_succeed_if.so quiet user != <owner>
 session    optional   pam_env.so readenv=0 user_readenv=0 conffile=/etc/lightxdm/gnome-session-type.conf
 ```
 
-The first two lines after the comment skip the environment setting for other TTYs or users. `/etc/lightxdm/gnome-session-type.conf` sets `XDG_SESSION_TYPE DEFAULT=wayland` for the owner's TTY1 login, including with `--no-keyring`. Other accounts can install their own launchers. Only the machine login owner can configure this PAM block. If you rename that account, run `bash install.sh --login-mode <password|preset-user|autologin>` again with the mode you use: it puts the new name into the block and into the TTY1 login.
+The first two lines after the comment skip the environment setting for other TTYs or users. `/etc/lightxdm/gnome-session-type.conf` sets `XDG_SESSION_TYPE DEFAULT=wayland` for the owner's TTY1 login, including with `--no-keyring`. Other accounts can install their own launchers. Only the machine login owner can configure this PAM block. If you rename that account, run `bash install.sh --login-mode <password|preset-user|autologin>` again with the mode you use, and with `--no-keyring` for the first two if you chose that: it puts the new name into the block and into the TTY1 login.
 
 For GNOME, the owner's `--update` leaves your edits to `/etc/lightxdm/gnome-session-type.conf` alone if the file is regular and readable. It replaces a symlink or a file only root can read and puts back a missing file. To replace your edits with the shipped settings, run `bash install.sh --pam-only --de gnome --no-keyring`. It first saves the edited file as `/etc/lightxdm/gnome-session-type.conf.lightxdm-edited`, keeping earlier copies as numbered backups.
 
