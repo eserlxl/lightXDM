@@ -3965,9 +3965,25 @@ EOF
   done
 
   # 4c. --update keeps a ~/.bash_profile of the user's own. One whose start block never runs what starts the saved desktop
-  # gets no promise, neither from the owner nor for a second account; one that runs it does.
-  local own_owner="" own_command=""
+  # gets no promise, neither from the owner nor for a second account; one that runs it does. Without ~/.xinitrc, only a
+  # login file that names another one keeps its promise.
+  local own_owner="" own_command="" own_want=""
   mv -- "$h/.bash_profile" "$root/kept-bash-profile"
+  mv -- "$h/.xinitrc" "$root/removed-xinitrc"
+  # shellcheck disable=SC2016 # the literal line of the user
+  for own_command in 'exec startx -- -keeptty' 'exec startx "$HOME/.config/x11/xinitrc" -- -keeptty' \
+    $'exec startx \\\n  "$HOME/.config/x11/xinitrc"' 'exec xinit ~/.config/x11/xinitrc' \
+    'export XINITRC="$HOME/.config/x11/xinitrc" && exec startx'; do
+    printf '[[ -z $DISPLAY && $XDG_VTNR -eq 1 ]] && %s\n' "$own_command" >"$h/.bash_profile"
+    run_uls "$h" "$h/.config" "$h/.local/state" "$with_startx" "$owner_file" /bin/bash --update
+    own_want="- i3 will auto-start on TTY1 for testuser"
+    [[ "$own_command" == *x11/xinitrc* ]] || own_want="- i3 will not auto-start on TTY1 for testuser because ~/.xinitrc is missing"
+    if [[ $rc -ne 0 || "$out" != *"$own_want"* ]]; then
+      echo "own Bash start line '$own_command' without ~/.xinitrc misreported by an update (rc=$rc, out=$out)"
+      return 1
+    fi
+  done
+  mv -- "$root/removed-xinitrc" "$h/.xinitrc"
   for own_owner in "$owner_file" "$other_owner_file"; do
     # shellcheck disable=SC2088,SC2016 # the literal line of the user
     for own_command in startx 'xinit ~/.xinitrc' '~/.wayland-session'; do

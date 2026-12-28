@@ -1578,8 +1578,9 @@ lightXDM install complete!
 $wl_remedy to start $de on TTY1, then $test_summary_after_then.
 EOF
       fi
-    # startx runs the file that XINITRC names, where there is one.
-    elif [[ "${UPDATE_RUN:-0}" == 1 && $is_wayland -eq 0 && ! -e "$HOME/.xinitrc" && ! -f "${XINITRC:-}" ]]; then
+    # startx runs the file that XINITRC names, where there is one, and the user's login file can name another.
+    elif [[ "${UPDATE_RUN:-0}" == 1 && $is_wayland -eq 0 && ! -e "$HOME/.xinitrc" && ! -f "${XINITRC:-}" ]] &&
+      ! grep -Eqs "(startx|xinit)[[:blank:]]+[\\\"'\$~/.]|XINITRC[=[:blank:]]" "$SHELL_HOOK_STATUS_PATH"; then
       cat <<EOF
 
 lightXDM install complete!
@@ -1713,8 +1714,7 @@ apply_install() {
     completed_steps+=("$install_step")
   fi
   local shell_hook_configured=0
-  local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_PATH=""
-  local SHELL_HOOK_STATUS_DISPLAY=""
+  local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_DISPLAY=""
   inspect_shell_hook_status "$real_user"
   login_shell="$SHELL_HOOK_STATUS_LOGIN_SHELL"
   local main_mode=x11
@@ -2497,7 +2497,8 @@ install_main() {
   local login_mode="" picture=""
   local dotfile_updates=""
   local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--gpg-replace-pinentry] [--dry-run]] [--autostart-delay <seconds|off> [--dry-run]] [--crash-window <seconds|default> [--dry-run]] [--session-journal <on|off> [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--resume-autostart [--dry-run]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|preset-user|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring] [--picture <tux|arch>]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json] | --verify-session --sync-env [--dry-run]] [--session-log] [--no-keyring] [--autologin|--password-login [--picture <tux|arch>]] [--update [--dry-run] [--non-interactive] [--dotfile-updates <diff|accept|dismiss|interactive>]] [--pam-only [--take-pacnew]] [--set-owner <user> [--dry-run]]"
-  local login_shell="" shell_profile="" shell_hint="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
+  local login_shell="" shell_profile="" shell_hint=""
+  local SHELL_HOOK_STATUS_PATH="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
   local mode_rc=0 mode_dispatch=0 saved_args=() update_dotfile_action=""
   local -a mode_cmd=()
 

@@ -1758,11 +1758,12 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
   `SC2154`/`SC2034` directives.
 - **Shared variables:** `install_main` declares all of them: the option and mode locals, `seen_opts`,
   `real_user`, `template`, `is_wayland`, `session_dotfile`, `manual_start`, `login_shell`,
-  `shell_profile`, `shell_hint`, `SHELL_HOOK_STATUS_STATE`, `SHELL_HOOK_STATUS_TEXT`, `mode_rc`,
-  `mode_dispatch`, `saved_args`, `update_dotfile_action` and `mode_cmd`. No phase or helper may declare
-  one of them `local`; each declares only its own scratch variables.
-  - `login_shell`, `shell_profile`, `shell_hint`, `SHELL_HOOK_STATUS_STATE` and
-    `SHELL_HOOK_STATUS_TEXT` belong to `install_main` because `apply_install` writes them and
+  `shell_profile`, `shell_hint`, `SHELL_HOOK_STATUS_PATH`, `SHELL_HOOK_STATUS_STATE`,
+  `SHELL_HOOK_STATUS_TEXT`, `mode_rc`, `mode_dispatch`, `saved_args`, `update_dotfile_action` and
+  `mode_cmd`. No phase or helper may declare one of them `local`; each declares only its own scratch
+  variables.
+  - `login_shell`, `shell_profile`, `shell_hint`, `SHELL_HOOK_STATUS_PATH`, `SHELL_HOOK_STATUS_STATE`
+    and `SHELL_HOOK_STATUS_TEXT` belong to `install_main` because `apply_install` writes them and
     `print_install_summary` reads them.
   - `install_step` and `completed_steps` are globals because the `EXIT` trap of `apply_install` runs
     after the locals are gone. `RECORDED_PACKAGES` is a global that `lib/desktops.sh` fills.
@@ -1829,7 +1830,8 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
   Change them all together. In `~/.bash_profile`, also behind a link, the summary compares only the text between
   `_lightxdm_record_attempt` and the `unset` after it, the same since v1.2.0, because `--update` leaves an older
   start block in a file with lines of the user. It suggests `--recover` for a dangling Bash profile link and for a
-  missing `~/.xinitrc`, the latter also beside a start line of the user's own, unless `XINITRC` names a file.
+  missing `~/.xinitrc`, the latter also beside a start line of the user's own, unless `XINITRC` names a file or the login
+  file mentions `XINITRC` or a path behind `startx` or `xinit`.
 
 #### Fenced-block helpers
 
