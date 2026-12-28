@@ -3684,6 +3684,9 @@ check_rt_status "symlink-target" "$rt_st_sym_target_dir" 0
 check_rt_status "dangling-target" "$rt_st_dangling_dir" 0
 check_rt_status "dir-target" "$rt_st_dir_target" 0
 check_rt_status "relative-path" "relative_runtime_dir" 0
+mkdir -m 700 "$rt_st_valid"$'\n'"extra"
+printf -v rt_st_now '%(%s)T' -1
+printf '%s\n%s\n' "$((rt_st_now - 3))" "$rt_st_now" >"$rt_st_valid"$'\n'"extra/lightxdm-startx-attempts"
 check_rt_status "newline-path" "$rt_st_valid"$'\n'"extra" 0
 if [[ $EUID -eq 0 ]]; then
   rt_st_other="$rt_st_dir/runtime_other_owner"

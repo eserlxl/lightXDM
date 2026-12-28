@@ -271,7 +271,8 @@ set +e
 output="$(update_run "$update_home" --update --dry-run)"
 status=$?
 set -e
-if [[ $status -ne 0 || "$output" == *"keyring lines are missing"* ]]; then
+if [[ $status -ne 0 || "$output" == *"keyring lines are missing"* ||
+  "$output" != *"Updating with the saved choices: --de i3 --no-packages --dry-run"* ]]; then
   record_ok=0
   record_report+=" [gnome record with its lines: status=$status, output=$output]"
 fi

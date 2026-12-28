@@ -2852,7 +2852,7 @@ else
   rm -f -- "$old_dir/login" "$old_dir"/login.*.bak*
   printf %b "$old_stock" >"$old_dir/login.lightxdm.bak"
   printf %b "$old_stock$old_keyring" >"$old_dir/login.lightxde.bak.1751000000"
-  printf %b "$old_stock" >"$old_dir/login"
+  printf %b "$old_stock$old_keyring" >"$old_dir/login"
   # shellcheck disable=SC2016  # expand inside the child shell
   env LOGIN_FILE="$old_dir/login" bash -c 'source "$1/install.sh" && configure_pam xfce' bash "$REPO_ROOT" >/dev/null 2>&1 || true
   if [[ -f "$old_dir/login.lightxde.bak.1751000000" ]] && cmp -s "$old_dir/login.lightxdm.bak" "$old_dir/login.expected"; then

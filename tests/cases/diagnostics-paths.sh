@@ -4399,7 +4399,10 @@ check_rt_diag_unsafe "symlink-target" "$rt_diag_sym_target_dir" "$rt_diag_sym_ta
 check_rt_diag_unsafe "dangling-target" "$rt_diag_dangling_dir" "$rt_diag_dangling_dir/lightxdm-startx-attempts"
 check_rt_diag_unsafe "dir-target" "$rt_diag_dir_target" "$rt_diag_dir_target/lightxdm-startx-attempts"
 check_rt_diag_unsafe "relative-path" "relative_runtime_dir" ""
-check_rt_diag_unsafe "newline-path" "$rt_diag_valid"$'\n'"extra" "$rt_diag_valid/lightxdm-startx-attempts"
+mkdir -m 700 "$rt_diag_valid"$'\n'"extra"
+printf -v rt_diag_now '%(%s)T' -1
+printf '%s\n%s\n' "$((rt_diag_now - 2))" "$rt_diag_now" >"$rt_diag_valid"$'\n'"extra/lightxdm-startx-attempts"
+check_rt_diag_unsafe "newline-path" "$rt_diag_valid"$'\n'"extra" "$rt_diag_valid"$'\n'"extra/lightxdm-startx-attempts"
 if [[ $EUID -eq 0 ]]; then
   rt_diag_other="$rt_diag_dir/runtime_other_owner"
   mkdir -m 700 "$rt_diag_other"

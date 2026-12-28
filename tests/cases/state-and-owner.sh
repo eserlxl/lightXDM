@@ -2140,10 +2140,11 @@ check_enable_autologin_atomic() {
   rm -rf "$work_dir"
   mkdir -p "$work_dir/getty.d" "$work_dir/pam.d"
   printf '%s\n' '#%PAM-1.0' >"$work_dir/pam.d/login"
-  printf 'existing-dropin\n' >"$work_dir/getty.d/lightxdm-autologin.conf"
   # shellcheck disable=SC2016  # systemd expands $TERM.
   printf '%s\n' '[Service]' 'ExecStart=' 'ExecStart=-/usr/bin/agetty --autologin olduser --noclear %I $TERM' >"$work_dir/legacy"
   cp "$work_dir/legacy" "$work_dir/getty.d/override.conf"
+  # lightXDM's own drop-in: an edited one is saved first, and that save would fail before the publish.
+  cp "$work_dir/legacy" "$work_dir/getty.d/lightxdm-autologin.conf"
   set +e
   auto_fail_out="$(
     env PATH="$atomic_dir/fail_bin:$atomic_dir/priv/bin:$PATH" \
@@ -2156,8 +2157,8 @@ check_enable_autologin_atomic() {
   set -e
   auto_temps="$(find "$work_dir/getty.d" -maxdepth 1 -name '.lightxdm-autologin.conf.*' | tr '\n' ' ')"
   if [[ $auto_fail_rc -ne 1 || "$auto_fail_out" == *"Usage:"* || "$auto_fail_out" == *"does not exist"* ||
-    "$(cat "$work_dir/getty.d/lightxdm-autologin.conf")" != "existing-dropin" ||
-    -n "$auto_temps" ]] || ! cmp -s "$work_dir/legacy" "$work_dir/getty.d/override.conf"; then
+    -n "$auto_temps" ]] || ! cmp -s "$work_dir/legacy" "$work_dir/getty.d/override.conf" ||
+    ! cmp -s "$work_dir/legacy" "$work_dir/getty.d/lightxdm-autologin.conf"; then
     atomic_autologin_report+=" [$label mv-fail: rc=$auto_fail_rc, temps=$auto_temps, out=$auto_fail_out]"
   fi
 

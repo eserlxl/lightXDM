@@ -2201,7 +2201,8 @@ if [[ $EUID -ne 0 ]]; then
   doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
   chmod 755 "$doctor_etc/getty@tty1.service.d"
   chmod 644 "$doctor_etc/pam.d/login" "$doctor_etc/lightxdm/pam-keyring" "$doctor_etc/lightxdm/gnome-session-type.conf"
-  if [[ $doc_rc -ne 0 || "$doc_out" != *"unknown (needs root)"* || "$doc_out" == *"Permission denied"* ]]; then
+  if [[ $doc_rc -ne 0 || -e "$doctor_dir/sudo.log" ||
+    "$doc_out" != *"unknown (needs root)"* || "$doc_out" == *"Permission denied"* ]]; then
     doctor_ok=0
     doctor_report+=" unreadable-root-soft rc=$doc_rc out=[$doc_out];"
   fi
@@ -2312,7 +2313,7 @@ PY
   doc_rc=0
   doc_js_auto="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_auto2.err")" || doc_rc=$?
   chmod 644 "$doctor_etc/pam.d/login"
-  if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_auto2.err" ]] ||
+  if [[ $doc_rc -ne 0 || -e "$doctor_dir/sudo.log" || -s "$doctor_dir/doc_js_auto2.err" ]] ||
     ! JSON_OUT="$doc_js_auto" PYTHONDONTWRITEBYTECODE=1 python3 -B - "$doctor_etc" <<'PY'
 import json, os, sys
 etc = sys.argv[1]
@@ -2825,6 +2826,13 @@ then
   doctor_report+=" pam-pwless-fprintd rc=$doc_rc js_rc=$doc_js_rc err=$(cat "$doctor_dir/doc_pwless_a.err") out=[$doc_out] js=[$doc_js_pwless];"
 fi
 rm -f "$doctor_dir/doc_pwless_a.err"
+# The same rule in the login file itself
+sed -i '1a auth sufficient pam_fprintd.so' "$doctor_etc/pam.d/login"
+doc_out="$(run_doctor_cmd --doctor 2>&1)" || :
+if [[ "$doc_out" != *"PAM password-less login: WARN ($doctor_etc/pam.d/login: pam_fprintd.so "* ]]; then
+  doctor_ok=0
+  doctor_report+=" pam-pwless-login-itself out=[$doc_out];"
+fi
 
 # (b) optional pam_fprintd.so cannot finish login alone: no warning row
 reset_doctor_gnome_fixture
@@ -3239,6 +3247,7 @@ if [[ $doc_rc -ne 1 || "$doc_out" != *"PAM login: FAIL"* || "$doc_out" != *"brok
 fi
 
 # Combining --doctor with other options exits 1 (except --json)
+reset_doctor_gnome_fixture
 for combo in "--doctor --dry-run" "--status --doctor" "--doctor --preflight" "--doctor --json --dry-run" "--doctor --json --de i3" "--doctor --preflight --json"; do
   doc_rc=0
   read -r -a combo_args <<<"$combo"
