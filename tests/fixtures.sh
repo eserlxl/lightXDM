@@ -174,6 +174,11 @@ elif [[ "${1:-}" == -Qg ]]; then
   [[ "${1:-}" != -- ]] || shift
   [[ " ${STUB_PACMAN_GROUPS:-} " == *" ${1:-} "* ]] || exit 1
   exit 0
+elif [[ "$*" == "-Qdq -- xorg-server" ]]; then
+  # The installed name of an X server that is only a dependency (STUB_PACMAN_X_DEPENDENCY).
+  [[ -n "${STUB_PACMAN_X_DEPENDENCY:-}" ]] || exit 1
+  echo "$STUB_PACMAN_X_DEPENDENCY"
+  exit 0
 elif [[ "${1:-}" == -Sp ]]; then
   # Like pacman -Sp --print-format %n: print each target, or the members of a group in
   # STUB_PACMAN_GROUP_MEMBERS ("i3=i3-wm,i3lock ..."; "i3=" when every member is up to date).

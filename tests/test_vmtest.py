@@ -564,7 +564,7 @@ def _multiuser_guest(answers=None):
 
 def _lightdm_guest(answers=None):
     """Return the stand-in guest of run_vm() for xfce+lightdm; answers replace single replies."""
-    state = {"enabled": False, "recorded": False}
+    state = {"enabled": False, "recorded": False, "brought": False}
 
     def change(**changes):
         def reply(cmd, stdin):
@@ -574,9 +574,12 @@ def _lightdm_guest(answers=None):
 
     return _LaneGuest({
         "systemctl enable lightdm.service": change(enabled=True),
+        "pacman -D --asdeps xorg-server": change(brought=True),
         "systemctl is-enabled lightdm.service":
             lambda cmd, stdin: (0, "enabled\n", "") if state["enabled"] else (1, "disabled\n", ""),
-        _as_user("--de xfce"): change(enabled=False, recorded=True),
+        _as_user("--de xfce"): change(enabled=False, recorded=True, brought=False),
+        "pacman -Rsp ":
+            lambda cmd, stdin: (0, "lightdm-gtk-greeter\nlightdm\n" + "xorg-server\n" * state["brought"], ""),
         "sudo bash uninstall.sh'": change(enabled=True, recorded=False),
         "readlink -f /etc/systemd/system/display-manager.service": (0, "/etc/systemd/system/lightdm.service\n", ""),
         "grep -Fxq lightdm.service /etc/lightxdm/disabled-display-managers":
@@ -3229,7 +3232,8 @@ class MainModeOrchestrationTests(unittest.TestCase):
             return (rc, json.dumps({"sessions": report["sessions"] * 2}), err)
 
         guests = {"gnome+package": lambda: _package_guest("gnome"), "xfce+custom": lambda: _custom_guest("custom"),
-                  "budgie+uwsm": lambda: _custom_guest("uwsm"), "xfce+multiuser": _multiuser_guest}
+                  "budgie+uwsm": lambda: _custom_guest("uwsm"), "xfce+multiuser": _multiuser_guest,
+                  "xfce+lightdm": _lightdm_guest}
 
         package, util_linux = (f"pacman -U --noconfirm /root/{name}.pkg.tar.zst" for name in ("lightxdm", "util-linux"))
         # The turns of lightxdm-update: the user's changes, the hand edit, the merge, the hand edit after it. The PAM
@@ -3300,6 +3304,8 @@ class MainModeOrchestrationTests(unittest.TestCase):
             ("gnome+package", session_sum, says("changed  -\n"), [3], put_back),
             ("gnome+package", "pacman -R ", failed, [], removal),
             ("gnome+package", "pacman -R ", without("run sudo lightxdm-uninstall"), [], removal),
+            ("xfce+lightdm", "pacman -Rsp ", says("lightdm-gtk-greeter\nlightdm\nxorg-server\n"), [],
+             "removing LightDM would leave xorg-server installed"),
             ("xfce+custom", "--list-sessions'", failed, [], listed),
             ("xfce+custom", "--list-sessions --json'", failed, [], ready),
             ("xfce+custom", "--list-sessions --json'", session(ready=False), [], ready),
@@ -3719,10 +3725,11 @@ class MainModeOrchestrationTests(unittest.TestCase):
         steps, fails = self._run_lane("xfce+lightdm", _lightdm_guest())
         self.assertEqual(fails, [])
         self.assertIn("systemctl enable lightdm.service", steps)
+        self._assert_order(steps, ["pacman -D --asdeps xorg-server", "--de xfce", "pacman -Rsp ", "login1"])
         self.assertTrue(any("uninstall.sh" in step for step in steps))
         self.assertTrue(os.path.isfile(os.path.join(vmtest.RUN, "uninstall.log")))
         with open(vmtest.RESULT, encoding="utf-8") as f:
-            self.assertEqual(f.read().splitlines()[-1], "DONE pass=14 fail=0")
+            self.assertEqual(f.read().splitlines()[-1], "DONE pass=16 fail=0")
 
         call_order = []
         relogin_ssh_cmds = []

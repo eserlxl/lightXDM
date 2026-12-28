@@ -38,7 +38,7 @@ while IFS='|' read -r tty1_state tty1_rc tty1_problem tty1_advice; do
   status=0
   output="$(env -u SHELLOPTS -u SUDO_USER "${tty1_env[@]}" bash "$REPO_ROOT/install.sh" --dry-run --de i3 2>&1)" || status=$?
   if [[ "$(cat "$TMP_DIR/tty1-check.log")" == 'is-enabled getty@tty1.service' ]] &&
-    ! grep -Eq '^(sudo |pacman |systemctl (disable|enable|daemon-reload))' "$STUB_LOG" &&
+    ! grep -Eq '^(sudo |pacman -[^Q]|systemctl (disable|enable|daemon-reload))' "$STUB_LOG" &&
     { [[ -n "$tty1_problem" && $status -eq 1 && ! -s "$STUB_LOG" && "$output" == *"$tty1_problem"* &&
          "$output" == *"$tty1_advice"* && "$output" != *'Desktop:'* ]] ||
       [[ -z "$tty1_problem" && $status -eq 0 && "$output" == *'Desktop: i3'* ]]; }; then

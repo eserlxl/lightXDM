@@ -249,6 +249,9 @@ preview_install() {
     printf 'Packages:\n'
     list_packages "$de" "$no_keyring" || return 1
   fi
+  if [[ $no_packages -eq 0 ]]; then
+    keep_x_server "$(list_packages "$de")" 1
+  fi
   if [[ "$install_login" == --password-login ]]; then
     configure_password_login "$de" "$real_user" "$keyring" "$no_keyring" 1 "$picture" || return 1
   elif [[ $no_keyring -eq 1 ]]; then

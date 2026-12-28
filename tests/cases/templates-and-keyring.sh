@@ -1294,7 +1294,7 @@ for dr_de in xfce plasma gnome custom-x11 custom-wayland custom-gnome custom-kwa
     "$dr_home_tree" == "$(find "$dr_preview_home" -printf '%P %y %m %l\n' | sort)" ]] &&
     diff -r "$dr_case/home-before" "$dr_preview_home" >/dev/null &&
     diff -r "$dr_case/system-before" "$dr_case/preview-system" >/dev/null &&
-    ! grep -Eq '^(sudo |pacman |systemctl (disable|enable|daemon-reload))' "$STUB_LOG"; then
+    ! grep -Eq '^(sudo |pacman -[^Q]|systemctl (disable|enable|daemon-reload))' "$STUB_LOG"; then
     pass "--dry-run --de $dr_de leaves HOME, PAM and display-manager state untouched without sudo"
   else
     fail "--dry-run --de $dr_de changed inputs or failed (status=$dr_status, out=$dr_out, err=$(cat "$dr_case/preview.err"), log=$(cat "$STUB_LOG"))"
@@ -1549,7 +1549,7 @@ if [[ $dr_skip_status -eq 0 && "$dr_skip_out" == *'Packages: skipped (--no-packa
   "$dr_skip_out" == *'pam_env.so readenv=0 user_readenv=0'* &&
   "$dr_skip_out" == *'TTY1 autologin: enable for testuser'* &&
   "$dr_skip_out" != *pam_gnome_keyring.so* ]] &&
-  ! grep -Eq '^(sudo |pacman |systemctl (disable|enable|daemon-reload))' "$STUB_LOG" &&
+  ! grep -Eq '^(sudo |pacman -[^Q]|systemctl (disable|enable|daemon-reload))' "$STUB_LOG" &&
   diff -r "$dr_case/home-before" "$dr_preview_home" >/dev/null &&
   diff -r "$dr_case/system-before" "$dr_case/preview-system" >/dev/null; then
   pass "GNOME dry-run respects skip flags and autologin while retaining its session-type block"
@@ -1572,7 +1572,7 @@ if [[ $EUID -ne 0 ]]; then
   if [[ $dr_private_status -eq 0 && "$dr_private_out" == *'unknown (needs root)'* &&
     "$dr_private_out" == *'existing records: unknown (needs root)'* &&
     "$dr_private_out" != *pam_gnome_keyring.so* ]] &&
-    ! grep -Eq '^(sudo |pacman |systemctl (disable|enable|daemon-reload))' "$STUB_LOG" &&
+    ! grep -Eq '^(sudo |pacman -[^Q]|systemctl (disable|enable|daemon-reload))' "$STUB_LOG" &&
     diff -r "$dr_case/system-before" "$dr_case/preview-system" >/dev/null; then
     pass "--dry-run reports unreadable PAM and display-manager records as unknown without sudo"
   else
@@ -1594,7 +1594,7 @@ if [[ $EUID -ne 0 ]]; then
   chmod 755 "$dr_case/dm_priv"
   rm -rf "$dr_case/dm_priv"
   if [[ $dr_dir_private_status -eq 0 && "$dr_dir_private_out" == *'existing records: unknown (needs root)'* ]] &&
-    ! grep -Eq '^(sudo |pacman |systemctl (disable|enable|daemon-reload))' "$STUB_LOG" &&
+    ! grep -Eq '^(sudo |pacman -[^Q]|systemctl (disable|enable|daemon-reload))' "$STUB_LOG" &&
     diff -r "$dr_case/system-before" "$dr_case/preview-system" >/dev/null; then
     pass "--dry-run reports display-manager records in unsearchable parent dir as unknown without sudo"
   else

@@ -203,11 +203,29 @@ resolve_package_groups() {
   fi
 }
 
+# Keep the X server that the package list $1 needs. SDDM, LightDM and LXDM bring it as a dependency, and pacman -Rs
+# would take it away with the display manager that lightXDM has turned off. $2=1 only prints what would happen.
+keep_x_server() {
+  local preview="${2:-0}" x_server=""
+  if grep -qx 'xorg-server' <<<"$1"; then
+    x_server="$(pacman -Qdq -- xorg-server 2>/dev/null)" || :  # the installed name: xorg-server or its provider
+  fi
+  [[ -n "$x_server" ]] || return 0
+  if [[ "$preview" -eq 1 ]]; then
+    printf 'Would mark %s as explicitly installed, so that it stays when you remove an unused display manager\n' "$x_server"
+    return 0
+  fi
+  log "Marking $x_server as explicitly installed, so that it stays when you remove an unused display manager."
+  sudo pacman -D --asexplicit -- "$x_server" ||
+    log "WARNING: Could not mark $x_server. Run this before you remove a display manager: sudo pacman -D --asexplicit $x_server"
+}
+
 # Install required packages
 install_packages() {
   local de="${1:-}" pkg_output pkgs=()
   pkg_output="$(list_packages "$@")" || exit 1
   mapfile -t pkgs <<<"$pkg_output"
+  keep_x_server "$pkg_output"
   if [[ "${UPDATE_RUN:-0}" == 1 ]]; then
     update_packages "$de" "${pkgs[@]}"
     return

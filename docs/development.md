@@ -1343,9 +1343,9 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
   `--no-keyring` update.
 - `resolve_package_groups` rewrites the caller's array named in `$1` through the nameref `targets`
   (callers pass `todo` and `added`).
-- **Privileges:** only `install_packages` and `update_packages` run `sudo`
-  (`sudo pacman -S --needed --noconfirm`), on live runs after `install_main` authenticated. All other
-  functions are read-only. The menus return 2 on Quit and 1 on EOF or error.
+- **Privileges:** only `install_packages` and `update_packages` (`sudo pacman -S --needed --noconfirm`)
+  and `keep_x_server` (`sudo pacman -D --asexplicit`) run `sudo`, on live runs after `install_main`
+  authenticated. All other functions are read-only. The menus return 2 on Quit and 1 on EOF or error.
 
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
@@ -1358,7 +1358,8 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
 | `list_packages` | `install_packages`, `update_packages` (`lib/desktops.sh`), `preview_install` and `run_install_mode` (`install.sh`, `--list-packages`), `tests/run.sh`, `tests/qemu-arch.sh`, `tests/cases/cli.sh`, `tests/cases/sessions.sh`, `tests/cases/templates-and-keyring.sh`, `tests/cases/update-and-pam-only.sh`, `tests/cases/state-and-owner.sh` | None (calls `log` in `lib/common.sh`) |
 | `pacman_sync_db_stale` | `install_packages`, `update_packages`, `run_preflight_checks` (`lib/preflight.sh`) | Reads `PACMAN_DB_DIR` |
 | `resolve_package_groups` | `install_packages`, `update_package_plan` | Reads and writes caller array via nameref `targets` (`$1`); calls `check_package_dependencies` |
-| `install_packages` | `apply_install` (`install.sh`), `tests/run.sh`, `tests/docker-arch.sh`, `tests/cases/sessions.sh`, `tests/cases/templates-and-keyring.sh`, `tests/cases/update-and-pam-only.sh`, `tests/cases/uninstall.sh` (`tests/run.sh`, `tests/cases/{login,sessions,uninstall}.sh` also override after sourcing `install.sh`) | Reads `UPDATE_RUN`; writes `RECORDED_PACKAGES`; calls `list_packages`, `update_packages`, `check_package_dependencies`, `resolve_package_groups`, `pacman_sync_db_stale`, `log` (`lib/common.sh`) |
+| `keep_x_server` | `install_packages`, `preview_install` (`install.sh`, preview) | None (calls `log` in `lib/common.sh`) |
+| `install_packages` | `apply_install` (`install.sh`), `tests/run.sh`, `tests/docker-arch.sh`, `tests/cases/sessions.sh`, `tests/cases/templates-and-keyring.sh`, `tests/cases/update-and-pam-only.sh`, `tests/cases/uninstall.sh` (`tests/run.sh`, `tests/cases/{login,sessions,uninstall}.sh` also override after sourcing `install.sh`) | Reads `UPDATE_RUN`; writes `RECORDED_PACKAGES`; calls `list_packages`, `keep_x_server`, `update_packages`, `check_package_dependencies`, `resolve_package_groups`, `pacman_sync_db_stale`, `log` (`lib/common.sh`) |
 | `update_package_plan` | `update_packages` (`lib/desktops.sh`), `preview_install` (`install.sh`), `tests/cases/state-and-owner.sh` | None directly (reads `HOME`/`XDG_STATE_HOME` via `install_choices_file`; calls `install_choices_file` and `install_choices_readable` in `lib/choices.sh`, `check_package_dependencies`, `resolve_package_groups`) |
 | `update_packages` | `install_packages` | Reads and writes `RECORDED_PACKAGES`; calls `update_package_plan`, `list_packages`, `pacman_sync_db_stale`, `install_choices_file` and `install_choices_readable` (`lib/choices.sh`), `log` (`lib/common.sh`) |
 

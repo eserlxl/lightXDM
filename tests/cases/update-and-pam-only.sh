@@ -1066,7 +1066,7 @@ pkg_run() {
   # shellcheck disable=SC2016  # expand inside the child shell
   env HOME="$pkg_home" STUB_LOG="$pkg_stub_log" STUB_PACMAN_MISSING="${2-gvfs-afc xfce4 gnome-keyring}" STUB_PACMAN_GROUPS="xfce4" \
     bash -c 'source "$1/install.sh" || exit 1; [[ "$2" == install ]] || UPDATE_RUN=1
-      pacman() { [[ "$1" != -S ]] && command pacman "$@"; }  # -S needs root, so it must run through sudo
+      pacman() { [[ "$1" != -[SD] ]] && command pacman "$@"; }  # -S and -D need root, so they must run through sudo
       install_packages xfce && save_install_choices xfce 0 "" "" "${RECORDED_PACKAGES[@]}"' _ "$REPO_ROOT" "$1" 2>&1
 }
 pkg_report=""
@@ -1243,6 +1243,35 @@ if [[ -z "$pkg_report" ]]; then
   pass "install.sh --update installs only packages a newer lightXDM adds, preserves saved keyring package choices, and reads unterminated install-choices lines"
 else
   fail "install.sh --update packages:$pkg_report"
+fi
+
+# SDDM, LightDM and LXDM bring the X server as a dependency. An install and an update mark it by its installed name, so
+# that it stays when such a display manager goes, and continue when that fails. A preview only announces it. An X server
+# that the user installed stays as it is.
+pkg_x_report=""
+printf 'de=xfce\nno_packages=0\npackages=%s\n' "$pkg_all" >"$pkg_choices"
+pkg_log="$(pkg_run install "")" || pkg_x_report+=" [install: $pkg_log]"
+! grep -q '^pacman -D' "$pkg_stub_log" || pkg_x_report+=" [marked an X server the user installed: $(cat "$pkg_stub_log")]"
+pkg_log="$(STUB_PACMAN_X_DEPENDENCY=xorg-server pkg_run install "")" || pkg_x_report+=" [install: $pkg_log]"
+grep -Fqx -- "pacman -D --asexplicit -- xorg-server" "$pkg_stub_log" ||
+  pkg_x_report+=" [install did not mark it: log=$(cat "$pkg_stub_log"), out=$pkg_log]"
+pkg_log="$(STUB_PACMAN_X_DEPENDENCY=xlibre-xserver STUB_PACMAN_EXIT=1 pkg_run update "")" ||
+  pkg_x_report+=" [update stopped when it could not mark it: $pkg_log]"
+if ! grep -Fqx -- "pacman -D --asexplicit -- xlibre-xserver" "$pkg_stub_log" ||
+  [[ "$pkg_log" != *"WARNING: Could not mark xlibre-xserver."*"sudo pacman -D --asexplicit xlibre-xserver"* ]]; then
+  pkg_x_report+=" [update that cannot mark it: log=$(cat "$pkg_stub_log"), out=$pkg_log]"
+fi
+: >"$pkg_stub_log"
+pkg_log="$(env -u SHELLOPTS -u SUDO_USER HOME="$pkg_home" STUB_LOG="$pkg_stub_log" STUB_PACMAN_X_DEPENDENCY=xorg-server \
+  LOGIN_FILE="$update_login" PAM_KEYRING_STATE="$update_record" PAM_LOGIN_BASE_STATE="$update_base" \
+  bash "$REPO_ROOT/install.sh" --update --dry-run 2>&1)" || pkg_x_report+=" [preview failed: $pkg_log]"
+if [[ "$pkg_log" != *"Would mark xorg-server as explicitly installed"* ]] || grep -q '^pacman -D' "$pkg_stub_log"; then
+  pkg_x_report+=" [preview: log=$(cat "$pkg_stub_log"), out=$pkg_log]"
+fi
+if [[ -z "$pkg_x_report" ]]; then
+  pass "an install and an update keep the X server that only a display manager brought"
+else
+  fail "X server that only a display manager brought:$pkg_x_report"
 fi
 
 # install_packages on pacman failure logs the -Syu hint when the sync database is stale, and omits it when fresh
