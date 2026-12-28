@@ -803,7 +803,7 @@ env PATH="$dm_safe_dir/bin:$STUB_BIN:$PATH" DM_STATE_FILE="$dm_safe_dir/state3/d
   DISPLAY_MANAGER_LINK="$dm_safe_dir/no-link" bash -c 'umask 077 && source "$1/install.sh" && disable_display_managers' \
   _ "$REPO_ROOT" >/dev/null 2>&1 || dm_safe_report+=" [state3 run failed]"
 # shellcheck disable=SC2016
-dm_sym_idle="$(env PATH="$dm_safe_dir/bin:$STUB_BIN:$PATH" STUB_NONE_ENABLED=1 \
+dm_sym_idle="$(env PATH="$dm_safe_dir/bin:$STUB_BIN:$PATH" SYSTEMD_RUN_DIR="$dm_safe_dir" STUB_NONE_ENABLED=1 \
   DM_STATE_FILE="$dm_safe_dir/state4/disabled-display-managers" DISPLAY_MANAGER_LINK="$dm_safe_dir/no-link" \
   bash -c 'source "$1/install.sh" && display_manager_disabled=0 && disable_display_managers >/dev/null 2>&1 &&
     printf "%s" "$display_manager_disabled"' _ "$REPO_ROOT")" || dm_safe_report+=" [state4 idle failed]"
