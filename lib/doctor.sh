@@ -550,6 +550,10 @@ doctor_check_boot() {
       printf -v diag_msg '%s — %s' "$dm_unit_what" "$dm_unit_fix"
       diag_record_check "$json_mode" "Display managers" "fail" "$diag_msg"
       issues=$((issues + 1))
+    elif [[ ${#enabled_dms[@]} -gt 0 && $installed_any -eq 0 && -z "$DIAG_OWNER_SCOPE" ]]; then
+      # Right before the first install, and after the uninstall that gave it back: --preflight's words, and no command.
+      printf -v diag_msg '%s enabled (install will disable cleanly; uninstall restores)' "${enabled_dms[*]}"
+      diag_record_check "$json_mode" "Display managers" "info" "$diag_msg" "$diag_msg"
     elif [[ ${#enabled_dms[@]} -gt 0 ]]; then
       local dm_disable_units="" dm_relink="" dm_relink_unit dm_relink_target=""
       printf -v dm_disable_units '%s.service ' "${enabled_dms[@]}"
@@ -566,7 +570,8 @@ doctor_check_boot() {
         # A manual disable now would leave the unit out of the record that the install writes for uninstall.sh.
         printf -v diag_msg '%s enabled — the install that Install state says to re-run disables each enabled display manager and records it for uninstall.sh' "${enabled_dms[*]}"
       else
-        printf -v diag_msg '%s enabled — disable with: sudo systemctl disable %s%s' "${enabled_dms[*]}" "${dm_disable_units% }" "$dm_relink"
+        # So would one while no desktop is recorded.
+        printf -v diag_msg '%s enabled — disable with: %s --de <id>%s (the install records each one for uninstall.sh)' "${enabled_dms[*]}" "$install_cmd" "$home_wait"
       fi
       diag_record_check "$json_mode" "Display managers" "fail" "$diag_msg"
       issues=$((issues + 1))

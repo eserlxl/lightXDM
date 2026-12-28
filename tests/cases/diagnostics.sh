@@ -217,6 +217,28 @@ if [[ $doc_rc -ne 1 || "$doc_out" != *"Install state: FAIL"* || "$doc_out" != *"
   doctor_report+=" fresh-uninstalled rc=$doc_rc out=[$doc_out];"
 fi
 
+# With a display manager enabled, as before the first install or after an uninstall: named as --preflight does, no failure
+# more and no command, because uninstall.sh gives back only what an install has recorded. For a second account of a
+# computer that runs lightXDM it is a failure, and an install is what records it.
+doc_verdict="${doc_out##*$'\n'}"
+doc_rc=0 doc_js_rc=0
+doc_out="$(MACHINE_OWNER_FILE="$doctor_dir/no-owner" FAKE_LIGHTDM_STATE=enabled run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+doc_js_dm_fresh="$(MACHINE_OWNER_FILE="$doctor_dir/no-owner" FAKE_LIGHTDM_STATE=enabled run_doctor_cmd --doctor --json 2>&1)" || doc_js_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *$'\nDisplay managers: lightdm enabled (install will disable cleanly; uninstall restores)\n'* ||
+  "${doc_out##*$'\n'}" != "$doc_verdict" || $doc_js_rc -ne 1 ||
+  "$doc_js_dm_fresh" != *'"name": "Display managers", "status": "info", "detail": "lightdm enabled (install will disable cleanly; uninstall restores)"'* ]]; then
+  doctor_ok=0
+  doctor_report+=" fresh-dm rc=$doc_rc/$doc_js_rc out=[$doc_out] json=[$doc_js_dm_fresh];"
+fi
+printf '4242\n' >"$doctor_dir/other-owner"
+doc_rc=0
+doc_out="$(MACHINE_OWNER_FILE="$doctor_dir/other-owner" FAKE_LIGHTDM_STATE=enabled run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Display managers: FAIL (lightdm enabled — disable with: $CMD_INSTALL --de <id> (the install records each one for uninstall.sh) — owner-managed: "* ]]; then
+  doctor_ok=0
+  doctor_report+=" second-account-dm rc=$doc_rc out=[$doc_out];"
+fi
+rm -f -- "$doctor_dir/other-owner"
+
 # Healthy GNOME Wayland install
 reset_doctor_gnome_fixture
 doc_rc=0
@@ -1725,7 +1747,7 @@ fi
 rm -rf -- "${doctor_dir:?}/opt" "${doctor_dir:?}/opt-1.2"
 
 # An enabled lightdm with no state file: --fix records the unit for uninstall.sh, so the hint names it;
-# without a saved desktop --fix cannot run, so only the hand command is offered
+# without a saved desktop --fix cannot run, so the hint names the install, which records it as well
 reset_doctor_gnome_fixture
 doc_rc=0
 doc_out="$(FAKE_LIGHTDM_STATE=enabled run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
@@ -1737,31 +1759,23 @@ fi
 printf 'no_packages=1\n' >"$doctor_state/lightxdm/install-choices"
 doc_rc=0
 doc_out="$(FAKE_LIGHTDM_STATE=enabled run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
-if [[ $doc_rc -ne 1 || "$doc_out" != *"Display managers: FAIL (lightdm enabled — disable with: sudo systemctl disable lightdm.service)"* ]]; then
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Display managers: FAIL (lightdm enabled — disable with: $CMD_INSTALL --de <id> (the install records each one for uninstall.sh))"* ]]; then
   doctor_ok=0
-  doctor_report+=" no-de-dm-hand-hint rc=$doc_rc out=[$doc_out];"
+  doctor_report+=" no-de-dm-install-hint rc=$doc_rc out=[$doc_out];"
 fi
 # An enabled sddm.service whose unit file is linked in from outside the unit path (systemctl enable /path for a WantedBy=
-# unit, no display-manager.service): the hand command links it back after the disable, with a saved desktop or not.
-for doc_dm_case in de no-de; do
-  reset_doctor_gnome_fixture
-  mkdir -p "$doctor_dir/opt"
-  printf '[Service]\nExecStart=/usr/bin/sddm --patched\n[Install]\nWantedBy=graphical.target\n' >"$doctor_dir/opt/sddm.service"
-  ln -s -- "$doctor_dir/opt/sddm.service" "$doctor_etc/systemd/system/sddm.service"
-  doc_dm_want="sudo systemctl disable sddm.service && sudo systemctl link -- $doctor_dir/opt/sddm.service"
-  if [[ "$doc_dm_case" == de ]]; then
-    doc_dm_want="disable with: $CMD_INSTALL --fix (or: $doc_dm_want)"
-  else
-    printf 'no_packages=1\n' >"$doctor_state/lightxdm/install-choices"
-    doc_dm_want="disable with: $doc_dm_want"
-  fi
-  doc_rc=0
-  doc_out="$(SYSTEMD_UNIT_DIRS="$doctor_etc/systemd/system" FAKE_SDDM_STATE=enabled run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
-  if [[ $doc_rc -ne 1 || "$doc_out" != *"Display managers: FAIL (sddm enabled — $doc_dm_want)"* ]]; then
-    doctor_ok=0
-    doctor_report+=" linked-dm-hand-hint-$doc_dm_case rc=$doc_rc out=[$doc_out];"
-  fi
-done
+# unit, no display-manager.service): the hand command links it back after the disable.
+reset_doctor_gnome_fixture
+mkdir -p "$doctor_dir/opt"
+printf '[Service]\nExecStart=/usr/bin/sddm --patched\n[Install]\nWantedBy=graphical.target\n' >"$doctor_dir/opt/sddm.service"
+ln -s -- "$doctor_dir/opt/sddm.service" "$doctor_etc/systemd/system/sddm.service"
+doc_dm_want="sudo systemctl disable sddm.service && sudo systemctl link -- $doctor_dir/opt/sddm.service"
+doc_rc=0
+doc_out="$(SYSTEMD_UNIT_DIRS="$doctor_etc/systemd/system" FAKE_SDDM_STATE=enabled run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+if [[ $doc_rc -ne 1 || "$doc_out" != *"Display managers: FAIL (sddm enabled — disable with: $CMD_INSTALL --fix (or: $doc_dm_want))"* ]]; then
+  doctor_ok=0
+  doctor_report+=" linked-dm-hand-hint rc=$doc_rc out=[$doc_out];"
+fi
 rm -rf -- "${doctor_dir:?}/opt"
 
 # A non-empty regular display-manager.service is a unit of its own that graphical.target starts next to TTY1: the
