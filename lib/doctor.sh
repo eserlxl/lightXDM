@@ -1325,7 +1325,7 @@ doctor_check_choices() {
   fi
   if [[ $pending_present -eq 1 ]]; then
     if [[ "$pending_update" == 1 ]]; then
-      printf -v diag_msg '%s did not finish — re-run it%s' "$update_cmd" "$home_wait"
+      printf -v diag_msg '%s did not finish — re-run it%s (if it still runs in another window, wait for it)' "$update_cmd" "$home_wait"
     elif [[ -n "$pending_de" ]]; then
       local pending_cmd="" pending_keep="" saved_cmd=""
       pending_cmd="$(install_de_command "$install_cmd" "$pending_de")"

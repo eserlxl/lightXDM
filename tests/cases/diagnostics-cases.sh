@@ -2113,7 +2113,7 @@ PY
 
   # 3. Healthy xfce install with update=1 pending marker reports Install state FAIL naming the update command.
   printf 'de=xfce\nupdate=1\nstarted=1700000003\n' >"$pending"
-  want_detail="$update_cmd did not finish — re-run it"
+  want_detail="$update_cmd did not finish — re-run it (if it still runs in another window, wait for it)"
   doc_rc=0 js_rc=0
   doc_out="$(run_dip --doctor 2>&1)" || doc_rc=$?
   doc_js="$(run_dip --doctor --json 2>"$err_file")" || js_rc=$?
