@@ -3716,8 +3716,11 @@ if [[ $uw_def_rc -ne 0 || $uw_gen_rc -ne 0 || $uw_quo_rc -ne 1 || "$uw_quo_out" 
 fi
 
 # Each option of uwsm start that takes a value keeps it from being read as the target: arguments, then the missing command.
+# A variable as the target is the user's own choice, on one line or two; a missing program behind it cannot be named.
+# shellcheck disable=SC2016  # the start script expands them
 for uw_opt_case in '-g 60 -- bash|' '-g 60 -e -D Hyprland bash|' '-U run bash|' '-eD Name bash|' '-aetTFonC Note bash|' '-DSwayN bash|' \
-  '-g 60 -- missing-wm|missing-wm' '-tFg -1 missing-wm|missing-wm'; do
+  '-- "$session"|' '"${session}.desktop"|' $'-- \\\n  $session|' '-- `cat my-wm`|' \
+  '-g 60 -- missing-wm|missing-wm' '-tFg -1 missing-wm|missing-wm' $'-- \\\n  missing-wm|missing-wm'; do
   printf '%s\n' '#!/bin/bash' "exec uwsm start ${uw_opt_case%|*}" >"$uw_wrap_dir/tmpl/.wayland-session-uwopt"
   uw_rc=0
   uw_opt_out="$(uw_csc "$uw_wrap_dir/tmpl/.wayland-session-uwopt")" || uw_rc=$?
