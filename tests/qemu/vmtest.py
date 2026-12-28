@@ -1431,9 +1431,10 @@ def run_vm(port_lock):
         if MODE == "lightdm":
             rc, out, err = ssh("systemctl enable lightdm.service")
             check("lightdm.service enabled before install", rc == 0, (out + err).strip())
-            # As on a machine where only LightDM brought the X server.
-            rc, out, err = ssh("pacman -D --asdeps xorg-server")
-            check("xorg-server is only a dependency before install", rc == 0, (out + err).strip())
+            if SESSION_TYPE == "x11":
+                # As on a machine where only LightDM brought the X server.
+                rc, out, err = ssh("pacman -D --asdeps xorg-server")
+                check("xorg-server is only a dependency before install", rc == 0, (out + err).strip())
         if MODE in LOGIN_SHELLS and not prepare_login_shell():
             return 0
         if MODE == "gpg" and not prepare_gpg():
@@ -1480,9 +1481,10 @@ def run_vm(port_lock):
             check("install.sh disabled lightdm.service", out.strip() == "disabled", (out + err).strip())
             rc, _, err = ssh("grep -Fxq lightdm.service /etc/lightxdm/disabled-display-managers")
             check("install.sh recorded lightdm.service", rc == 0, err.strip())
-            _, out, err = ssh("pacman -Rsp --print-format %n lightdm-gtk-greeter lightdm")
-            check("removing LightDM would leave xorg-server installed",
-                  "lightdm" in out.split() and "xorg-server" not in out.split(), (out + err).strip())
+            if SESSION_TYPE == "x11":
+                _, out, err = ssh("pacman -Rsp --print-format %n lightdm-gtk-greeter lightdm")
+                check("removing LightDM would leave xorg-server installed",
+                      "lightdm" in out.split() and "xorg-server" not in out.split(), (out + err).strip())
         if autologin:
             rc, out, err = ssh(f"bash /home/{USER}/lightXDM/enable-autologin.sh --status")
             check(f"enable-autologin.sh --status reports enabled for {USER}",

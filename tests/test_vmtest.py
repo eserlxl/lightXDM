@@ -562,9 +562,11 @@ def _multiuser_guest(answers=None):
     return guest
 
 
-def _lightdm_guest(answers=None):
-    """Return the stand-in guest of run_vm() for xfce+lightdm; answers replace single replies."""
+def _lightdm_guest(answers=None, desktop="xfce"):
+    """Return the stand-in guest of run_vm() for <desktop>+lightdm; answers replace single replies."""
     state = {"enabled": False, "recorded": False, "brought": False}
+    # Only the install of an X11 desktop keeps the X server.
+    kept = {"brought": False} if vmtest.DESKTOPS[desktop][0] == "x11" else {}
 
     def change(**changes):
         def reply(cmd, stdin):
@@ -577,7 +579,7 @@ def _lightdm_guest(answers=None):
         "pacman -D --asdeps xorg-server": change(brought=True),
         "systemctl is-enabled lightdm.service":
             lambda cmd, stdin: (0, "enabled\n", "") if state["enabled"] else (1, "disabled\n", ""),
-        _as_user("--de xfce"): change(enabled=False, recorded=True, brought=False),
+        _as_user(f"--de {desktop}"): change(enabled=False, recorded=True, **kept),
         "pacman -Rsp ":
             lambda cmd, stdin: (0, "lightdm-gtk-greeter\nlightdm\n" + "xorg-server\n" * state["brought"], ""),
         "sudo bash uninstall.sh'": change(enabled=True, recorded=False),
@@ -3730,6 +3732,10 @@ class MainModeOrchestrationTests(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(vmtest.RUN, "uninstall.log")))
         with open(vmtest.RESULT, encoding="utf-8") as f:
             self.assertEqual(f.read().splitlines()[-1], "DONE pass=16 fail=0")
+        steps, fails = self._run_lane("plasma+lightdm", _lightdm_guest(desktop="plasma"))
+        self.assertEqual(fails, [])
+        # A Wayland desktop does not need the X server that LightDM brought.
+        self.assertFalse([step for step in steps if "xorg-server" in step or "pacman -Rsp" in step])
 
         call_order = []
         relogin_ssh_cmds = []
