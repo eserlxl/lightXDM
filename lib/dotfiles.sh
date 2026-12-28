@@ -17,7 +17,11 @@ save_edited_dotfile_copy() {
     return 0
   fi
   log "Saving edited $target to $edited"
-  cp -P --preserve=mode,timestamps -- "$target" "$edited" || { rm -f -- "$edited"; return 1; }
+  if ! cp -P --preserve=mode,timestamps -- "$target" "$edited"; then
+    # When the file is gone, another run saved and removed it first, and the copy is that run's.
+    [[ ! -e "$target" && ! -L "$target" ]] || rm -f -- "$edited"
+    return 1
+  fi
 }
 
 # Back up a pre-existing dotfile once, or save post-install user edits before overwriting
@@ -816,6 +820,7 @@ run_dotfile_updates() {
     fi
     # Removing the pending copy needs its directory writable, so the preview stops where the live run does.
     check_dotfile_dir_writable "$target" || return 1
+    save_edited_pending_dotfile "$is_preview" "$target" || return 1
     if [[ $is_preview -eq 1 ]]; then
       printf 'Would dismiss %s (keeping %s unchanged)\n' "$new_file" "$target"
       return 0

@@ -4657,25 +4657,56 @@ if [[ $du_priv_rc -ne 0 || "$du_priv_out" != *"(mode 700)"* || "$(stat -c %a "$d
   du_report+=" [accept-private rc=$du_priv_rc out=$du_priv_out]"
 fi
 
-# Dismiss --dry-run and live dismiss
+# Dismiss --dry-run and live dismiss. People merge into the waiting file: one with text of their own is saved first, and
+# stays when that fails.
 printf '# custom bp\n' >"$du_case/home/.bash_profile"
-printf '# new bp\n' >"$du_case/home/.bash_profile.lightxdm-new"
+du_dis_new="$du_case/home/.bash_profile.lightxdm-new"
+printf '# new bp\n' >"$du_dis_new"
+mkdir -p "$du_case/nocp_bin"
+printf '#!/bin/sh\nexit 1\n' >"$du_case/nocp_bin/cp"
+chmod +x "$du_case/nocp_bin/cp"
 set +e
 du_dis_dry_out="$(run_du_cmd --dotfile-updates dismiss --dry-run 2>&1)"
 du_dis_dry_rc=$?
 set -e
-if [[ $du_dis_dry_rc -ne 0 || "$du_dis_dry_out" != *"Would dismiss $du_case/home/.bash_profile.lightxdm-new"* ||
-  ! -f "$du_case/home/.bash_profile.lightxdm-new" ]]; then
+if [[ $du_dis_dry_rc -ne 0 || "$du_dis_dry_out" != *"Would dismiss $du_dis_new"* ||
+  "$du_dis_dry_out" != *"Save edited $du_dis_new to $du_dis_new.lightxdm-edited"* || -e "$du_dis_new.lightxdm-edited" ||
+  ! -f "$du_dis_new" ]]; then
   du_ok=0
   du_report+=" [dismiss-dry rc=$du_dis_dry_rc out=$du_dis_dry_out]"
 fi
+
+du_dis_rc=0
+du_dis_out="$(PATH="$du_case/nocp_bin:$PATH" run_du_cmd --dotfile-updates dismiss 2>&1)" || du_dis_rc=$?
+if [[ $du_dis_rc -eq 0 || ! -f "$du_dis_new" || "$(<"$du_dis_new")" != '# new bp' || -e "$du_dis_new.lightxdm-edited" ||
+  "$du_dis_out" != *"could not save your own text in $du_dis_new; it stays as it was."* ]]; then
+  du_ok=0
+  du_report+=" [dismiss-unsaved rc=$du_dis_rc out=$du_dis_out]"
+fi
+
+# A second dismiss at the same moment finds the file saved and removed: that copy stays.
+cat >"$du_case/nocp_bin/cp" <<'EOF'
+#!/bin/sh
+for arg; do from=$to to=$arg; done
+/usr/bin/cp -- "$from" "$to" && /usr/bin/rm -- "$from"
+exit 1
+EOF
+du_dis_rc=0
+du_dis_out="$(PATH="$du_case/nocp_bin:$PATH" run_du_cmd --dotfile-updates dismiss 2>&1)" || du_dis_rc=$?
+if [[ $du_dis_rc -eq 0 || -e "$du_dis_new" || ! -f "$du_dis_new.lightxdm-edited" ||
+  "$(<"$du_dis_new.lightxdm-edited")" != '# new bp' ]]; then
+  du_ok=0
+  du_report+=" [dismiss-twice rc=$du_dis_rc out=$du_dis_out]"
+fi
+rm -f -- "$du_dis_new.lightxdm-edited"
+printf '# new bp\n' >"$du_dis_new"
 
 set +e
 du_dis_out="$(run_du_cmd --dotfile-updates dismiss 2>&1)"
 du_dis_rc=$?
 set -e
-if [[ $du_dis_rc -ne 0 || -e "$du_case/home/.bash_profile.lightxdm-new" ||
-  "$(cat "$du_case/home/.bash_profile")" != "# custom bp" ]]; then
+if [[ $du_dis_rc -ne 0 || -e "$du_dis_new" || ! -f "$du_dis_new.lightxdm-edited" ||
+  "$(<"$du_dis_new.lightxdm-edited")" != '# new bp' || "$(cat "$du_case/home/.bash_profile")" != "# custom bp" ]]; then
   du_ok=0
   du_report+=" [dismiss-live rc=$du_dis_rc out=$du_dis_out]"
 fi
@@ -4709,6 +4740,7 @@ if [[ $du_int_rc -ne 0 ||
   "$(cat "$du_case/home/.bash_profile")" != "# bp v2" ||
   -e "$du_case/home/.bash_profile.lightxdm-new" ||
   -e "$du_case/home/.wayland-session.lightxdm-new" ||
+  "$(tail -n 1 "$du_case/home/.wayland-session.lightxdm-new.lightxdm-edited" 2>&1)" != 'exec sway' ||
   -e "$du_case/home/.wayland-session" ||
   ! -f "$du_case/home/.gpg-agent-gnome.lightxdm-new" ||
   ! -f "$du_case/home/.config/autostart/lightxdm-gpg-agent-tty.desktop.lightxdm-new" ]]; then
@@ -5007,7 +5039,7 @@ if [[ $du_rc -ne 1 || -e "$du_upd_diff/.local/state/lightxdm/install-pending" ||
   du_report+=" [failed launcher diff after update rc=$du_rc out=$du_out]"
 fi
 
-# (b) --update --dotfile-updates dismiss keeps the edited file and removes .lightxdm-new
+# (b) --update --dotfile-updates dismiss keeps the edited file and removes .lightxdm-new, without a copy of a template
 du_upd_b="$du_upd_root/home_b"
 setup_du_upd_home "$du_upd_b"
 cp "$du_upd_b/.xinitrc" "$du_upd_b/xinitrc.before"
@@ -5015,7 +5047,8 @@ set +e
 du_upd_b_out="$(run_du_upd_cmd "$du_upd_b" "$du_upd_root/ok_bin" --update --dotfile-updates dismiss 2>&1)"
 du_upd_b_rc=$?
 set -e
-if [[ $du_upd_b_rc -ne 0 || -e "$du_upd_b/.xinitrc.lightxdm-new" || -e "$du_upd_b/.xinitrc.lightxdm-edited" ]] ||
+if [[ $du_upd_b_rc -ne 0 || -e "$du_upd_b/.xinitrc.lightxdm-new" || -e "$du_upd_b/.xinitrc.lightxdm-edited" ||
+  -e "$du_upd_b/.xinitrc.lightxdm-new.lightxdm-edited" ]] ||
   ! cmp -s "$du_upd_b/.xinitrc" "$du_upd_b/xinitrc.before"; then
   du_ok=0
   du_report+=" [update-dismiss rc=$du_upd_b_rc out=$du_upd_b_out]"
