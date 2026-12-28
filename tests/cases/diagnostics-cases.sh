@@ -650,6 +650,16 @@ EOF
     return 1
   fi
 
+  # A start line of the user's own that never starts this desktop.
+  reset_fix_nc_fixture
+  printf 'exec ~/.wayland-session\n' >"$home/.bash_profile"
+  rc=0
+  out="$(run_fix_nc_doctor xfce 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"never runs startx, which starts xfce; restore lightXDM's with: $CMD_INSTALL --recover --de xfce (it keeps the present file beside the new one))"* ]]; then
+    echo "own start line $case_label failed (rc=$rc): $out"
+    return 1
+  fi
+
   if [[ $EUID -ne 0 ]]; then
     reset_fix_nc_fixture
     mkdir -p "$root/xauth"

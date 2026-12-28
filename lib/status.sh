@@ -555,6 +555,27 @@ shell_hook_link_remedy() {
     "$install_cmd" "$SHELL_HOOK_STATUS_KIND" "$install_cmd" "$SHELL_HOOK_STATUS_KIND"
 }
 
+# Print what to do about a start block of the user's own that never runs what starts the chosen desktop $1 ($2: wayland or x11),
+# such as "exec startx" beside a Wayland desktop; $3 brings back ~/.bash_profile. Fails for every other file; lightXDM's own
+# blocks name both commands.
+own_start_block_note() {
+  local runs=startx names='startx|xinit' remedy
+  # shellcheck disable=SC2088 # literal home-relative display path for user instructions
+  [[ "$2" != wayland ]] || { runs='~/.wayland-session'; names='[.]wayland-session'; }
+  [[ "$SHELL_HOOK_STATUS_STATE" == @(configured|custom) ]] || return 1
+  # When a zshenv file sets ZDOTDIR, zsh reads another file than this one.
+  [[ "$SHELL_HOOK_STATUS_KIND" != zsh ]] || ! unseen_zdotdir_note >/dev/null || return 1
+  # A comment runs nothing. A # with a quote behind it can stand inside a text, so what follows it counts.
+  LC_ALL=C sed -En -e '/^[[:blank:]]*#/d' -e "s/[[:blank:]]#[^\"']*\$//" -e "/$names/q1" "$SHELL_HOOK_STATUS_PATH" || return 1
+  if [[ "$SHELL_HOOK_STATUS_KIND" == bash ]]; then
+    remedy="restore lightXDM's with: $3 (it keeps the present file beside the new one)"
+  else
+    remedy="$(shell_hook_link_remedy)" ||
+      remedy="remove that block, then run '$(script_cmd install.sh) --setup-shell $SHELL_HOOK_STATUS_KIND'"
+  fi
+  printf 'your own start block there never runs %s, which starts %s; %s\n' "$runs" "$1" "$remedy"
+}
+
 # Return 0 when managed shell hook file $2 contains the current block for shell $1 (zsh|fish).
 managed_shell_hook_is_current() {
   local shell_kind="$1" target="$2" expected="" actual="" line="" inside=0

@@ -613,6 +613,43 @@ for doc_ambiguous in "zsh|~/.zprofile — remove your own TTY1 start block there
     doctor_report+=" ambiguous-${doc_ambiguous%%|*} rc=$doc_rc out=[$doc_out];"
   fi
 done
+# One that never runs what starts the saved desktop is named with the way to lightXDM's block, for each shell and behind a link: the
+# login would start another desktop or none. What a comment names is not run, but a # inside quotes starts none. Without a saved
+# desktop there is nothing to compare.
+for doc_own in 'gnome|zsh||exec startx|~/.wayland-session' 'gnome|fish||# exec ~/.wayland-session\nexec startx|~/.wayland-session' \
+  'gnome|bash||exec startx|~/.wayland-session' 'gnome|zsh|link|exec startx|~/.wayland-session' \
+  'gnome|bash|link|exec startx|~/.wayland-session' 'xfce|zsh||exec ~/.wayland-session # startx is for TTY2|startx' \
+  'gnome|zsh||exec ~/.wayland-session|' 'gnome|bash|link|exec ~/.wayland-session|' 'xfce|fish||echo " # X "; exec startx|' '|zsh||exec ~/.wayland-session|'; do
+  IFS='|' read -r doc_own_de doc_own_shell doc_own_link doc_own_lines doc_own_runs <<<"$doc_own"
+  reset_doctor_gnome_fixture
+  mkdir -p "$doctor_home/.config/fish"
+  printf 'de=%s\nno_packages=1\n' "$doc_own_de" >"$doctor_state/lightxdm/install-choices"
+  [[ -n "$doc_own_de" ]] || rm -f -- "$doctor_state/lightxdm/install-choices"
+  case "$doc_own_shell" in
+    bash) doc_own_rel=.bash_profile ;;
+    zsh) doc_own_rel=.zprofile ;;
+    fish) doc_own_rel=.config/fish/config.fish ;;
+  esac
+  rm -f -- "$doctor_home/$doc_own_rel"
+  [[ -z "$doc_own_link" ]] || ln -s -- "$doctor_home/linked-login-file" "$doctor_home/$doc_own_rel"
+  printf '%b\n' "$doc_own_lines" >"$doctor_home/$doc_own_rel"
+  case "$doc_own_shell$doc_own_link" in
+    bash*) doc_own_way="restore lightXDM's with: $CMD_INSTALL --recover (it keeps the present file beside the new one)" ;;
+    *link) doc_own_way="remove any TTY1 start block of your own from the file behind the link, then add the output of '$CMD_INSTALL --shell-snippet $doc_own_shell' there (or replace the link with a real file or folder and run '$CMD_INSTALL --setup-shell $doc_own_shell')" ;;
+    *) doc_own_way="remove that block, then run '$CMD_INSTALL --setup-shell $doc_own_shell'" ;;
+  esac
+  doc_own_want="ok (/usr/bin/$doc_own_shell via ~/$doc_own_rel${doc_own_link:+, behind a link that lightXDM does not change})"
+  [[ -z "$doc_own_runs" ]] ||
+    doc_own_want="FAIL (/usr/bin/$doc_own_shell: ~/$doc_own_rel — your own start block there never runs $doc_own_runs, which starts $doc_own_de; $doc_own_way)"
+  doc_rc=0
+  doc_out="$(FAKE_SHELL="/usr/bin/$doc_own_shell" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  if [[ $'\n'"$doc_out"$'\n' != *$'\n'"Login shell auto-start: $doc_own_want"$'\n'* || ( -n "$doc_own_runs" && $doc_rc -ne 1 ) ]]; then
+    doctor_ok=0
+    doctor_report+=" own-block ($doc_own) rc=$doc_rc want=[$doc_own_want] out=[$doc_out];"
+  fi
+done
+reset_doctor_gnome_fixture
+mkdir -p "$doctor_home/.config/fish"
 # The start block of v1.1.0 with lines of the user's own after it, also ones that name startx, still starts the desktop: --doctor passes it and --fix goes on.
 write_v110_bash_profile "$doctor_home/.bash_profile"
 printf 'export EDITOR=vim\nalias sx=startx\nll() {\n  ls -l\n}\n' >>"$doctor_home/.bash_profile"

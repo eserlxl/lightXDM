@@ -1712,13 +1712,17 @@ apply_install() {
   inspect_shell_hook_status "$real_user"
   login_shell="$SHELL_HOOK_STATUS_LOGIN_SHELL"
   if [[ -n "$login_shell" && "$login_shell" != *bash && "$SHELL_HOOK_STATUS_STATE" != ambiguous ]]; then
-    local main_hook_kind="" main_env_outside=0 main_hook_problem=0
+    local main_hook_kind="" main_env_outside=0 main_hook_problem=0 main_mode=x11
+    [[ $is_wayland -eq 0 ]] || main_mode=wayland
     case "$login_shell" in
       *zsh) main_hook_kind="zsh" ;;
       *fish) main_hook_kind="fish" ;;
     esac
     if [[ -n "$main_hook_kind" ]]; then
-      if [[ "$resolved_setup_shell" == "$main_hook_kind" ]]; then
+      # Asked first, because --setup-shell leaves such a block alone.
+      if shell_hint="$(own_start_block_note "$de" "$main_mode")"; then
+        shell_profile="$SHELL_HOOK_STATUS_DISPLAY"
+      elif [[ "$resolved_setup_shell" == "$main_hook_kind" ]]; then
         shell_hook_configured=1
       else
         case "$SHELL_HOOK_STATUS_STATE" in

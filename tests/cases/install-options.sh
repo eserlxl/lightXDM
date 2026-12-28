@@ -1024,7 +1024,7 @@ cat >"$zsh_hook_home/.zprofile" <<'EOF'
 [[ -z ${DISPLAY:-} && ${XDG_VTNR:-} -eq 1 ]] && exec startx
 EOF
 cat >"$fish_hook_home/.config/fish/config.fish" <<'EOF'
-if status is-login; and test -z "$WAYLAND_DISPLAY"; exec ~/.wayland-session; end
+if status is-login; and test -z "$DISPLAY"; exec startx; end
 EOF
 printf '%s\n' '# stock login' >"$hook_upd_login"
 
@@ -1081,6 +1081,37 @@ if [[ $status_zsh_hook -eq 0 && "$out_zsh_hook" != *"WARNING:"* && "$out_zsh_hoo
   pass "reinstall and --update suppress bogus warnings when zsh/fish TTY1 hooks exist while keeping missing-hook warnings"
 else
   fail "existing zsh/fish hook reinstall/--update check (zsh=$status_zsh_hook fish=$status_fish_hook upd_zsh=$status_zsh_upd_hook upd_fish=$status_fish_upd_hook upd_nohook=$status_zsh_upd_nohook | $out_zsh_hook | $out_fish_hook | $out_zsh_upd_hook | $out_fish_upd_hook | $out_zsh_upd_nohook)"
+fi
+
+# lightXDM leaves a start block of the user's own as it is, also with --setup-shell. When that block never runs what starts the
+# chosen desktop, the end of the install says so and how to get lightXDM's block, and promises no start. It judges no ~/.zprofile
+# where a zshenv file sets ZDOTDIR: zsh reads another one then.
+own_block_report=""
+mkdir -p "$TMP_DIR/own_block_zdot"
+printf 'exec startx\n' >"$TMP_DIR/own_block_zdot/.zprofile"
+printf 'ZDOTDIR=~/.config/zsh\n' >"$TMP_DIR/own_block_zdot/.zshenv"
+printf 'if status is-login; exec ~/.wayland-session; end\n' >"$fish_hook_home/.config/fish/config.fish"
+for own_block_row in "$zsh_stub_dir|$zsh_hook_home|gnome||~/.wayland-session|zsh" \
+  "$zsh_stub_dir|$zsh_hook_home|gnome|--setup-shell zsh|~/.wayland-session|zsh" "$fish_stub_dir|$fish_hook_home|i3||startx|fish" \
+  "$zsh_stub_dir|$TMP_DIR/own_block_zdot|gnome|||zsh"; do
+  IFS='|' read -r own_block_stub own_block_home own_block_de own_block_args own_block_runs own_block_shell <<<"$own_block_row"
+  read -ra own_block_argv <<<"$own_block_args"
+  own_block_rc=0
+  own_block_out="$(HOME="$own_block_home" USER=testuser run_main_with_stubs "$own_block_stub:$sudo_pw_dir" \
+    --no-packages --de "$own_block_de" "${own_block_argv[@]}" 2>&1)" || own_block_rc=$?
+  own_block_note="(your own start block there never runs $own_block_runs, which starts $own_block_de; remove that block, then run '$CMD_INSTALL --setup-shell $own_block_shell')"
+  if [[ -z "$own_block_runs" ]]; then
+    [[ $own_block_rc -eq 0 && "$own_block_out" != *"your own start block there"* ]] || own_block_report+=" [$own_block_row rc=$own_block_rc out=$own_block_out]"
+    continue
+  fi
+  [[ $own_block_rc -eq 0 && "$own_block_out" == *"WARNING: Login shell for testuser is "*"$own_block_note."* &&
+    "$own_block_out" == *"- Add the TTY1 auto-start block to "*"$own_block_note, then reboot"* &&
+    "$own_block_out" != *"will auto-start on TTY1"* ]] || own_block_report+=" [$own_block_row rc=$own_block_rc out=$own_block_out]"
+done
+if [[ -z "$own_block_report" ]]; then
+  pass "an install names a zsh or fish start block of the user's own that never runs what starts the chosen desktop"
+else
+  fail "own start block that never runs the chosen desktop:$own_block_report"
 fi
 
 # The start block of v1.1.0 reads neither the start delay nor the crash window: setting one still works but says so, and

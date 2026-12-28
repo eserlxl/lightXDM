@@ -831,6 +831,8 @@ doctor_check_login_hooks() {
       doc_hook_kind="unseen-zdotdir"
     elif [[ "$SHELL_HOOK_STATUS_STATE" == ambiguous ]]; then
       doc_hook_kind="ambiguous"
+    elif [[ -n "$expected_mode" ]] && diag_msg="$(own_start_block_note "$de" "$expected_mode" "$recover_cmd")"; then
+      doc_hook_kind="own-block"
     fi
     case "$doc_hook_kind" in
       refused-home)
@@ -839,6 +841,10 @@ doctor_check_login_hooks() {
       unseen-zdotdir)
         diag_record_check "$json_mode" "Login shell auto-start" "warn" "$diag_msg"
         warnings=$((warnings + 1))
+        ;;
+      own-block)
+        diag_record_check "$json_mode" "Login shell auto-start" "fail" "$login_shell: $doc_hook_display — $diag_msg"
+        issues=$((issues + 1))
         ;;
       ambiguous)
         # A second block would not help: the user's own one runs first, or the setup refuses the file.

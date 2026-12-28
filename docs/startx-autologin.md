@@ -53,7 +53,7 @@ It changes after the next restart, on every text console and also where the disk
 Tux is the Linux mascot by Larry Ewing. The Arch Linux name and logo are trademarks; lightXDM is an independent project, not affiliated with or endorsed by Arch Linux.
 
 ## zsh and fish users
-The installer writes `~/.bash_profile` by default. Before you run `--setup-shell`, remove your own line that starts a compositor on TTY1 (`exec sway`, `exec uwsm start ...`), because it runs before lightXDM's block. With zsh, if `~/.zshenv` or `/etc/zsh/zshenv` sets `ZDOTDIR`, `export` it there and log in again first: otherwise lightXDM cannot see it and writes a `~/.zprofile` that zsh does not read. If your login shell is zsh or fish, either manage the fenced block automatically:
+The installer writes `~/.bash_profile` by default. Before you run `--setup-shell`, remove your own line that starts a desktop on TTY1. lightXDM adds no block beside an `exec startx` of your own, and that line never starts a Wayland desktop; a line for a compositor (`exec sway`, `exec uwsm start ...`) runs before lightXDM's block. With zsh, if `~/.zshenv` or `/etc/zsh/zshenv` sets `ZDOTDIR`, `export` it there and log in again first: otherwise lightXDM cannot see it and writes a `~/.zprofile` that zsh does not read. If your login shell is zsh or fish, either manage the fenced block automatically:
 ```sh
 bash install.sh --setup-shell auto     # or pass zsh / fish explicitly (supports --dry-run and --recover)
 bash install.sh --setup-shell remove   # strip lightXDM's managed zsh/fish blocks without uninstalling (supports --dry-run, no sudo)
