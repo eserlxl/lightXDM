@@ -2645,9 +2645,82 @@ if [[ $lm_sim_auto_rc -ne 0 ||
   lm_report+=" [sim-to-autologin rc=$lm_sim_auto_rc out=$lm_sim_auto_out pam=$(cat "$lm_case/etc/pam.d/login")]"
 fi
 
+# After a rename or a change of the owner GNOME's block still names the former account, and the switch gives it the present
+# one. It leaves an edited block and the block beside another desktop alone. That step comes last, so a switch that stops
+# before it leaves the former account's login whole, and it says when it cannot write.
+cp -- "$lm_case/etc/pam.d/login" "$lm_case/login.block"
+for lm_former_case in preview hidden-preview hidden-xfce-preview live no-settings edited xfce refused blocked; do
+  sed 's/user != testuser$/user != formername/' "$lm_case/login.block" >"$lm_case/etc/pam.d/login"
+  rm -f "$lm_case/getty.d/lightxdm-autologin.conf"
+  lm_former_args=(--login-mode autologin --non-interactive)
+  lm_former_want=formername lm_former_want_rc=0 lm_former_fail_cmd=""
+  case "$lm_former_case" in
+    *preview)
+      lm_former_args=(--login-mode autologin --dry-run)
+      [[ "$lm_former_case" == preview ]] || chmod 000 "$lm_case/etc/pam.d/login"
+      [[ "$lm_former_case" != *xfce* ]] || printf 'de=xfce\nno_packages=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+      ;;
+    live) lm_former_want=testuser ;;
+    no-settings)
+      rm -- "$lm_case/etc/lightxdm/gnome-session-type.conf"
+      lm_former_want=testuser
+      ;;
+    edited) sed -i 's/quiet user != formername$/user != formername/' "$lm_case/etc/pam.d/login" ;;
+    xfce) printf 'de=xfce\nno_packages=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices" ;;
+    refused) lm_former_want_rc=1 lm_former_fail_cmd=env ;; # the writer of the drop-in runs as "sudo env ... bash"
+    blocked)
+      mv -- "$lm_case/etc/pam.d/login.lightxdm.bak" "$lm_case/login.bak"
+      mkdir -- "$lm_case/etc/pam.d/login.lightxdm.bak"
+      lm_former_want_rc=1
+      ;;
+  esac
+  set +e
+  lm_former_out="$(LM_SUDO_FAIL_CMD="$lm_former_fail_cmd" run_lm_sim_cmd "${lm_former_args[@]}" 2>&1)"
+  lm_former_rc=$?
+  set -e
+  chmod 644 "$lm_case/etc/pam.d/login"
+  lm_former_ok=1
+  [[ $lm_former_rc -eq $lm_former_want_rc ]] &&
+    grep -Eq "^session +\\[success=1 default=ignore\\] pam_succeed_if.so (quiet )?user != $lm_former_want\$" "$lm_case/etc/pam.d/login" &&
+    [[ "$(grep -Fc 'pam_succeed_if.so' "$lm_case/etc/pam.d/login")" -eq 2 ]] || lm_former_ok=0
+  case "$lm_former_case" in
+    hidden-preview)
+      [[ $EUID -eq 0 || ( "$lm_former_out" == *"GNOME session type: $lm_case/etc/pam.d/login"$'\n''  existing block: unknown (needs root)'$'\n'* &&
+        "$lm_former_out" == *"Note: dotfiles, packages, shell hooks, and display managers stay unchanged."* ) ]] || lm_former_ok=0
+      ;;
+    hidden-xfce-preview)
+      [[ "$lm_former_out" != *"GNOME session type:"* && "$lm_former_out" == *", GNOME session-type config, and display managers stay unchanged."* ]] ||
+        lm_former_ok=0
+      printf 'de=gnome\nno_packages=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+      ;;
+    preview)
+      [[ "$lm_former_out" == *$'\n''session    [success=1 default=ignore] pam_succeed_if.so quiet user != testuser'$'\n'* &&
+        "$lm_former_out" == *"Note: dotfiles, packages, shell hooks, and display managers stay unchanged."* &&
+        ! -e "$lm_case/getty.d/lightxdm-autologin.conf" ]] || lm_former_ok=0
+      ;;
+    refused) [[ ! -e "$lm_case/getty.d/lightxdm-autologin.conf" ]] || lm_former_ok=0 ;;
+    blocked)
+      rmdir -- "$lm_case/etc/pam.d/login.lightxdm.bak"
+      mv -- "$lm_case/login.bak" "$lm_case/etc/pam.d/login.lightxdm.bak"
+      [[ "$lm_former_out" == *"ERROR: $lm_case/etc/pam.d/login.lightxdm.bak must be"* && "$lm_former_out" != *"Login mode switched"* ]] ||
+        lm_former_ok=0
+      ;;
+    *)
+      grep -Fq -- '--autologin testuser ' "$lm_case/getty.d/lightxdm-autologin.conf" 2>/dev/null &&
+        [[ -f "$lm_case/etc/lightxdm/gnome-session-type.conf" ]] || lm_former_ok=0
+      printf 'de=gnome\nno_packages=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
+      ;;
+  esac
+  if [[ $lm_former_ok -eq 0 ]]; then
+    lm_ok=0
+    lm_report+=" [former-account $lm_former_case rc=$lm_former_rc out=$lm_former_out pam=$(cat "$lm_case/etc/pam.d/login")]"
+  fi
+done
+cp -- "$lm_case/login.block" "$lm_case/etc/pam.d/login"
+
 # The login file lost GNOME's block, as after a .pacnew merge; the switch brings it back.
 cp -- "$lm_case/etc/pam.d/login.lightxdm.bak" "$lm_case/etc/pam.d/login"
-rm -- "$lm_case/etc/lightxdm/gnome-session-type.conf"
+rm -f -- "$lm_case/etc/lightxdm/gnome-session-type.conf"
 set +e
 lm_sim_pw_out="$(LM_USER=otheruser run_lm_sim_cmd --login-mode password --non-interactive 2>&1)"
 lm_sim_pw_rc=$?
@@ -2961,6 +3034,20 @@ EOF
     ! grep -Fq 'conffile='"$lm_case/etc/lightxdm/gnome-session-type.conf" "$lm_case/etc/pam.d/login"; then
     lm_ok=0
     lm_report+=" [live-to-autologin rc=$lm_live_auto_rc out=$lm_live_auto_out pam=$(cat "$lm_case/etc/pam.d/login")]"
+  fi
+
+  # Only root can read this login file, whose GNOME block still names a former account.
+  sed -i 's/user != testuser$/user != formername/' "$lm_case/etc/pam.d/login"
+  chmod 000 "$lm_case/etc/pam.d/login"
+  set +e
+  lm_live_former_out="$(LM_USE_UNSHARE=1 run_lm_cmd --login-mode autologin --non-interactive 2>&1)"
+  lm_live_former_rc=$?
+  set -e
+  chmod 644 "$lm_case/etc/pam.d/login"
+  if [[ $lm_live_former_rc -ne 0 ]] || grep -Fq formername "$lm_case/etc/pam.d/login" ||
+    ! grep -Eq '^session .* user != testuser$' "$lm_case/etc/pam.d/login"; then
+    lm_ok=0
+    lm_report+=" [live-former-account rc=$lm_live_former_rc out=$lm_live_former_out pam=$(cat "$lm_case/etc/pam.d/login")]"
   fi
 
   # Switch back from autologin -> password (auto-resolving de=gnome from install-choices)

@@ -54,6 +54,24 @@ _login_mode_keyring_only() {
   return "$ko_rc"
 }
 
+# After a rename or a change of the owner, GNOME's block still names the former account: give it to user $1. A preview ($2=1)
+# that cannot read the login file shows the block as unknown.
+_login_mode_move_gnome_block() {
+  local user="$1" preview="$2" login_txt=""
+  # shellcheck disable=SC2034  # scoped for read_install_choices in lib/choices.sh and inspect_gnome_pam_status in lib/status.sh
+  local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING="" \
+    GNOME_PAM_STATUS_ID="" GNOME_PAM_STATUS_MSG="" GNOME_PAM_REQUIRED=0
+  read_install_choices && needs_gnome_session_type "$SAVED_CHOICES_DE" || return 0
+  if login_txt="$(read_pam_file "$LOGIN_FILE" "$preview")"; then
+    inspect_gnome_pam_status "$login_txt" "$user" "$SAVED_CHOICES_DE" "$preview"
+    # Without the settings file the status does not say whose block it is.
+    [[ "$GNOME_PAM_STATUS_ID" == other-user || "$GNOME_PAM_STATUS_ID" == block-present-missing-file ]] || return 0
+  elif [[ $preview -eq 0 ]] || ! pam_path_needs_sudo "$LOGIN_FILE"; then
+    return 0
+  fi
+  configure_gnome_session_type "$SAVED_CHOICES_DE" "$user" "$preview" 1
+}
+
 _login_mode_sudo_script() {
   if _login_mode_has_custom_env; then
     local -a env_vars=(
@@ -314,9 +332,12 @@ run_login_mode() {
       return 1
     fi
     if [[ $preview -eq 1 ]]; then
+      local gnome_out="" gnome_kept="GNOME session-type config, "
       printf 'Login mode: autologin (dry run; no files or systemd units changed)\n'
       _login_mode_print_keyring_only_preview || return 1
-      printf 'Note: dotfiles, packages, shell hooks, GNOME session-type config, and display managers stay unchanged.\n'
+      gnome_out="$(_login_mode_move_gnome_block "$real_user" 1)" || return 1
+      [[ -z "$gnome_out" ]] || { gnome_kept=""; printf '%s\n' "$gnome_out"; }
+      printf 'Note: dotfiles, packages, shell hooks, %sand display managers stay unchanged.\n' "$gnome_kept"
       printf 'TTY1 autologin: enable for %s (%s/lightxdm-autologin.conf)\n' "$real_user" "$AUTOLOGIN_DROPIN_DIR"
       preview_autologin_dropins
       preview_tty1_picture "$AUTOLOGIN_DROPIN_DIR"
@@ -343,6 +364,7 @@ run_login_mode() {
         change_autologin "$2" --remove-keyring
     ' bash "$SCRIPT_DIR" "$real_user" || return 1
     update_install_choices_keyring "$prior_keyring" 1 "$target_de" || return 1
+    _login_mode_move_gnome_block "$real_user" 0 || return 1
     log "Login mode switched to autologin for $real_user (dotfiles, packages, shell hooks, and display managers unchanged)."
     return 0
   fi
