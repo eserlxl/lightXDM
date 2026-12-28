@@ -1606,7 +1606,7 @@ login_pacnew_takeover_check() (
     # The first backup can already contain local rules. Package updates can reorder rules or change options.
     local module="" auth_line session_line backend missing
     [[ ${4:-1} -eq 1 ]] || select_keyring_pam_rules "$2" "$3"
-    if ! missing="$(awk -v restore="$module" '
+    if ! missing="$(LC_ALL=C awk -v restore="$module" '
       FNR == 1 { continued = "" }
       {
         sub(/#.*/, "")

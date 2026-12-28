@@ -2395,9 +2395,29 @@ EOF
   else
     fail "--pam-only --take-pacnew --de gnome --no-keyring Turkish LANG (rc=$pam_tp_n2_live_rc base=$pam_tp_n2_base vs $pam_tp_n2_sum out=$pam_tp_n2_live_out)"
   fi
+
+  # The takeover finds an uppercase rule that is older than lightXDM and missing in the new file.
+  reset_pam_tp_fixture
+  pam_tp_n2_rule='SESSION    required     pam_limits.so'
+  printf '%s\n' "$pam_tp_n2_rule" >>"$pam_tp_etc/pam.d/login.lightxdm.bak"
+  cp -- "$pam_tp_etc/pam.d/login.lightxdm.bak" "$pam_tp_etc/pam.d/login"
+  cp -a -- "$pam_tp_etc" "$pam_tp_dir/n2_older"
+  pam_tp_n2_older_rc=0
+  pam_tp_n2_older_out="$(
+    run_pam_tp_env env -u LC_ALL -u LC_CTYPE LANG=tr_TR.UTF-8 \
+      bash "$REPO_ROOT/install.sh" --pam-only --take-pacnew --de i3 2>&1
+  )" || pam_tp_n2_older_rc=$?
+  if [[ $pam_tp_n2_older_rc -eq 1 &&
+    "$pam_tp_n2_older_out" == *"older than lightXDM and missing in $pam_tp_etc/pam.d/login.pacnew: $pam_tp_n2_rule"* ]] &&
+    diff -qr -- "$pam_tp_dir/n2_older" "$pam_tp_etc"; then
+    pass "--pam-only --take-pacnew names an older uppercase SESSION rule under Turkish LANG"
+  else
+    fail "--pam-only --take-pacnew older uppercase rule under Turkish LANG (rc=$pam_tp_n2_older_rc out=$pam_tp_n2_older_out)"
+  fi
 else
   skip "--pam-only --dry-run --de gnome --no-keyring accepts uppercase SESSION under Turkish LANG (tr_TR.UTF-8 locale not installed)"
   skip "--pam-only --take-pacnew --de gnome --no-keyring accepts mtree-matching .pacnew with uppercase SESSION under Turkish LANG (tr_TR.UTF-8 locale not installed)"
+  skip "--pam-only --take-pacnew names an older uppercase SESSION rule under Turkish LANG (tr_TR.UTF-8 locale not installed)"
 fi
 
 # (o) A failed publish, a later failing step or TERM (also during the replacement, during the rollback and during the
