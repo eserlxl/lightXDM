@@ -1823,9 +1823,10 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
   fish block, `print_install_summary` names the launcher that TTY1 will start by the test with which
   `dotfiles/.bash_profile` and those blocks (`print_shell_snippet` in `lib/shell-hooks.sh`) start it:
   `~/.wayland-session` if it is a regular executable file (`-f` and `-x`), else `startx` if the command
-  exists. `status_collect_tty1` (`lib/status.sh`) and `run_session_log` (`lib/doctor.sh`) hold the same
-  test. Change all five together. The summary suggests `--recover` for a dangling Bash profile link or a
-  missing X11 start file.
+  exists. `status_collect_tty1` (`lib/status.sh`) holds the same test. `tty1_started_desktop` (`lib/doctor.sh`)
+  also asks for a regular `~/.xinitrc`, and `run_session_log` goes on with `startx` where there is none.
+  Change them all together. The summary suggests `--recover` for a dangling Bash profile link or a missing
+  X11 start file.
 
 #### Fenced-block helpers
 
