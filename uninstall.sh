@@ -253,7 +253,7 @@ check_login_pam_before_polkit_error() {
   local backup_file="$1" gnome_pam_sed=() gnome_config_in_use=0 gnome_pam_issue=""
   local keyring_pam_sed=() keyring_pam_issue=""
   # shellcheck disable=SC2034  # scoped for plan_keyring_pam_removal and plan_pam_cleanup
-  local keyring_hits=0 pam_cleanup_targets=() pam_cleanup_issue=""
+  local keyring_hits=0 pam_cleanup_targets=() pam_cleanup_issue="" gnome_edit_copy=""
   if ! plan_gnome_pam_removal "$backup_file"; then
     echo "Error: $gnome_pam_issue" >&2
     return 1

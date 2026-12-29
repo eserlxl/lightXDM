@@ -188,7 +188,7 @@ preview_shared_uninstall() {
   fi
 
   # An unreadable PAM stack may still reference the GNOME config after rollback.
-  local pam_cleanup_issue=""
+  local pam_cleanup_issue="" gnome_edit_copy=""
   if ! plan_pam_cleanup "$keyring_only" "$((pam_unknown || gnome_config_in_use))" 1; then
     preview_pam_needs_review "$pam_cleanup_issue"
     return 0
@@ -232,6 +232,9 @@ preview_shared_uninstall() {
         dry_action "Would keep $GNOME_SESSION_TYPE_DEST because $LOGIN_FILE would still reference it."
       else
         gnome_session_status="remove"
+        if [[ -n "$gnome_edit_copy" ]]; then
+          dry_action "Would save edited $GNOME_SESSION_TYPE_DEST to $gnome_edit_copy."
+        fi
         dry_action "Would remove $GNOME_SESSION_TYPE_DEST."
       fi
     else

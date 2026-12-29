@@ -479,7 +479,7 @@ the bundled X11 launchers (`dotfiles/.xinitrc-*`), has no section of its own.
 | `log` | `install.sh`, `main` (`uninstall.sh`), `lib/*` modules, `lib/common.sh` (`check_state_file_parents`, `lock_machine_owner`, `require_machine_owner`, `check_tty1_getty`, `check_root`) | None |
 | `system_is_offline` | Every script that sources the library, at once; `verify_tty1_login` and `reload_autologin` (`enable-autologin.sh`), `disable_display_managers` (`lib/display-managers.sh`), `check_kernel_modules` (`lib/checks.sh`) | Reads `SYSTEMD_RUN_DIR`; runs `findmnt` to compare its `/` with that of PID 1, because `arch-chroot` shares `/run` with the installation medium |
 | `home_link_is_trusted` | `follow_home_link` and `home_link_refusal` (`lib/paths.sh`), `main` (`uninstall.sh`) | Reads `PWD`, `LIGHTXDM_TRUSTED_ROOT`; writes `HOME_LINK_REAL`, `HOME_LINK_ISSUE` |
-| `is_past_lightxdm_template` | `preserve_dotfile`, `holds_template_text`, `dotfile_match_state` and `dotfile_update_needs_preservation`, `package_update_renews` (`lib/dotfiles.sh`), `configure_gnome_session_type` (`lib/pam.sh`), `shell_file_has_trigger` (`lib/status.sh`), `matches_lightxdm_template` and `cleanup_home_dotfiles` (`lib/uninstall-home.sh`) | Reads `SCRIPT_DIR` |
+| `is_past_lightxdm_template` | `preserve_dotfile`, `holds_template_text`, `dotfile_match_state` and `dotfile_update_needs_preservation`, `package_update_renews` (`lib/dotfiles.sh`), `configure_gnome_session_type` (`lib/pam.sh`), `shell_file_has_trigger` (`lib/status.sh`), `matches_lightxdm_template` and `cleanup_home_dotfiles` (`lib/uninstall-home.sh`), `plan_pam_cleanup` (`lib/uninstall-pam.sh`) | Reads `SCRIPT_DIR` |
 | `is_lightxdm_polkit_rule` | `machine_login_is_fresh` (`lib/owner.sh`), `polkit_rule_match_status` (`uninstall.sh`, called by `shared_login_state_present` and `plan_polkit_rollback`) | Reads `LIGHTXDM_OLD_POLKIT_HASHES` to identify regular, readable, non-symlink rules (returns `0` match, `1` non-match, `2` hashing failure) |
 | `check_state_file_parents` | `ensure_safe_state_dir` (`lib/pam.sh`), `check_install_pam_state_target` (`lib/login-mode.sh`), `main` (`uninstall.sh`), `publish_autologin` (`enable-autologin.sh`) | None (calls `log`) |
 | `root_controls_owner_path` | `inspect_machine_owner`, `lock_machine_owner` | None |
@@ -510,7 +510,7 @@ the bundled X11 launchers (`dotfiles/.xinitrc-*`), has no section of its own.
 | `pacnew_rollback_copy_state` | `status_collect_pam` (`lib/status.sh`), `doctor_check_pam` (`lib/doctor.sh`), `preview_uninstall` (`lib/uninstall-preview.sh`) | Reads `LOGIN_FILE`; prints `absent`, `regular`, `symlink`, `not-regular` or `unknown-needs-root` for `${LOGIN_FILE}.lightxdm-pre-pacnew` without sudo |
 | `pacnew_rollback_prev_copies` | `status_collect_pam` (`lib/status.sh`), `doctor_check_pam` (`lib/doctor.sh`), `preview_uninstall` (`lib/uninstall-preview.sh`) | Reads `LOGIN_FILE`; prints each `.lightxdm-pre-pacnew-prev.*` path beside it, one per line, and returns `0` when there is none |
 | `publish_login_pam_file` | `install_main` and `take_pacnew_restore` (`install.sh`), `write_keyring_pam_lines` and `configure_gnome_session_type` (`lib/pam.sh`), `restore_login_pam_backup` and `restore_login_pam` (`lib/uninstall-pam.sh`) | Reads `LOGIN_FILE` |
-| `save_edited_system_file` | `publish_tty1_login` and `save_edited_autologin_dropin` (`enable-autologin.sh`), `configure_gnome_session_type` (`lib/pam.sh`) | None |
+| `save_edited_system_file` | `publish_tty1_login` and `save_edited_autologin_dropin` (`enable-autologin.sh`), `configure_gnome_session_type` (`lib/pam.sh`), `uninstall_login_pam` (`lib/uninstall-pam.sh`) | None |
 | `valid_dm_unit` | `recorded_dm_units`, `first_invalid_dm_record_unit` and `record_and_disable_unit` (`lib/display-managers.sh`), `load_dm_state_records` (`lib/uninstall-display-managers.sh`) | None |
 
 ### `lib/status.sh` (installer status inspection)
@@ -1973,11 +1973,13 @@ already take the markers as arguments.
   `uninstall.sh` first. The module's source line in `uninstall.sh` is what defines them there.
 - **Before restoring login,** `plan_pam_cleanup` checks `pam-keyring` for both full and
   `--keyring-only` rollback, `pam-login-base` for full rollback only, and the GNOME config only when
-  `plan_gnome_pam_removal` finds no surviving reference. A real directory at a planned removal path
-  stops the rollback before login or its backup changes; a symlink is unlinked even when it points to
-  a directory. The preview uses the same check: it reports `pam.status` as `needs-review` for a
-  confirmed directory and omits later actions, and keeps `unknown-needs-root` for an inaccessible
-  path. Cases 56a and 64 in `tests/cases/options-rollback.sh` cover this.
+  `plan_gnome_pam_removal` finds no surviving reference. For a readable regular GNOME config outside
+  the template history, both previews name the `.lightxdm-edited` copy. A failed save or a directory
+  at a removal or copy path stops rollback before it changes login or consumes its backup. Removing
+  a symlink leaves its target alone. The preview reports `pam.status` as `needs-review` for a
+  confirmed directory and omits later actions. An inaccessible config gets `unknown-needs-root`.
+  See cases 56a and 64 in `tests/cases/options-rollback.sh` and the GNOME uninstall rows in
+  `tests/cases/packages.sh`.
 - **Preview and privileges:** never runs `sudo`. `restore_login_pam_backup` with `$2 == 1` only records
   the plan (`dry_action`); live runs publish through `publish_login_pam_file` (`lib/common.sh`) and
   remove state files.
@@ -1997,8 +1999,8 @@ already take the markers as arguments.
 | `restore_login_pam_backup` | `restore_login_pam`, `preview_shared_uninstall` (`lib/uninstall-preview.sh`, `$2=1`) | Reads `LOGIN_FILE`, `GNOME_PAM_MARKER`; writes `preview_uninstall`'s `pam_status`, `pam_keep_backup` in preview; calls `dry_action` (`uninstall.sh`), `publish_login_pam_file` (`lib/common.sh`) |
 | `login_pam_backup` | `main` (`uninstall.sh`), `publish_autologin` (`enable-autologin.sh`), `tests/cases/sessions.sh` | Reads `LOGIN_FILE` |
 | `restore_login_pam` (subshell) | `uninstall_login_pam` | Reads `LOGIN_FILE`; calls `validate_missing_login_pam_backup`, `restore_login_pam_backup`, `pam_matches_backup_stream`, `publish_login_pam_file` (`lib/common.sh`) |
-| `plan_pam_cleanup` | `uninstall_login_pam`, `preview_shared_uninstall` (`lib/uninstall-preview.sh`, `$3=1`), `check_login_pam_before_polkit_error` (`uninstall.sh`) | Reads `GNOME_SESSION_TYPE_DEST`, `PAM_LOGIN_BASE_STATE`, `PAM_KEYRING_STATE`. Sets caller-local `pam_cleanup_issue` on failure and `pam_cleanup_targets` on live success. Calls `path_needs_sudo` in preview. |
-| `uninstall_login_pam` | `main` (`uninstall.sh`), `publish_autologin` (`enable-autologin.sh`), `tests/cases/{packages,sessions}.sh` | Scopes `gnome_pam_sed`, `gnome_config_in_use`, `gnome_pam_issue`, `keyring_pam_sed`, `keyring_hits`, `keyring_pam_issue`, `pam_cleanup_targets`, `pam_cleanup_issue` locally. Calls `plan_gnome_pam_removal`, `plan_keyring_pam_removal`, `plan_pam_cleanup`, `restore_login_pam`. |
+| `plan_pam_cleanup` | `uninstall_login_pam`, `preview_shared_uninstall` (`lib/uninstall-preview.sh`, `$3=1`), `check_login_pam_before_polkit_error` (`uninstall.sh`) | Reads `GNOME_SESSION_TYPE_DEST`, `PAM_LOGIN_BASE_STATE`, `PAM_KEYRING_STATE`. Sets caller-local `gnome_edit_copy`, `pam_cleanup_issue` on failure and `pam_cleanup_targets` on live success. Calls `is_past_lightxdm_template` (`lib/common.sh`) and, in preview, `path_needs_sudo`. |
+| `uninstall_login_pam` | `main` (`uninstall.sh`), `publish_autologin` (`enable-autologin.sh`), `tests/cases/{packages,sessions}.sh` | Scopes `gnome_pam_sed`, `gnome_config_in_use`, `gnome_pam_issue`, `keyring_pam_sed`, `keyring_hits`, `keyring_pam_issue`, `pam_cleanup_targets`, `pam_cleanup_issue`, `gnome_edit_copy` locally. Calls `plan_gnome_pam_removal`, `plan_keyring_pam_removal`, `plan_pam_cleanup`, `save_edited_system_file` (`lib/common.sh`), `restore_login_pam`. |
 | `unproven_keyring_lines_warning` | `main` (`uninstall.sh`, before `uninstall_login_pam` can remove a restored backup), `publish_autologin` (`enable-autologin.sh`, likewise), `preview_shared_uninstall` (`lib/uninstall-preview.sh`) | Reads `LOGIN_FILE`, `LIGHTXDM_KEYRING_LINES`; replaces the `warn_remaining_keyring_pam` sentence where it prints |
 | `kept_login_backup_hint` | `main` (`uninstall.sh`), `preview_shared_uninstall` (`lib/uninstall-preview.sh`) | Reads `LOGIN_FILE` |
 | `warn_remaining_keyring_pam` | `main` (`uninstall.sh`), `publish_autologin` (`enable-autologin.sh`) | Reads `LOGIN_FILE`; calls `pam_has_keyring_rule` (`lib/common.sh`) |

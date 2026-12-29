@@ -391,7 +391,9 @@ If you rename that account, run `bash install.sh --login-mode <password|preset-u
 
 When the owner's `--update` preserves an edited or deliberately removed PAM block, it skips repairs to `/etc/lightxdm/gnome-session-type.conf`. Otherwise it keeps edits to a readable regular file, replaces a symlink or root-only file and restores missing settings. **Repair a damaged PAM block first or remove only its lightXDM lines by hand.** For built-in GNOME, `bash install.sh --pam-only --de gnome --no-keyring` then restores the block and shipped settings. It saves readable edits as `/etc/lightxdm/gnome-session-type.conf.lightxdm-edited`, then numbered copies.
 
-Switching to a desktop that needs no block removes the block and settings, saving readable edits first. A full owner uninstall stops for a damaged block. Otherwise it removes the managed block and deletes the settings file unless a surviving rule uses it. **Back up edits yourself before uninstalling.** `uninstall.sh --keyring-only` keeps both.
+Switching to a desktop that needs no block removes the block and settings, saving readable edits first. A full owner uninstall stops for a damaged block. Otherwise it removes the managed block and keeps the settings file if a surviving rule uses it. `uninstall.sh --keyring-only` keeps both.
+
+Before removing an edited regular settings file, the full uninstall saves it as `/etc/lightxdm/gnome-session-type.conf.lightxdm-edited`. A different earlier copy gets a number. **If saving fails, uninstall stops before changing the login file or its backup.** A symlink is removed without copying its target.
 
 ### Login Modes
 
@@ -419,7 +421,7 @@ On uninstall, lightXDM removes only the PAM lines it can identify as its own. It
 
 From an older installation without an owner record, [set the machine login owner](#upgrading-an-existing-installation) first. **Shared settings without an owner stop `sudo lightxdm-uninstall` before it changes anything.**
 
-**Back up [GNOME's settings file](#gnome-session-requirements) if edited. Move personal lines outside [zsh and fish markers](startx-autologin.md#zsh-and-fish-users).** Uninstall keeps packages and GPG settings. To remove the [GPG block](gpg-agent.md#automated-setup---setup-gpg), first run `lightxdm-install --setup-gpg remove` or `bash install.sh --setup-gpg remove` per account without `sudo`.
+**Move personal lines outside [zsh and fish markers](startx-autologin.md#zsh-and-fish-users).** The owner's uninstall saves [edited GNOME settings](#gnome-session-requirements) before removing them. Uninstall keeps packages and GPG settings. To remove the [GPG block](gpg-agent.md#automated-setup---setup-gpg), first run `lightxdm-install --setup-gpg remove` or `bash install.sh --setup-gpg remove` per account without `sudo`.
 
 Add `--dry-run` to an uninstall command to preview it or `--dry-run --json` for [JSON on standard output](cli-reference.md#json-output).
 

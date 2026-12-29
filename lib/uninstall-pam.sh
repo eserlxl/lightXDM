@@ -234,22 +234,29 @@ restore_login_pam() (
   fi
 )
 
-# Check each planned unlink before restoring login or consuming its backup. Only live
-# rollback needs the list. The preview reports inaccessible paths as unknown.
+# Plan the GNOME copy and check each destination before restoring login or consuming its backup.
+# Only live rollback needs the list of files to remove.
 plan_pam_cleanup() {
   local keyring_only="$1" keep_gnome_config="$2" preview="${3:-0}" target targets=()
+  gnome_edit_copy=""
   if [[ $keyring_only -eq 0 ]]; then
     if [[ $keep_gnome_config -eq 0 ]]; then
       targets+=("$GNOME_SESSION_TYPE_DEST")
+      if [[ ! -L "$GNOME_SESSION_TYPE_DEST" && -f "$GNOME_SESSION_TYPE_DEST" &&
+        ( $preview -eq 0 || -r "$GNOME_SESSION_TYPE_DEST" ) ]] &&
+        ! is_past_lightxdm_template "$GNOME_SESSION_TYPE_DEST" gnome-session-type.conf; then
+        gnome_edit_copy="$GNOME_SESSION_TYPE_DEST.lightxdm-edited"
+      fi
     fi
     # The packaged login version recorded after a .pacnew merge goes with the full rollback.
     targets+=("$PAM_LOGIN_BASE_STATE")
   fi
   # The keyring backend install.sh recorded for --update goes with its lines.
   targets+=("$PAM_KEYRING_STATE")
-  for target in "${targets[@]}"; do
+  # A numbered backup would move a directory out of the way too.
+  for target in "${targets[@]}" "$gnome_edit_copy"; do
     [[ ! -L "$target" && -d "$target" ]] || continue
-    if [[ $preview -eq 1 ]] && path_needs_sudo "$target"; then
+    if [[ $preview -eq 1 && "$target" != "$gnome_edit_copy" ]] && path_needs_sudo "$target"; then
       continue
     fi
     pam_cleanup_issue="$target is a directory. Review this path before uninstalling."
@@ -265,7 +272,7 @@ uninstall_login_pam() {
   local keyring_pam_sed=() keyring_pam_issue=""
   # shellcheck disable=SC2034  # scoped for plan_keyring_pam_removal (preview reads the count)
   local keyring_hits=0
-  local pam_cleanup_targets=() pam_cleanup_issue="" target
+  local pam_cleanup_targets=() pam_cleanup_issue="" gnome_edit_copy="" target
   if [[ $keyring_only -eq 0 ]] && ! plan_gnome_pam_removal "$backup_file"; then
     echo "Error: $gnome_pam_issue" >&2
     return 1
@@ -277,6 +284,10 @@ uninstall_login_pam() {
   if ! plan_pam_cleanup "$keyring_only" "$gnome_config_in_use"; then
     echo "Error: $pam_cleanup_issue" >&2
     return 1
+  fi
+  if [[ -n "$gnome_edit_copy" ]]; then
+    echo "Saving edited $GNOME_SESSION_TYPE_DEST to $gnome_edit_copy"
+    save_edited_system_file "$GNOME_SESSION_TYPE_DEST" || return 1
   fi
   restore_login_pam "$backup_file" "${gnome_pam_sed[@]}" "${keyring_pam_sed[@]}" || return 1
   for target in "${pam_cleanup_targets[@]}"; do

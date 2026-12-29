@@ -1947,12 +1947,40 @@ else
   fi
 fi
 
+gnome_uninstall_preview=("${gnome_uninstall_env[@]}" bash "$REPO_ROOT/uninstall.sh" --dry-run)
+
+# A failed save must leave the login file and its backup intact for a retry.
+cp "$TMP_DIR/gnome-expected" "$LOGIN_FILE"
+cp "$TMP_DIR/gnome-original" "${LOGIN_FILE}.lightxdm.bak"
+cp "$REPO_ROOT/pam/gnome-session-type.conf" "$GNOME_SESSION_TYPE_DEST"
+printf 'MY_SETTING DEFAULT=local\n' >>"$GNOME_SESSION_TYPE_DEST"
+cp "$GNOME_SESSION_TYPE_DEST" "$TMP_DIR/gnome-uninstall-edited"
+gnome_edit_copy="$GNOME_SESSION_TYPE_DEST.lightxdm-edited"
+printf 'Earlier edit\n' >"$gnome_edit_copy"
+# shellcheck disable=SC2016  # Expand the paths in the child shell.
+if preview="$("${gnome_uninstall_preview[@]}")" && [[ "$(<"$gnome_edit_copy")" == "Earlier edit" ]] &&
+  ! output="$("${gnome_uninstall_env[@]}" bash -c '
+    source "$1/uninstall.sh"
+    save_edited_system_file() { return 1; }
+    uninstall_login_pam 0 "$(login_pam_backup)"
+  ' _ "$REPO_ROOT" 2>&1)" &&
+  cmp -s "$LOGIN_FILE" "$TMP_DIR/gnome-expected" && cmp -s "${LOGIN_FILE}.lightxdm.bak" "$TMP_DIR/gnome-original" &&
+  cmp -s "$GNOME_SESSION_TYPE_DEST" "$TMP_DIR/gnome-uninstall-edited" &&
+  output="$("${gnome_pam_uninstall[@]}" 2>&1)" && cmp -s "$LOGIN_FILE" "$TMP_DIR/gnome-original" &&
+  cmp -s "$gnome_edit_copy" "$TMP_DIR/gnome-uninstall-edited" && [[ "$(<"$gnome_edit_copy.~1~")" == "Earlier edit" &&
+    ! -e "$GNOME_SESSION_TYPE_DEST" && ! -e "${LOGIN_FILE}.lightxdm.bak" &&
+    "$preview" == *"Would save edited $GNOME_SESSION_TYPE_DEST to $gnome_edit_copy."* ]]; then
+  pass "uninstall saves edited GNOME settings before restoring login"
+else
+  fail "uninstall saves edited GNOME settings before restoring login (preview=$preview, output=$output)"
+fi
+rm -f -- "$gnome_edit_copy" "$gnome_edit_copy.~1~"
+
 # A keyring-only restore must keep the evidence that the GNOME block predates installation.
 cp "$TMP_DIR/gnome-expected" "$LOGIN_FILE"
 cp "$LOGIN_FILE" "${LOGIN_FILE}.lightxdm.bak"
 cp "$REPO_ROOT/pam/gnome-session-type.conf" "$GNOME_SESSION_TYPE_DEST"
 printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" >>"$LOGIN_FILE"
-gnome_uninstall_preview=("${gnome_uninstall_env[@]}" bash "$REPO_ROOT/uninstall.sh" --dry-run)
 if preview="$("${gnome_uninstall_preview[@]}" --keyring-only --json)" &&
   python3 -c '
 import json, sys
