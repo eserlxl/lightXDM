@@ -1416,9 +1416,9 @@ template_session_exec() {
   local LC_ALL=C line next session_line=""
   local syntax=$'\'"$`\\;&|<>()*?[{}~'
   local assignment="^([a-zA-Z_][a-zA-Z0-9_]*)=([^[:blank:]$syntax]*|'[^']*'|\"[^\"\$\`\\]*\")[[:blank:]]+"
-  # An expansion is one piece, blanks and operators inside it included. One that holds another ends the reading.
-  local name="\\\$([a-zA-Z0-9_@*#?!\$-]|\\{[^{}]*\\}|\\([^()]*\\))|\`[^\`]*\`"
-  local word="([^[:blank:]\\\\\"'\$\`<>;&|()]|\\\\.|$name|'[^']*'|\"([^\"\\\\\$\`]|\\\\.|$name)*\")"
+  # An expansion is one piece, blanks and operators inside it included, also around one more. A deeper one ends the reading.
+  local name="\\\$([a-zA-Z0-9_@*#?!\$-]|\\{([^{}]|\\{[^{}]*\\})*\\}|\\(([^()]|\\([^()]*\\))*\\))|\`[^\`]*\`"
+  local word="([^[:blank:]\\\\\"'\$\`<>;&|()]|\\\\.|$name|'[^']*'|\\\$'([^'\\\\]|\\\\.)*'|\"([^\"\\\\\$\`]|\\\\.|$name)*\")"
   local operator="^(($word|[[:blank:]])*)([<>;&|].*)\$"
   local redirect="^((&>>?|<<<|<<-?|<>|>>|>\\||[<>]&?)[[:blank:]]*$word+)([[:blank:]<>;&|]|\$)"
   while IFS= read -r line || [[ -n "$line" ]]; do
@@ -1435,7 +1435,7 @@ template_session_exec() {
   done < "$1" || return 1
   # Leave the redirects out and end the command at the next operator: "i3>>log;true" runs i3.
   while [[ "$session_line" =~ $operator ]]; do
-    line="${BASH_REMATCH[1]}" next="${BASH_REMATCH[7]}"
+    line="${BASH_REMATCH[1]}" next="${BASH_REMATCH[-1]}"
     if [[ "$next" =~ $redirect ]]; then
       # Digits alone before a redirect belong to it, as in "2>&1", but not before "&>".
       [[ "$next" == \&* || "${line##*[[:blank:]]}" == *[!0-9]* ]] || line="${line%"${line##*[[:blank:]]}"}"
