@@ -11,7 +11,7 @@ Each login uses the same Arch Linux image, packages, virtual hardware and deskto
 | `ly` | Enter the password in Ly 1.4.1 on TTY1 | The X server or `/etc/ly/setup.sh`, whichever starts first |
 | `sddm` | Enter the password in SDDM 0.21.0 | `/usr/share/sddm/scripts/Xsession` |
 
-For `tty1`, `~/.xinitrc` sources the executable files matching `/etc/X11/xinit/xinitrc.d/?*.sh` and ends with `exec startxfce4`. For `lightxdm`, the installer uses its Xfce login files and the default password login. Ly and SDDM keep their package settings and remember `tester` and the Xfce session. SDDM already has an X server running for its greeter.
+For `tty1`, `~/.xinitrc` sources the executable files matching `/etc/X11/xinit/xinitrc.d/?*.sh` and ends with `exec startxfce4`. lightXDM uses its Xfce login files and the default password login. Ly and SDDM keep their package settings and remember `tester` and the Xfce session. With `tty1` nothing starts GNOME Keyring. The other three start it at login.
 
 ## Repeat the comparison
 
@@ -32,7 +32,7 @@ python3 -B tests/qemu/measure.py prepare "$vm" "$work" --rounds 10 --seed 37
 python3 -B tests/qemu/measure.py validate "$work"
 ```
 
-Preparation ends with `Prepared four images`. Validation runs each configuration once. Check the launcher path, screen size, percentage of equal pixels and time from the client's first look to the ready event. Look in `validation/` for the prompt, the desktop when the event reaches the host and the desktop 3 seconds later. Check that the selected session is Xfce. Compare the two desktop images. Both should show the wallpaper and both panels. These four runs stay out of `runs.csv`.
+Preparation ends with `Prepared four images`. Both `validate` and `run` stop if the QEMU version differs from `environment.json`. Validation clears the old PNGs in `validation/` and runs each configuration once. Check the launcher, screen size, percentage of equal pixels and time from the client's first look to ready. Inspect the prompt, the desktop when the event reaches the host and the desktop 3 seconds later. Check that Xfce is selected and both desktop images show the wallpaper and both panels. These runs stay out of `runs.csv`.
 
 ```bash
 python3 -B tests/qemu/measure.py run "$work" --rounds 10 --seed 37
@@ -45,11 +45,13 @@ The two 60-second waits alone take 80 minutes for 40 runs. Allow about two hours
 
 ## What happens in the guest
 
-`prepare` creates `base.qcow2` over `root.img`. In the guest it runs `pacman -Syu --noconfirm --ignore linux` with `ly`, `sddm`, `python` and every target from `bash install.sh --de xfce --list-packages`. It then removes every package that these and the base system do not need, because packages of another desktop can change a login: with `kwallet-pam` installed, the PAM files of Ly and SDDM also start `ksecretd`. The guest boots the kernel supplied with the image. Preparation stops if the repositories supply a different version of Ly or SDDM. It masks `man-db.timer`, `shadow.timer`, `archlinux-keyring-wkd-sync.timer`, `fstrim.timer` and the timers listed by `systemctl list-timers --all --plain --no-legend --full`. It installs the recorder and the XDG autostart entry, moves aside any existing `~/.config` for `tester`, shuts down and makes the base read-only.
+`prepare` creates `base.qcow2` over `root.img`. In the guest it runs `pacman -Syu --noconfirm --ignore linux` with `ly`, `sddm`, `python` and every target from `bash install.sh --de xfce --list-packages`. It removes packages these and the base system do not need. With `kwallet-pam` installed, for example, Ly and SDDM would also start `ksecretd`. The guest boots the kernel supplied with the image. Preparation stops if the repositories supply a different version of Ly or SDDM.
 
-Each configuration gets a separate overlay on that base. The lightXDM overlay uses the working tree and `install.sh --de xfce --no-packages`. The Ly overlay disables `getty@tty1.service` and enables `ly@tty1.service`. The SDDM overlay enables `sddm.service` and saves the user and session path in `/var/lib/sddm/state.conf`. The driver restarts each guest, logs in once to let Xfce, the keyring and caches initialise, waits for the desktop, shuts down and makes the overlay read-only.
+The driver masks `serial-getty@ttyS0.service` so the serial console used for the boot log adds no second `agetty`. It also masks `man-db.timer`, `shadow.timer`, `archlinux-keyring-wkd-sync.timer`, `fstrim.timer` and the timers listed by `systemctl list-timers --all --plain --no-legend --full`. It installs the recorder and the XDG autostart entry, moves aside any existing `~/.config` for `tester`, shuts down and makes the base read-only.
 
-Each measurement boots with `-snapshot`. The driver waits for SSH and `systemctl is-system-running --wait`. The recorder starts as root through SSH. After 60 seconds it samples memory at the prompt. The host types through QMP. The guest waits up to 120 seconds from the last Enter for the ready event, waits another 60 seconds and samples memory again. The host collects the data and powers off the guest.
+Each configuration gets a separate overlay on that base. The lightXDM overlay uses the working tree and `install.sh --de xfce --no-packages`. The Ly overlay disables `getty@tty1.service` and enables `ly@tty1.service`. The SDDM overlay enables `sddm.service` and saves the user and session path in `/var/lib/sddm/state.conf`. The driver restarts each guest, logs in once to initialise Xfce and its caches, waits for the desktop, shuts down and makes the overlay read-only.
+
+Each measurement boots with `-snapshot`. The driver waits for SSH and `systemctl is-system-running --wait`. The recorder starts as root through SSH. After 60 seconds it samples memory at the prompt. The host types through QMP. The guest waits up to 120 seconds from the last Enter for the ready event, waits another 60 seconds and samples memory again. The host allows the recorder 300 seconds in all. If it times out, the attempt fails. The host powers off the guest after each attempt.
 
 ### How Ly remembers the login
 
@@ -75,7 +77,13 @@ The host saves the screen size and pixels as `reference.json` in the work direct
 
 All timestamps use the guest's `CLOCK_MONOTONIC`. The recorder sets `EVIOCSCLOCKID` on the keyboard's `/dev/input/event*` device and keeps only Enter presses. It records program starts with the tracefs event `sched:sched_process_exec` and `trace_clock` set to `mono`. The login files and launchers contain no timing code.
 
-**Start to ready** begins at the first matching program path after the last Enter. A missing launcher fails the run. **Password to ready** begins at the Enter after the password and includes authentication and all intervening work. For `tty1`, typing `startx` is a separate user step. The password interval is blank.
+| Time to ready (ms) | Start |
+|---|---|
+| `start_ms` | First matching launcher for that login after the last Enter |
+| `password_ms` | Enter after the password. Includes authentication. Blank for `tty1` because the user still has to type `startx` |
+| `xfce_ms` | First execution of `/usr/bin/startxfce4` after the last Enter. Ly uses `/usr/sbin/startxfce4` because Arch links `/usr/sbin` to `/usr/bin` |
+
+Launcher times describe each login but cannot rank them because the clock starts at different stages. `startx` still has to write the X authority file and start the X server. Ly has already run `xauth` and SDDM already has an X server for its greeter. The clock leaves out what lightXDM's login file does before `startx`. Only `xfce_ms` covers the same stage in all four. The run fails if the trace lacks the launcher or `startxfce4` between the last Enter and ready.
 
 The client checks every 10 ms. **Ready** is the first check that finds the windows viewable, confirms the window manager and matches at least 98% of the sampled pixels at the reference screen size. The client reads each row with `XGetImage` once and reuses its buffer with `XGetSubImage` on later checks. It expects 24-bit colour in little-endian 32-bit pixels. All three colour channels must match. The padding byte does not count.
 
@@ -91,22 +99,40 @@ The process count and proportional set size (PSS) totals exclude everything unde
 
 | Subtotal | Names |
 |---|---|
-| `tty1` and `lightxdm` | `agetty`, `login`, `startx`, `xinit` |
+| `tty1` and `lightxdm` | `agetty`, `login`, `bash`, `startx`, `xinit` |
 | `ly` | `ly-dm` |
 | `sddm` | `sddm`, `sddm-helper`, `sddm-greeter`, `sddm-greeter-qt` (the first 15 bytes of `sddm-greeter-qt6`) |
 | X server | `X`, `Xorg`, `Xorg.wrap` |
+
+The Bash login shell stays running when the user types `startx`. lightXDM replaces it with `startx`.
 
 ## Order, repeats and output
 
 Each round shuffles the four configurations from the seed. Before each run the host waits for its one-minute load to fall below `--max-load` (default 2.0). After `--max-wait` minutes (default 30) it stops. Repeat the same `run` command to continue at the next position.
 
-The recorder reads steal time from `/proc/stat` at every Enter and at the ready event. The interval begins at the password Enter, or at the Enter after `startx` for `tty1`. A run is `noisy` when the increase exceeds 1% of the interval multiplied by the number of virtual CPUs. Equality counts as `quiet`. Further rounds include only configurations still short of the requested quiet count. Each configuration gets at most twice the requested number of attempts, including failures.
+Each configuration runs until it completes `--rounds` logins (default 10) or uses twice that many attempts. Before each attempt the driver writes a `failed` row with reason `interrupted` to `runs.csv`. It replaces that row after saving the raw JSON.
 
-- `runs.csv` has one row per attempt, including its round, position, state, reason, both intervals in ms, both memory samples, process counts, steal time in ms and host load before and after.
-- `raw/` holds one JSON file per attempt. It includes the Enter timestamps, program starts between password and ready, and each process ID, name and PSS in KiB. Under `ready`, `first_ns`, `viewable_ns` and `ns` give the times of the first check, the first check with viewable windows and the ready check. Each timestamp marks the end of a check. `equal_share` is the fraction of matching pixels at that check and `look_ns` is its duration in nanoseconds. A failed attempt keeps the data collected so far.
+| State | Statistics |
+|---|---|
+| `ok` | Completed. Every recorded value counts |
+| `failed` | Incomplete. Only the individual rows show its values |
+
+The recorder reads steal time from `/proc/stat` at each Enter and at ready. A percentage cutoff would drop different runs for different logins because the time from the last Enter to ready includes authentication for all except `tty1`.
+
+`summarize` prints Markdown with the individual attempts and each measure's count, minimum, inclusive quartiles, median and maximum. The last column subtracts the `tty1` median where shown.
+
+| `runs.csv` columns | What they record | Median − tty1 |
+|---|---|---|
+| `round`, `position`, `configuration`, `state`, `reason` | Attempt and outcome | — |
+| `start_ms`, `password_ms` | Launcher and password times | — |
+| `xfce_ms` | Xfce time | Yes |
+| `prompt_*`, `desktop_*` | `used_mib`, `pss_mib`, `login_mib`, `x_mib`, `processes` at each sample | Yes |
+| `steal_ms` | Increase in steal time across virtual CPUs from the last Enter to ready | — |
+| `load_before`, `load_after` | Host one-minute load before and after the attempt | — |
+
+- `raw/` holds the Enter timestamps, program starts between password and ready, and each process ID, name and PSS in KiB. Under `ready`, `first_ns`, `viewable_ns` and `ns` mark the end of the first check, the first check with viewable windows and the ready check. `equal_share` is the fraction of matching pixels and `look_ns` is the check's duration in nanoseconds. Failed attempts keep partial data when available.
 - `packages.txt` lists every package in the guest with its version.
-- `environment.json` gives the versions of the packages that take part in a login, the lightXDM revision, QEMU version, virtual CPUs, memory, display and pinning. The host fields are CPU model, core count and memory size.
-- `summarize` prints Markdown with counts, minimum, inclusive quartiles, median, maximum and individual values. Differences subtract the `tty1` median from each configuration's median. The two login intervals omit noisy runs. Memory, process counts, load and steal include them. Failed attempts appear in the individual rows and contribute to no statistic.
+- `environment.json` gives login package versions, the lightXDM revision (`-dirty` for local changes to tracked files), QEMU version, virtual CPUs, memory, display and pinning. The host fields are CPU model, core count and memory size.
 
 These measurements describe one computer, one virtual machine setup with a software-drawn display and one desktop. They cannot predict a login on a physical device, with another desktop or with different packages. The prompt and idle samples do not describe peak memory during login.
 

@@ -6,6 +6,7 @@ import io
 import json
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -26,6 +27,9 @@ SETTINGS = dict(launchers=m.LAUNCHERS, limit_s=120, machine=dict(vcpus=4, cpus=N
 
 def event(second, path):
     return f"    bash-312 [002] ...1.  {second}: sched_process_exec: filename={path} pid=312 old_pid=312\n"
+
+
+XFCE = event("71.600000", "/usr/bin/startxfce4")
 
 
 def sample(config, trace):
@@ -132,13 +136,28 @@ class TimingTests(unittest.TestCase):
                 trace = (event("69.999999", first) + event("70.200000", "/usr/bin/Xsetup") +
                          event("70.800000", "/other/startx") + event("71.100000", "/usr/bin/bash") +
                          event("71.250000", first) + event("71.450000", second) + event("72.000001", first))
-                raw = sample(config, trace)
+                raw = sample(config, trace + XFCE)
                 times = m.timings(config, raw, SETTINGS)
                 self.assertEqual(times["start_ms"], 750)
                 self.assertEqual(times["password_ms"], None if config == "tty1" else 2000)
                 self.assertEqual([e["path"] for e in raw["exec"]],
-                                 ["/usr/bin/Xsetup", "/other/startx", "/usr/bin/bash", first, second])
+                                 ["/usr/bin/Xsetup", "/other/startx", "/usr/bin/bash", first, second,
+                                  "/usr/bin/startxfce4"])
                 self.assertEqual(times["steal_ms"], 40 if config == "tty1" else 50)
+
+    def test_xfce_ms(self):
+        for config in m.CONFIGS:
+            with self.subTest(config=config):
+                path = "/usr/sbin/startxfce4" if config == "ly" else "/usr/bin/startxfce4"
+                trace = (event("71.1", m.LAUNCHERS[config][0]) + event("71.2", "/other/startxfce4") +
+                         XFCE + event("71.4", path))
+                times = m.timings(config, sample(config, trace), SETTINGS)
+                self.assertEqual(times.get("xfce_ms"), 600)
+
+    def test_missing_xfce(self):
+        trace = TRACE + event("70.9", "/usr/bin/startxfce4") + event("72.1", "/usr/bin/startxfce4")
+        with self.assertRaisesRegex(ValueError, "startxfce4"):
+            m.timings("tty1", sample("tty1", trace), SETTINGS)
 
     def test_missing_launcher(self):
         for config in m.CONFIGS:
@@ -149,15 +168,11 @@ class TimingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Enter"):
             m.timings("lightxdm", sample("ly", TRACE), SETTINGS)
 
-    def test_noise_threshold(self):
-        self.assertFalse(m.is_noisy(4, 100, 1_000_000_000, 4))
-        self.assertTrue(m.is_noisy(5, 100, 1_000_000_000, 4))
-        self.assertFalse(m.is_noisy(5, 250, 1_000_000_000, 4))
-        self.assertEqual(m.timings("tty1", sample("tty1", TRACE), SETTINGS)["state"], "quiet")
-        self.assertEqual(m.timings("lightxdm", sample("lightxdm", TRACE), SETTINGS)["state"], "quiet")
-        noisy = sample("tty1", TRACE)
-        noisy["ready"]["steal_ticks"] += 1
-        self.assertEqual(m.timings("tty1", noisy, SETTINGS)["state"], "noisy")
+    def test_steal_is_reported(self):
+        raw = sample("tty1", TRACE + XFCE)
+        raw["ready"]["steal_ticks"] += 1
+        times = m.timings("tty1", raw, SETTINGS)
+        self.assertEqual((times["state"], times["steal_ms"]), ("ok", 50))
 
     def test_ready_requires_viewable_panel_screen_sized_desktop_and_live_wm(self):
         screen = guest.Screen.__new__(guest.Screen)
@@ -181,11 +196,12 @@ class TimingTests(unittest.TestCase):
             self.assertIsNone(screen.visible())
 
 
-def row(slot, state="quiet", value=1.0):
+def row(slot, state="ok", value=1.0):
     number, position, config = slot
     result = dict.fromkeys(m.FIELDS)
     result.update(round=number, position=position, configuration=config, state=state, reason="",
-                  start_ms=value, prompt_pss_mib=value, desktop_processes=13, load_before=1.25)
+                  start_ms=value, password_ms=None if config == "tty1" else value,
+                  prompt_pss_mib=value, desktop_processes=13, load_before=1.25)
     return result
 
 
@@ -286,15 +302,59 @@ class RunTests(unittest.TestCase):
         self.assertIn(mock.call(self.work, mock.ANY, "ly", snapshot=True), machine.call_args_list)
         check.assert_called_once_with("ly")
 
+    def test_serial_getty(self):
+        with mock.patch.object(m, "guest", return_value="extra.timer") as guest_call, \
+                mock.patch.object(m, "environment", return_value={}):
+            m.configure_base(self.work, dict(SETTINGS, packages=[], poll_ms=10))
+        commands = [call.args[0].split() for call in guest_call.call_args_list]
+        mask, = [words[2:] for words in commands if words[:2] == ["systemctl", "mask"]]
+        self.assertIn("extra.timer", mask)
+        self.assertIn("serial-getty@ttyS0.service", mask)
+
+    def test_dirty_revision(self):
+        cpu = "physical id: 0\ncore id: 0\nmodel name: CPU"
+        with mock.patch.object(m, "guest", return_value="ly 1.4.1-1\nsddm 0.21.0-1"), \
+                mock.patch.object(Path, "read_text", side_effect=[cpu, "MemTotal: 8192 kB"]), \
+                mock.patch.object(m, "host", return_value="QEMU emulator version 11.2.0") as host:
+            m.environment(SETTINGS)
+        host.assert_any_call("git", "-C", m.REPO, "describe", "--tags", "--always", "--dirty")
+
+    def test_qemu_version(self):
+        m.write_json(self.work / "settings.json", dict(work_dir=str(self.work), repo=str(m.REPO),
+                                                     vm_dir=str(self.work), images={}, rules=m.RULES))
+        m.write_json(self.work / "environment.json", dict(qemu="11.2.0"))
+        with mock.patch.object(m, "vm", VM_DIR=str(self.work)), mock.patch.object(m, "image_times", return_value={}), \
+                mock.patch.object(m, "host") as host:
+            for command in ("validate", "run"):
+                with self.subTest(command=command), mock.patch.object(m, command) as action:
+                    host.return_value = "QEMU emulator version 11.2.1"
+                    with self.assertRaisesRegex(ValueError, "QEMU"):
+                        m.main([command, str(self.work)])
+                    host.assert_called_with("qemu-system-x86_64", "--version")
+                    action.assert_not_called()
+                    host.return_value = "QEMU emulator version 11.2.0"
+                    m.main([command, str(self.work)])
+                    action.assert_called_once()
+
+    def test_clear_validation_pngs(self):
+        shots = self.work / "validation"
+        shots.mkdir()
+        for phase in ("prompt", "ready", "later"):
+            (shots / f"sddm-{phase}.png").touch()
+        with mock.patch.object(m, "attempt", side_effect=KeyboardInterrupt), mock.patch("sys.stdout", io.StringIO()):
+            with self.assertRaises(KeyboardInterrupt):
+                m.validate(self.work, self.settings)
+        self.assertEqual(list(shots.glob("*.png")), [])
+
     def test_validation_table(self):
         def record(work, settings, result, shots):
-            result.update(state="quiet", reason="")
+            result.update(state="ok", reason="", xfce_ms=400.0)
             return sample(result["configuration"], TRACE)
 
         with mock.patch.object(m, "attempt", side_effect=record), mock.patch("sys.stdout", io.StringIO()) as output, \
                 mock.patch.object(m.os, "getloadavg", return_value=(1.0,)):
             m.validate(self.work, self.settings)
-        self.assertEqual(output.getvalue().count("| 1280 × 800 | 98.000 | 100.000 |"), 4)
+        self.assertEqual(output.getvalue().count("| 1280 × 800 | 98.000 | 100.000 | — | — | 400.000 |"), 4)
 
     def test_seed(self):
         rows = []
@@ -310,10 +370,10 @@ class RunTests(unittest.TestCase):
 
     def test_retries_and_cap(self):
         rows = []
-        for state in ["quiet", "failed", "noisy", "quiet"]:
+        for state in ["ok", "failed", "failed", "ok"]:
             rows.append(row(m.next_slot(rows, 1, 37), state))
         self.assertEqual(m.next_slot(rows, 1, 37), (2, 1, "sddm"))
-        rows.append(row((2, 1, "sddm"), "noisy"))
+        rows.append(row((2, 1, "sddm"), "failed"))
         self.assertEqual(m.next_slot(rows, 1, 37), (2, 2, "ly"))
         rows.append(row((2, 2, "ly")))
         self.assertIsNone(m.next_slot(rows, 1, 37))
@@ -350,7 +410,7 @@ class RunTests(unittest.TestCase):
 
         def record(work, settings, result):
             seen.append(result["configuration"])
-            result.update(state="quiet", reason="")
+            result.update(state="ok", reason="")
 
         with mock.patch.object(m, "attempt", side_effect=record), mock.patch("sys.stdout", io.StringIO()), \
                 mock.patch.object(m.os, "getloadavg", side_effect=[(1,), (2,), (1,), (1,), (1,), (1,)]):
@@ -363,6 +423,44 @@ class RunTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "schedule"):
                 m.run(self.work, self.settings, self.args)
 
+    def test_interrupted_raw_write(self):
+        (self.work / "validation").mkdir()
+        (self.work / "raw").mkdir()
+        m.write_json(self.work / "validation/settings.json", self.settings)
+        self.settings["schedule"] = self.settings["plan"]
+
+        def login(qmp, config, settings, raw, shots):
+            raw.update(sample(config, TRACE + XFCE))
+
+        with mock.patch.object(m, "machine"), mock.patch.object(m, "login", side_effect=login), \
+                mock.patch.object(m.os, "getloadavg", return_value=(1,)), mock.patch("sys.stderr", io.StringIO()), \
+                mock.patch.object(Path, "write_text", autospec=True, side_effect=KeyboardInterrupt) as write:
+            with self.assertRaises(KeyboardInterrupt):
+                m.run(self.work, self.settings, self.args)
+        self.assertEqual(write.call_args.args[0], self.work / "raw/1-1-lightxdm.tmp")
+        saved, = m.read_csv(self.csv)
+        self.assertEqual((saved["state"], saved["reason"], saved["start_ms"]), ("failed", "interrupted", None))
+
+    def test_recorder_deadline(self):
+        killed, timer = threading.Event(), threading.Timer
+
+        def silent():
+            yield '{"prompt": {}}\n'
+            self.assertTrue(killed.wait(1), "recorder still waiting after prompt")
+
+        with mock.patch.object(m, "check_prompt"), mock.patch.object(m.vm, "ssh_command"), \
+                mock.patch.object(m.subprocess, "Popen") as popen, \
+                mock.patch("threading.Timer", side_effect=lambda delay, kill: timer(.05, kill)) as deadline:
+            recorder = popen.return_value.__enter__.return_value
+            recorder.stdout = silent()
+            recorder.kill.side_effect = killed.set
+            recorder.wait.return_value = -9
+            qmp = mock.Mock()
+            with self.assertRaisesRegex(RuntimeError, "recorder"):
+                m.login(qmp, "sddm", dict(SETTINGS, settle_s=1, limit_s=2), {})
+            qmp.type.assert_called_once()
+            deadline.assert_called_once_with(64, recorder.kill)
+
     def test_validation_exchange(self):
         expected = {"tty1": ["tester\n", "lightxdm-test\n", "startx\n"],
                     "lightxdm": ["tester\n", "lightxdm-test\n"], "ly": ["lightxdm-test\n"],
@@ -371,13 +469,15 @@ class RunTests(unittest.TestCase):
             with self.subTest(config=config), mock.patch.object(m.vm, "poll_ssh", return_value=True), \
                     mock.patch.object(m, "guest") as command, \
                     mock.patch.object(m.vm, "ssh_command", return_value=["stub"]), \
-                    mock.patch.object(m.subprocess, "Popen") as popen, mock.patch.object(m.time, "sleep"):
+                    mock.patch.object(m.subprocess, "Popen") as popen, mock.patch.object(m.time, "sleep"), \
+                    mock.patch("threading.Timer") as timer:
                 qmp, raw = mock.Mock(), {}
                 recorder = popen.return_value.__enter__.return_value
                 recorder.stdout = [json.dumps({key: value}) for key, value in
                                    dict(prompt={}, ready={}, enters=[], trace=TRACE, later_ns=1, desktop={}).items()]
                 recorder.wait.return_value = 0
                 m.login(qmp, config, dict(SETTINGS, settle_s=60), raw, self.work)
+                timer.return_value.cancel.assert_called_once_with()
                 if config == "ly":
                     command.assert_called_once_with(f"python3 -B {m.GUEST} check-ly")
                 self.assertEqual(raw["trace"], TRACE)
@@ -403,10 +503,18 @@ class RunTests(unittest.TestCase):
 
     def test_csv(self):
         rows = [row((1, 1, "tty1")), row((1, 2, "ly"), "failed")]
+        rows[0]["xfce_ms"] = 0.75
         rows[1]["reason"] = 'unexpected "line", with | and\na newline'
         m.write_csv(self.csv, rows)
         self.assertEqual(m.read_csv(self.csv), rows)
-        self.assertIn("round,position,configuration,state,reason,start_ms,password_ms,", self.csv.read_text())
+        self.assertIn("round,position,configuration,state,reason,start_ms,password_ms,xfce_ms,", self.csv.read_text())
+
+    def test_login_shell(self):
+        data = dict(used_kib=4096, processes=[[393, "bash", 1815], [409, "startx", 1095]])
+        for config in ("tty1", "lightxdm"):
+            with self.subTest(config=config):
+                values = m.memory_values(data, m.OWN[config], m.X_SERVER)
+                self.assertEqual(values["login_mib"] * 1024, 2910)
 
     def test_memory(self):
         (self.work / "meminfo").write_text("MemTotal: 8192 kB\nMemAvailable: 1024 kB\n")
@@ -428,15 +536,32 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(m.distribution([7]), [7] * 5)
         self.assertEqual(m.distribution([]), [None] * 5)
 
+    def test_median_differences(self):
+        rows = []
+        for i, config in enumerate(("tty1", "lightxdm"), 1):
+            raw = sample(config, TRACE + XFCE)
+            raw["ready"]["ns"] += i * 10**6
+            result = row((1, i, config), value=float(i))
+            result.update(m.timings(config, raw, SETTINGS), desktop_processes=i)
+            rows.append(result)
+        lines = m.summarize(rows).split("## `lightxdm`")[1].splitlines()
+        for key, diff in (("start_ms", "—"), ("password_ms", "—"), ("xfce_ms", "1.000"),
+                          ("prompt_pss_mib", "1.000"), ("desktop_processes", "1"), ("steal_ms", "—")):
+            line = next(line for line in lines if line.startswith(f"| {key} |"))
+            self.assertTrue(line.endswith(f"| {diff} |"), line)
+
     def test_markdown(self):
         rows = [row((1, 1, "tty1"), value=2.0), row((1, 2, "ly"), value=5.0),
-                row((2, 3, "ly"), "noisy", 9.0), row((3, 4, "ly"), "failed", 77.0)]
+                row((2, 3, "ly"), value=9.0), row((3, 4, "ly"), "failed", 77.0)]
+        for result in rows:
+            value = result["start_ms"]
+            result.update(xfce_ms=value, steal_ms=value, load_after=value)
         report = m.summarize(rows)
-        self.assertIn("3 runs (1 quiet, 1 noisy, 1 failed)", report)
-        self.assertIn("| start_ms | 1 | 5.000 | 5.000 | 5.000 | 5.000 | 5.000 | 3.000 |", report)
-        self.assertIn("| prompt_pss_mib | 2 | 5.000 | 6.000 | 7.000 | 8.000 | 9.000 | 5.000 |", report)
-        self.assertIn("| 2 | 3 | noisy | 9.000 | — |", report)
-        self.assertIn("| 3 | 4 | failed |", report)
+        self.assertIn("3 runs (2 ok, 1 failed)", report)
+        for key in ("start_ms", "password_ms", "xfce_ms", "prompt_pss_mib", "steal_ms", "load_after"):
+            self.assertIn(f"| {key} | 2 | 5.000 | 6.000 | 7.000 | 8.000 | 9.000 |", report)
+        self.assertIn("| 2 | 3 | ok | 9.000 | 9.000 | 9.000 | 9.000 | 1.250 | 9.000 |", report)
+        self.assertIn("| 3 | 4 | failed | 77.000 | 77.000 | 77.000 | 77.000 | 1.250 | 77.000 |", report)
         self.assertIn("`startx`", report)
         self.assertIn("X server", report)
 

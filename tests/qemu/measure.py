@@ -15,6 +15,7 @@ import signal
 import statistics
 import subprocess
 import sys
+import threading
 import time
 from collections import Counter
 from contextlib import closing, contextmanager
@@ -28,9 +29,8 @@ REPO = HERE.parents[1]
 GUEST = "/usr/local/bin/measure_guest.py"
 CONFIGS = ("tty1", "lightxdm", "ly", "sddm")
 ENTERS = {"tty1": 3, "lightxdm": 2, "ly": 1, "sddm": 1}
-NOISE_PERCENT = 1
 ATTEMPTS = 2
-RULES = dict(enters=ENTERS, noise_percent=NOISE_PERCENT, attempt_factor=ATTEMPTS, min_match=MIN_MATCH)
+RULES = dict(enters=ENTERS, attempt_factor=ATTEMPTS, min_match=MIN_MATCH)
 LAUNCHERS = {
     "tty1": ["/usr/bin/startx"],
     "lightxdm": ["/usr/bin/startx"],
@@ -39,16 +39,16 @@ LAUNCHERS = {
 }
 # Linux comm names, including the 15-byte prefix of sddm-greeter-qt6.
 OWN = {
-    "tty1": ["agetty", "login", "startx", "xinit"],
-    "lightxdm": ["agetty", "login", "startx", "xinit"],
+    "tty1": ["agetty", "login", "bash", "startx", "xinit"],
+    "lightxdm": ["agetty", "login", "bash", "startx", "xinit"],
     "ly": ["ly-dm"],
     "sddm": ["sddm", "sddm-helper", "sddm-greeter", "sddm-greeter-qt"],
 }
 X_SERVER = ["X", "Xorg", "Xorg.wrap"]
-TIMES = ["start_ms", "password_ms"]
+TIMES = ["start_ms", "password_ms", "xfce_ms"]
 MEMORY = ["used_mib", "pss_mib", "login_mib", "x_mib", "processes"]
-VALUES = TIMES + [f"{phase}_{key}" for phase in ("prompt", "desktop") for key in MEMORY] + [
-    "steal_ms", "load_before", "load_after"]
+SAMPLES = [f"{phase}_{key}" for phase in ("prompt", "desktop") for key in MEMORY]
+VALUES = TIMES + SAMPLES + ["steal_ms", "load_before", "load_after"]
 FIELDS = ["round", "position", "configuration", "state", "reason", *VALUES]
 EXEC = re.compile(r"(\d+)\.(\d{1,9}):\s+sched_process_exec: filename=(.*?) pid=(\d+) old_pid=(\d+)")
 
@@ -71,16 +71,11 @@ def parse_trace(trace):
     return sorted(starts, key=lambda event: event["ns"])
 
 
-def is_noisy(ticks, hz, interval_ns, vcpus):
-    return ticks * 100 * 10**9 > interval_ns * hz * vcpus * NOISE_PERCENT
-
-
 def timings(config, raw, settings):
     enters = raw["enters"]
     if len(enters) != ENTERS[config]:
         raise ValueError(f"expected {ENTERS[config]} Enter presses, saw {len(enters)}")
     password = enters[1 if config in ("tty1", "lightxdm") else 0]["ns"]
-    # On tty1 the last Enter submits startx. Exclude the command and the wait for the shell from the noise test.
     begin, ready = enters[-1], raw["ready"]
     if ready["first_ns"] == ready["ns"]:
         raise ValueError("desktop already ready at the first look (the event happened before the client could see it)")
@@ -90,15 +85,20 @@ def timings(config, raw, settings):
         raise ValueError("invalid Enter to ready interval or steal counter")
     raw["exec"] = [e for e in parse_trace(raw["trace"]) if password <= e["ns"] <= ready["ns"]]
     del raw["trace"]
-    paths = settings["launchers"][config]
-    first = next((e for e in raw["exec"] if e["ns"] >= begin["ns"] and e["path"] in paths), None)
-    if not first:
-        raise ValueError("no launcher in exec trace, expected " + " or ".join(paths))
-    raw["launcher"] = first
-    noisy = is_noisy(ticks, raw["hz"], interval, settings["machine"]["vcpus"])
-    return dict(state="noisy" if noisy else "quiet", steal_ms=ticks * 1000 / raw["hz"],
-                start_ms=(ready["ns"] - first["ns"]) / 10**6,
-                password_ms=None if config == "tty1" else interval / 10**6)
+
+    def first(label, paths):
+        for event in raw["exec"]:
+            if event["ns"] >= begin["ns"] and event["path"] in paths:
+                return event
+        raise ValueError(f"no {label} in exec trace, expected " + " or ".join(paths))
+
+    raw["launcher"] = first("launcher", settings["launchers"][config])
+    # Ly uses Arch's /usr/sbin link to /usr/bin.
+    xfce = first("startxfce4", ["/usr/bin/startxfce4", "/usr/sbin/startxfce4"])
+    return dict(state="ok", steal_ms=ticks * 1000 / raw["hz"],
+                start_ms=(ready["ns"] - raw["launcher"]["ns"]) / 10**6,
+                password_ms=None if config == "tty1" else interval / 10**6,
+                xfce_ms=(ready["ns"] - xfce["ns"]) / 10**6)
 
 
 def memory_values(sample, own, server):
@@ -157,6 +157,10 @@ def machine(work, settings, config, snapshot=False):
                 proc.wait()
 
 
+def qemu_version():
+    return host("qemu-system-x86_64", "--version").split()[3]
+
+
 def environment(settings):
     packages = guest("pacman -Q linux systemd xorg-server xorg-xinit xfce4-session xfce4-panel "
                      "xfdesktop xfwm4 xfconf xfce4-settings gnome-keyring ly sddm python libx11 pam util-linux")
@@ -164,15 +168,15 @@ def environment(settings):
     for name, version in (("ly", "1.4.1"), ("sddm", "0.21.0")):
         if versions[name].rsplit("-", 1)[0].split(":")[-1] != version:
             raise RuntimeError(f"expected {name} {version}, found {versions[name]}")
-    versions["lightXDM"] = host("git", "-C", REPO, "describe", "--tags", "--always")
+    versions["lightXDM"] = host("git", "-C", REPO, "describe", "--tags", "--always", "--dirty")
     cores = set()
     for block in Path("/proc/cpuinfo").read_text().strip().split("\n\n"):
         cpu = dict(line.split(":", 1) for line in block.splitlines() if ":" in line)
         cpu = {k.strip(): v.strip() for k, v in cpu.items()}
         cores.add((cpu["physical id"], cpu["core id"]))
     kib = int(Path("/proc/meminfo").read_text().splitlines()[0].split()[1])
-    return dict(guest=versions, qemu=host("qemu-system-x86_64", "--version").split()[3],
-                machine=settings["machine"], host=dict(cpu=cpu["model name"], cores=len(cores), memory_mib=kib / 1024))
+    return dict(guest=versions, qemu=qemu_version(), machine=settings["machine"],
+                host=dict(cpu=cpu["model name"], cores=len(cores), memory_mib=kib / 1024))
 
 
 def keep_only(packages):
@@ -194,7 +198,7 @@ def configure_base(work, settings):
     timers.update(word for word in guest("systemctl list-timers --all --plain --no-legend --full").split()
                   if word.endswith(".timer"))
     settings["timers"] = sorted(timers)
-    guest("systemctl mask " + shlex.join(settings["timers"]))
+    guest("systemctl mask serial-getty@ttyS0.service " + shlex.join(settings["timers"]))
     guest("if test -d /home/tester/.config; then mv /home/tester/.config /home/tester/.config.before; fi")
     guest(f"cat > {GUEST}", (HERE / "measure_guest.py").read_bytes())
     entry = ("[Desktop Entry]\nType=Application\nName=Xfce login measurement\nOnlyShowIn=XFCE;\n"
@@ -249,14 +253,11 @@ def check_prompt(config):
 
 def login(qmp, config, settings, raw, shots=None):
     check_prompt(config)
-
-    def picture(phase):
-        if shots:
-            qmp.checked_cmd("screendump", filename=str(shots / f"{config}-{phase}.png"), format="png")
-
     command = f"python3 -B {GUEST} record {ENTERS[config]} {settings['settle_s']} {settings['limit_s']}"
     with subprocess.Popen(vm.ssh_command(command), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True) as recorder:
+        deadline = threading.Timer(2 * settings["settle_s"] + settings["limit_s"] + 60, recorder.kill)
+        deadline.start()
         try:
             for line in recorder.stdout:
                 try:
@@ -264,16 +265,15 @@ def login(qmp, config, settings, raw, shots=None):
                 except ValueError:
                     raise RuntimeError((line + recorder.stdout.read()).strip()[-500:]) from None
                 raw.update(message)
+                for key, phase in (("prompt", "prompt"), ("ready", "ready"), ("later_ns", "later")):
+                    if shots and key in message:
+                        qmp.checked_cmd("screendump", filename=str(shots / f"{config}-{phase}.png"), format="png")
                 if "prompt" in message:
-                    picture("prompt")
                     type_login(qmp, config)
-                if "ready" in message:
-                    picture("ready")
-                if "later_ns" in message:
-                    picture("later")
             if recorder.wait() or "desktop" not in raw:
                 raise RuntimeError("recorder exited before completing both samples")
         finally:
+            deadline.cancel()
             if recorder.poll() is None:
                 recorder.kill()
 
@@ -334,11 +334,11 @@ def wait_load(max_load, max_wait):
 
 def next_slot(rows, rounds, seed):
     """Replay the shuffled rounds, including a partially completed round, from the CSV prefix."""
-    rng, quiet, index = random.Random(seed), Counter(), 0
+    rng, completed, index = random.Random(seed), Counter(), 0
     for number in range(1, ATTEMPTS * rounds + 1):
         order = list(CONFIGS)
         rng.shuffle(order)
-        remaining = [config for config in order if quiet[config] < rounds]
+        remaining = [config for config in order if completed[config] < rounds]
         if not remaining:
             break
         for position, config in enumerate(remaining, 1):
@@ -347,7 +347,7 @@ def next_slot(rows, rounds, seed):
             row = rows[index]
             if (row["round"], row["position"], row["configuration"]) != (number, position, config):
                 raise ValueError(f"runs.csv row {index + 2} disagrees with the schedule")
-            quiet[config] += row["state"] == "quiet"
+            completed[config] += row["state"] == "ok"
             index += 1
     if index != len(rows):
         raise ValueError("runs.csv extends past the schedule")
@@ -371,8 +371,8 @@ def read_csv(path):
             raise ValueError("unexpected runs.csv header")
         rows = list(reader)
     for row in rows:
-        if None in row or None in row.values() or row["configuration"] not in CONFIGS or row["state"] not in (
-                "quiet", "noisy", "failed"):
+        if (None in row or None in row.values() or row["configuration"] not in CONFIGS
+                or row["state"] not in ("ok", "failed")):
             raise ValueError("invalid runs.csv row")
         for key in ["round", "position", *VALUES]:
             convert = int if key in ("round", "position") or key.endswith("_processes") else float
@@ -388,8 +388,7 @@ def attempt(work, settings, row, shots=None):
     try:
         with machine(work, settings, config, snapshot=True) as qmp:
             login(qmp, config, settings, raw, shots)
-        row.update(timings(config, raw, settings))
-        row["reason"] = ""
+        row.update(timings(config, raw, settings), reason="")
     except Exception as exc:
         row.update(state="failed", reason=" ".join(str(exc).split()) or type(exc).__name__)
         print(f"{name} failed: {row['reason']}", file=sys.stderr)
@@ -408,9 +407,11 @@ def validate(work, settings):
     shots.mkdir(exist_ok=True)
     marker = shots / "settings.json"
     marker.unlink(missing_ok=True)
+    for path in shots.glob("*.png"):
+        path.unlink()
     print("| Configuration | State | Launcher | Screen | Equal pixels (%) | First look to ready (ms) | "
-          "Start to ready (ms) | Password to ready (ms) | Reason |")
-    print("|---|---|---|---|---:|---:|---:|---:|---|")
+          "Start to ready (ms) | Password to ready (ms) | Xfce to ready (ms) | Reason |")
+    print("|---|---|---|---|---:|---:|---:|---:|---:|---|")
     passed = True
     for config in CONFIGS:
         row = dict(configuration=config, load_before=os.getloadavg()[0])
@@ -420,8 +421,8 @@ def validate(work, settings):
         percent = ready["equal_share"] * 100 if ready else None
         delay = (ready["ns"] - ready["first_ns"]) / 10**6 if ready else None
         print(table_row([config, row["state"], data.get("launcher", {}).get("path"), size, percent, delay,
-                         row.get("start_ms"), row.get("password_ms"), row["reason"]]), flush=True)
-        passed &= row["state"] != "failed"
+                         *(row.get(key) for key in TIMES), row["reason"]]), flush=True)
+        passed &= row["state"] == "ok"
     if not passed:
         raise RuntimeError("validation failed, see raw/validate-*.json")
     write_json(marker, validation_settings(settings))
@@ -450,19 +451,17 @@ def run(work, settings, args):
     rows = read_csv(path) if path.exists() else []
     while slot := next_slot(rows, plan["rounds"], plan["seed"]):
         number, position, config = slot
-        load = wait_load(plan["max_load"], plan["max_wait"])
-        row = dict(round=number, position=position, configuration=config, state="failed",
-                   reason="interrupted", load_before=load)
-        rows.append(row)
+        rows.append(dict(round=number, position=position, configuration=config, state="failed",
+                         reason="interrupted", load_before=wait_load(plan["max_load"], plan["max_wait"])))
         write_csv(path, rows)
-        try:
-            attempt(work, settings, row)
-        finally:
-            write_csv(path, rows)
+        row = rows[-1].copy()
+        attempt(work, settings, row)
+        rows[-1] = row
+        write_csv(path, rows)
         print(f"{number} {position} {config} {row['state']}", flush=True)
-    counts = Counter(r["configuration"] for r in rows if r["state"] == "quiet")
+    counts = Counter(r["configuration"] for r in rows if r["state"] == "ok")
     if any(counts[c] < plan["rounds"] for c in CONFIGS):
-        raise RuntimeError("attempt limit reached before every configuration met the quiet run count")
+        raise RuntimeError("attempt limit reached before all configurations met the target")
 
 
 def distribution(values):
@@ -484,34 +483,32 @@ def table_row(cells):
 
 def summarize(rows, plan=None):
     lines = ["# Xfce on X11", "",
-             "On TTY1 the user also types `startx`. There is no password to ready time for `tty1`.",
-             "SDDM starts its X server before the greeter. Its launcher here is the session script.",
-             "Start and password statistics omit noisy runs. Memory and process statistics include them. "
-             "Failed runs appear only in the individual values.", ""]
+             "There is no password time for `tty1` because the user also types `startx`.",
+             "Launcher times cannot rank the logins because `startx` must still write the X authority file and "
+             "start the X server, Ly has already run `xauth`, SDDM already runs X and the timer excludes what "
+             "lightXDM's login file does before `startx`.", "Only completed runs count in the statistics.", ""]
     if plan:
-        lines += [f"The target is {plan['rounds']} quiet runs per configuration with seed {plan['seed']}.", ""]
+        lines += [f"The target is {plan['rounds']} completed runs per configuration with seed {plan['seed']}.", ""]
     baseline = {}
     for config in CONFIGS:
         group = [r for r in rows if r["configuration"] == config]
-        count = Counter(r["state"] for r in group)
-        lines += [f"## `{config}`", "", f"{len(group)} runs ({count['quiet']} quiet, {count['noisy']} noisy, "
-                  f"{count['failed']} failed).", "",
+        ok = [r for r in group if r["state"] == "ok"]
+        lines += [f"## `{config}`", "", f"{len(group)} runs ({len(ok)} ok, {len(group) - len(ok)} failed).", "",
                   "| Measure | n | Min | Q1 | Median | Q3 | Max | Median − tty1 |",
                   "|---|---:|---:|---:|---:|---:|---:|---:|"]
         for key in VALUES:
-            values = [r[key] for r in group if r[key] is not None and
-                      (r["state"] == "quiet" or (r["state"] == "noisy" and key not in TIMES))]
+            values = [r[key] for r in ok if r[key] is not None]
             stats = distribution(values)
-            if config == "tty1":
-                baseline[key] = stats[2]
             diff = None
-            if config != "tty1" and stats[2] is not None and baseline[key] is not None:
+            if config == "tty1" and (key == "xfce_ms" or key in SAMPLES):
+                baseline[key] = stats[2]
+            elif stats[2] is not None and baseline.get(key) is not None:
                 diff = stats[2] - baseline[key]
             lines.append(table_row([key, len(values), *stats, diff]))
         lines += ["", "### Individual values", "",
-                  "| Round | Position | State | Start to ready (ms) | Password to ready (ms) | "
+                  "| Round | Position | State | Start to ready (ms) | Password to ready (ms) | Xfce to ready (ms) | "
                   "Steal (ms) | Load before | Load after | Reason |",
-                  "|---:|---:|---|---:|---:|---:|---:|---:|---|"]
+                  "|---:|---:|---|---:|---:|---:|---:|---:|---:|---|"]
         for r in group:
             lines.append(table_row([r[k] for k in ("round", "position", "state", *TIMES, "steal_ms",
                                                     "load_before", "load_after", "reason")]))
@@ -537,7 +534,7 @@ def arguments(argv=None):
         command.add_argument("work_dir", type=Path, metavar="WORK-DIR")
     for command in (prep, batch):
         command.add_argument("--cpus", metavar="LIST", help="taskset CPU list, set at prepare and checked at run")
-        command.add_argument("--rounds", type=int, help="quiet runs per configuration (default 10)")
+        command.add_argument("--rounds", type=int, help="completed runs per configuration (default 10)")
         command.add_argument("--seed", type=int, help="seed for the order within rounds (default 0)")
         command.add_argument("--max-load", type=float, help="wait for host load below this value (default 2.0)")
         command.add_argument("--max-wait", type=float, help="minutes to wait for load per run (default 30)")
@@ -592,6 +589,8 @@ def main(argv=None):
             prepare(work, settings)
         elif settings["rules"] != RULES or settings["images"] != image_times(work, settings):
             raise ValueError("measurement rules or images changed since prepare")
+        elif qemu_version() != json.loads((work / "environment.json").read_text())["qemu"]:
+            raise ValueError("QEMU version changed since prepare")
         elif args.command == "validate":
             validate(work, settings)
         else:
