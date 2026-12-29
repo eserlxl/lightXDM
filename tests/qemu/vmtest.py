@@ -1419,7 +1419,7 @@ def run_vm(port_lock):
             install_package = "pacman -U --noconfirm /root/lightxdm.pkg.tar.zst 2>&1"
             rc, out, err = ssh(install_package, timeout=600)
             check("pacman -U installs lightxdm and prints the post_install note",
-                  rc == 0 and "run: lightxdm-install" in out, out[-400:])
+                  rc == 0 and "run as your regular user: lightxdm-install" in out, out[-400:])
         else:
             copied, detail = copy_working_tree()
             check("working tree copied into the VM", copied, detail)

@@ -613,7 +613,7 @@ def _package_guest(desktop, answers=None):
     def install_package(cmd, stdin):
         if not state["installed"]:
             state["installed"] = True
-            return (0, "==> After install, run: lightxdm-install\n", "")
+            return (0, "==> If lightXDM is not set up on this computer yet, run as your regular user: lightxdm-install\n", "")
         out = ":: Running post-transaction hooks...\n(2/2) Checking the login files of lightXDM...\n"
         if state["older"]:
             state["older"] = False
@@ -3279,7 +3279,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
         uninstalled = "tester2's uninstall.sh ends with Home uninstall complete"
         for spec, key, change, turns, *names in (
             ("gnome+package", package, failed, [1], post_install),
-            ("gnome+package", package, without("run: lightxdm-install"), [1], post_install),
+            ("gnome+package", package, without("run as your regular user: lightxdm-install"), [1], post_install),
             ("gnome+package", package, failed, [2], current),
             ("gnome+package", package, without(hook), [2], current),
             ("gnome+package", package, says(hook + "another hook\n"), [2], current),
