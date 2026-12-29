@@ -248,7 +248,7 @@ Before choosing GNOME, read its [session requirements](#gnome-session-requiremen
 
 For the machine login owner, a full install requests the [desktop packages](#dependencies) unless you pass `--no-packages`. It then checks the launcher, copies the [login files](#configuration-lifecycle), configures [PAM](#keyring-unlock) and hands the next boot to TTY1.
 
-**Launcher checks.** After the package step and before copying login files or changing PAM or display managers, the installer checks the launcher. Adopting a waiting launcher runs the same checks. Syntax checking needs a recognized `sh` or Bash shebang. The program check looks up a literal executable by absolute path or on `PATH`, including `~/.local/bin`.
+**Launcher checks.** Before copying login files or changing PAM or display managers, the installer checks the launcher. Adopting a waiting launcher runs the same checks. The syntax check runs before the package step. It reads a launcher without a `#!` line as Bash and skips one that names another interpreter than `sh` or Bash. The program check runs after the package step. It looks up a literal executable by absolute path or on `PATH`, including `~/.local/bin`.
 
 It reads the last recognizable unindented `exec`, including after literal assignments such as `MOZ_ENABLE_WAYLAND=1 QT_QPA_PLATFORM="wayland" exec gnome-session`. It skips lines assigning `PATH` and checks explicit targets of `plasma-dbus-run-session-if-needed` and `uwsm start`. **Check script arguments yourself.** Finding `bash` does not prove its script exists. An interpreter can run a readable script with mode `644`. **X11 requires `startx` and an X server.** Even an empty readable `~/.xserverrc` passes the server check. Check that yours starts a server.
 

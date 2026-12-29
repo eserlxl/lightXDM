@@ -1381,19 +1381,25 @@ check_template_syntax() {
   [[ -r "$template" ]] || return 0
   local first_line="" parse_error
   IFS= read -r first_line < "$template" || true
+  # Templates may enable extglob before using it; -n never runs that shopt, so enable it here.
+  local shell=Bash
+  local -a parser=(bash -O extglob)
   if [[ "$first_line" =~ ^'#!'[[:blank:]]*((/usr)?/bin/|/usr/bin/env[[:blank:]]+(-S[[:blank:]]+)?)(ba)?sh([[:blank:]]|$) ]]; then
-    # Templates may enable extglob before using it; -n never runs that shopt, so enable it here.
-    local shell=Bash
-    local -a parser=(bash -O extglob)
     # sh has no extended globs before a template enables them, and it can be another shell than Bash.
     if [[ -z "${BASH_REMATCH[4]}" ]] && ! grep -q extglob -- "$template"; then
       shell="sh"
       parser=(sh)
     fi
-    if ! parse_error="$("${parser[@]}" -n -- "$template" 2>&1)"; then
-      log "Invalid $shell syntax in $template: ${parse_error//$'\n'/ }"
-      return 1
-    fi
+  elif [[ "$first_line" == '#!'* ]] || ! LC_ALL=C grep -Iq '^' -- "$template"; then
+    # A shell can run plain text without a shebang. Leave other interpreters and binaries alone.
+    return 0
+  elif ! grep -q extglob -- "$template"; then
+    # Extended globs would turn a valid `if !(case ...)` into an error.
+    parser=(bash)
+  fi
+  if ! parse_error="$("${parser[@]}" -n -- "$template" 2>&1)"; then
+    log "Invalid $shell syntax in $template: ${parse_error//$'\n'/ }"
+    return 1
   fi
 }
 

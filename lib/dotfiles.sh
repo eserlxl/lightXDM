@@ -845,7 +845,7 @@ run_dotfile_updates() {
         check_template_syntax "$new_file" || return 1
         ;;
       "$home/.bash_profile")
-        # A sourced profile has no shebang, so check_template_syntax would skip it.
+        # Bash sources the profile regardless of any shebang.
         local profile_error=""
         if ! profile_error="$(LC_ALL=C bash -O extglob -n -- "$new_file" 2>&1)"; then
           log "Invalid Bash syntax in $new_file: ${profile_error//$'\n'/ }"
