@@ -3692,8 +3692,9 @@ printf '%s\n' '#!/bin/bash' 'exec uwsm start -N "My Session" -- missing-wm' >"$u
 printf '%s\n' '#!/bin/bash' 'exec uwsm start --name="My Session" -- missing-wm' >"$uw_wrap_dir/tmpl/.wayland-session-uwqlong"
 printf '%s\n' '#!/bin/bash' 'exec uwsm start -N "My"Session -- bash' >"$uw_wrap_dir/tmpl/.wayland-session-uwqjoin"
 uw_csc() {
+  # The C locale, as in --doctor and --fix.
   # shellcheck disable=SC2016  # expands in the child shell
-  HOME="$uw_wrap_home" SESSION_ROOT="$uw_wrap_root" XSESSIONS_DIR="" WAYLAND_SESSIONS_DIR="" PATH="$uw_wrap_bin" \
+  LC_ALL=C HOME="$uw_wrap_home" SESSION_ROOT="$uw_wrap_root" XSESSIONS_DIR="" WAYLAND_SESSIONS_DIR="" PATH="$uw_wrap_bin" \
     bash -c 'source "$1/install.sh"; check_session_commands "$2"' bash "$REPO_ROOT" "$1" 2>&1
 }
 uw_def_rc=0; uw_def_out="$(uw_csc "$uw_wrap_dir/tmpl/.wayland-session-uwdefault")" || uw_def_rc=$?
@@ -3725,7 +3726,7 @@ for uw_opt_case in '-g 60 -- bash|' '-g 60 -e -D Hyprland bash|' '-U run bash|' 
   '-D Hyprland >>log 2>&1 -- missing-wm;true|missing-wm' '-N $NAME -g "${NAME}$@" -- missing-wm>>log|missing-wm' \
   '-N ${NAME:-a|b} -- missing-wm>>log|missing-wm' '-N "${NAME:-"a;b"}" -- bash|' '-g $((1<2?60:30)) -- bash|' '-N `true;true` -- missing-wm>>log|missing-wm' \
   "-N \$'a\\'b;c' -- bash|" '-D $(cat</dev/null) -- missing-wm|missing-wm' '--name=<(true) -- bash|' \
-  '>>"$(echo ")")" -- bash|' '-D @(Hyprland|Sway) -- bash|' '-g 60&>log bash|'; do
+  '>>"$(echo ")")" -- bash|' '-D @(Hyprland|Sway) -- bash|' '-g 60&>log bash|' '-- İşYok|İşYok'; do
   printf '%s\n' '#!/bin/bash' "exec uwsm start ${uw_opt_case%|*}" >"$uw_wrap_dir/tmpl/.wayland-session-uwopt"
   uw_rc=0
   uw_opt_out="$(uw_csc "$uw_wrap_dir/tmpl/.wayland-session-uwopt")" || uw_rc=$?
@@ -3752,7 +3753,7 @@ for uw_opt_case in 'missing-wm>>"$HOME/log.$$" 2>&1|missing-wm' '"missing;wm"&>l
   fi
 done
 
-# A targetless uwsm start and a target that starts uwsm again never reach a compositor.
+# A targetless uwsm start and a target that starts uwsm again never reach a compositor. A target's name can hold any letter.
 cat >"$uw_wrap_wl/targetless-uwsm.desktop" <<'EOF'
 [Desktop Entry]
 Name=Targetless (uwsm)
@@ -3765,15 +3766,30 @@ Name=Loop (uwsm)
 Exec=uwsm start -- loop-uwsm.desktop
 Type=Application
 EOF
+for uw_name in İş Özel; do
+  printf '%s\n' '[Desktop Entry]' "Name=$uw_name (uwsm)" "Exec=uwsm start -- $uw_name.desktop" >"$uw_wrap_wl/$uw_name-uwsm.desktop"
+done
+printf '%s\n' '[Desktop Entry]' 'Name=Own' 'Exec=bash' >"$uw_wrap_wl/Özel.desktop"
 uw_rc=0
 uw_ls_loop="$(run_uw_wrap_cmd --list-sessions 2>&1)" || uw_rc=$?
 if [[ $uw_rc -ne 0 ||
+  "$uw_ls_loop" != *"($uw_wrap_wl/İş-uwsm.desktop) — unavailable (missing session entry: İş.desktop)"* ||
+  "$uw_ls_loop" != *"($uw_wrap_wl/Özel-uwsm.desktop) — ready"* ||
   "$uw_ls_loop" != *"($uw_wrap_wl/targetless-uwsm.desktop) — unavailable (uwsm start has no target)"* ||
   "$uw_ls_loop" != *"($uw_wrap_wl/loop-uwsm.desktop) — unavailable (uwsm start target loop-uwsm.desktop starts uwsm again: $uw_wrap_wl/loop-uwsm.desktop)"* ]]; then
   uw_wrap_ok=0
   uw_wrap_report+=" targetless-or-loop(rc=$uw_rc ls=$uw_ls_loop);"
 fi
-rm -f "$uw_wrap_wl/targetless-uwsm.desktop" "$uw_wrap_wl/loop-uwsm.desktop"
+rm -f "$uw_wrap_wl/targetless-uwsm.desktop" "$uw_wrap_wl/loop-uwsm.desktop" "$uw_wrap_wl/"{İş-uwsm,Özel-uwsm,Özel}.desktop
+# An entry reads the same in every locale, also with a path that is no valid UTF-8.
+printf '[Desktop Entry]\nName=Own\nExec="/opt/caf\351/wm"\n' >"$uw_wrap_dir/latin1.desktop"
+# shellcheck disable=SC2016  # expands in the child shell
+uw_latin1="$(LC_ALL=C.UTF-8 bash -c 'source "$1/install.sh"; parse_desktop_session_entry "$2"; echo "$SESSION_ENTRY_EXEC_CMD$SESSION_ENTRY_ERROR"' \
+  bash "$REPO_ROOT" "$uw_wrap_dir/latin1.desktop" 2>&1)" || :
+if [[ "$uw_latin1" != $'/opt/caf\351/wm' ]]; then
+  uw_wrap_ok=0
+  uw_wrap_report+=" latin1($uw_latin1);"
+fi
 
 if [[ $uw_wrap_ok -eq 1 ]]; then
   pass "native uwsm start entries unwrap wrapped targets in readiness checks and omit the environment.d generator in templates"

@@ -62,7 +62,7 @@ desktop_action_group_declared() {
 
 # Read metadata from [Desktop Entry] and Exec from that group or a requested [Desktop Action ...] group.
 parse_desktop_session_entry() {
-  local entry="$1" exec_group="${2:-[Desktop Entry]}" group="" line key value
+  local LC_ALL=C entry="$1" exec_group="${2:-[Desktop Entry]}" group="" line key value
   local exec_seen=0 desktop_seen=0 exec_value="" actions=""
   SESSION_ENTRY_NAME=""
   SESSION_ENTRY_EXEC_LINE=""
@@ -170,7 +170,8 @@ parse_desktop_session_entry() {
     return 1
   fi
   SESSION_ENTRY_EXEC_CMD="${exec_args[0]}"
-  printf -v SESSION_ENTRY_EXEC_LINE '%q ' "${exec_args[@]}"
+  # In the C locale, %q would hide a name like "İş.desktop" from unwrap_uwsm_start_exec behind $'...'.
+  LC_ALL=C.UTF-8 printf -v SESSION_ENTRY_EXEC_LINE '%q ' "${exec_args[@]}"
   SESSION_ENTRY_EXEC_LINE="exec ${SESSION_ENTRY_EXEC_LINE% }"
 }
 
@@ -574,7 +575,7 @@ unwrap_uwsm_start_exec() {
   fi
 
   _UWSM_WRAPPED_CMD="$target"
-  printf -v _UWSM_WRAPPED_EXEC_LINE '%q ' "$target" "${tokens[@]:idx+1}"
+  LC_ALL=C.UTF-8 printf -v _UWSM_WRAPPED_EXEC_LINE '%q ' "$target" "${tokens[@]:idx+1}"
   _UWSM_WRAPPED_EXEC_LINE="${_UWSM_WRAPPED_EXEC_LINE% }"
   return 0
 }
