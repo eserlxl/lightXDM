@@ -50,7 +50,7 @@ On TTY1, systemd starts `agetty` through `getty@tty1.service`. In the default mo
 
 Together, `pam_systemd` and logind provide a session identifier and a runtime directory, `XDG_RUNTIME_DIR`. The desktop has yet to start. The system can record a text session of type `tty` even if you spend the next hour in a graphical application. [3]
 
-GNOME needs special handling. Before the first session rule, lightXDM inserts a block that checks the terminal and user. It applies only on TTY1 to the machine login owner, the account responsible for shared settings. Here `pam_env.so` reads `/etc/lightxdm/gnome-session-type.conf`. This sets the default for `XDG_SESSION_TYPE` to `wayland` before `pam_systemd` runs, even with keyring unlock off. A later export cannot change the registration. For GNOME, `--verify-session` requires logind to report `wayland`. Without a session ID it skips this check. [3, 20]
+GNOME needs special handling. Before the first session rule, lightXDM inserts a block that checks the terminal and user. It applies only on TTY1 and to one login name, that of the machine login owner when it was written. This is the account responsible for shared settings. Here `pam_env.so` reads `/etc/lightxdm/gnome-session-type.conf`. This sets the default for `XDG_SESSION_TYPE` to `wayland` before `pam_systemd` runs, even with keyring unlock off. A later export cannot change the registration. For GNOME, `--verify-session` requires logind to report `wayland`. Without a session ID it skips this check. [3, 20]
 
 ### The decision in the login file
 
@@ -134,7 +134,7 @@ The QEMU test types credentials on TTY1 in a booted guest. It checks the active 
 
 ## Resource use
 
-The [VM comparison](measurements/README.md) covers a TTY1 login with manual `startx`, lightXDM, Ly and SDDM. It measures memory and process counts at the prompt and on the idle Xfce desktop. Timing runs from launcher startup to a visibly complete desktop. The starting points differ. SDDM already has X running. Where the desktop starts automatically, a second interval runs from password submission to that same desktop. No results are available yet.
+The [VM comparison](measurements/README.md) covers a TTY1 login with manual `startx`, lightXDM, Ly and SDDM. It measures memory and process counts after 60 seconds at the prompt and 60 seconds after Xfce is ready. Timing runs from launcher startup until the Xfce windows are visible and sampled pixels match a reference picture. The starting points differ. SDDM already has X running. Where the desktop starts automatically, a second interval runs from password submission to that same desktop. No results are available yet.
 
 ## Known limitations
 

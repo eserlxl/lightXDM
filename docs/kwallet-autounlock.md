@@ -31,7 +31,7 @@ session    optional   pam_kwallet5.so force_run
 
 ## Troubleshooting
 
-- **`passwd` does not re-encrypt `kdewallet`.** Use **Change Password** in `kwalletmanager`. `bash install.sh --doctor` warns if a Blowfish `kdewallet.kwl` predates the password change. A later write hides the warning even if the old password still applies. A clean check cannot prove a match.
+- **`passwd` does not re-encrypt `kdewallet`.** Use **Change Password** in `kwalletmanager`. `bash install.sh --doctor` compares days in UTC. It warns if a Blowfish `kdewallet.kwl` was last written on an earlier day than the password change. A write on the same day or later hides the warning even if the old password still applies. A clean check cannot prove a match.
 - Run `bash install.sh --verify-session` in the desktop. For `kwallet collection 'kdewallet' is unavailable` read the reason. In custom sessions with `PAM_KWALLET5_LOGIN` set, check `/usr/lib/pam_kwallet_init`. Otherwise check D-Bus and PAM first.
 - If `pam_kwallet5.so` is missing, install `kwallet-pam` before relying on unlock.
 - **Autologin supplies no password.** Unless its password is empty, KWallet stays locked and prompts later. See [switching modes and removing keyring rules](startx-autologin.md#keyring-unlock-trade-off).

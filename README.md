@@ -120,7 +120,7 @@ Read the [technical reference](docs/README.md) or the [architecture article](doc
 | Maintainer document | What it covers |
 |---|---|
 | [Development](docs/development.md) | Project layout, tests and releases |
-| [VM comparison](docs/measurements/README.md) | How to measure memory, process counts and time to a visibly complete desktop |
+| [VM comparison](docs/measurements/README.md) | How to measure memory, process counts and time to a visible desktop |
 
 ## Development
 
