@@ -3721,12 +3721,12 @@ PY
       return 1
     fi
     if ! status="$("${run[@]}" --status 2>&1)" ||
-      ! grep -Fqx "$not_set_up $install." <<<"$status"; then
+      ! grep -Fqx "$not_set_up $install to set them up." <<<"$status"; then
       echo "old home ($case_row) --status: $status"
       return 1
     fi
     on_terminal $'n\n' --update
-    if ! ends_with_check || [[ $rc -ne 0 || "$out" != *"$reinstall $install"$'\n'"$asked"*"$not_set_up $install. $skipped"* ||
+    if ! ends_with_check || [[ $rc -ne 0 || "$out" != *"$reinstall $install"$'\n'"$asked"*"$not_set_up $install to set them up. $skipped"* ||
       "$(files_of etc)" != "$shared" || -e "$c/sudo.log" ]]; then
       echo "old home ($case_row) --update: rc=$rc out=$out"
       return 1

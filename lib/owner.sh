@@ -116,7 +116,7 @@ note_fresh_machine_login() {
   local fresh_rc=0 saved_de=""
   machine_login_is_fresh 0 || fresh_rc=$?
   if [[ $fresh_rc -ne 1 ]] && saved_de="$(saved_install_de 2>/dev/null)"; then
-    OWNER_NOTE="Machine login owner: unassigned. This computer's login settings are not set up for lightXDM; run $(saved_install_command "$(script_cmd install.sh)" "$saved_de")$(missing_hook_option)."
+    OWNER_NOTE="Machine login owner: unassigned. This computer's login settings are not set up for lightXDM; run $(saved_install_command "$(script_cmd install.sh)" "$saved_de")$(missing_hook_option) to set them up."
   fi
 }
 
