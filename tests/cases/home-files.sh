@@ -2506,7 +2506,7 @@ check_gnome_session_import() (
     "NOTE='two words' exec gnome-session" 'QT_QPA_PLATFORM="wayland;xcb" exec gnome-session' \
     "NOTE='\$5 (a|b) \\' exec gnome-session" \
     $'exec\t/usr/bin/gnome-session' $'exec env \\\n  FOO=1 \\\n  /usr/bin/gnome-session' \
-    $'exec 3>&1 # log \\\nexec /usr/bin/gnome-session'; do
+    $'exec 3>&1 # log \\\nexec /usr/bin/gnome-session' "exec gnome-session>>\"\$HOME/log\" 2>&1"; do
     printf '%s' "$line" >"$template"
     installing_template="$template" needs_gnome_session_type work || { echo "missed $line"; return 1; }
   done
@@ -3720,7 +3720,12 @@ fi
 # shellcheck disable=SC2016  # the start script expands them
 for uw_opt_case in '-g 60 -- bash|' '-g 60 -e -D Hyprland bash|' '-U run bash|' '-eD Name bash|' '-aetTFonC Note bash|' '-DSwayN bash|' \
   '-- "$session"|' '"${session}.desktop"|' $'-- \\\n  $session|' '-- `cat my-wm`|' \
-  '-g 60 -- missing-wm|missing-wm' '-tFg -1 missing-wm|missing-wm' $'-- \\\n  missing-wm|missing-wm'; do
+  '-g 60 -- missing-wm|missing-wm' '-tFg -1 missing-wm|missing-wm' $'-- \\\n  missing-wm|missing-wm' \
+  '-- bash>>log 2>&1|' '-- missing-wm>>"$log" 2>&1|missing-wm' '-D Hyprland>>"$HOME/a b" -- bash|' \
+  '-D Hyprland >>log 2>&1 -- missing-wm;true|missing-wm' '-N $NAME -g "${NAME}$@" -- missing-wm>>log|missing-wm' \
+  '-N ${NAME:-a|b} -- missing-wm>>log|missing-wm' '-N "${NAME:-"a;b"}" -- bash|' '-g $((1<2?60:30)) -- bash|' '-N `true;true` -- missing-wm>>log|missing-wm' \
+  "-N \$'a\\'b;c' -- bash|" '-D $(cat</dev/null) -- missing-wm|missing-wm' '--name=<(true) -- bash|' \
+  '>>"$(echo ")")" -- bash|' '-D @(Hyprland|Sway) -- bash|' '-g 60&>log bash|'; do
   printf '%s\n' '#!/bin/bash' "exec uwsm start ${uw_opt_case%|*}" >"$uw_wrap_dir/tmpl/.wayland-session-uwopt"
   uw_rc=0
   uw_opt_out="$(uw_csc "$uw_wrap_dir/tmpl/.wayland-session-uwopt")" || uw_rc=$?
@@ -3729,6 +3734,21 @@ for uw_opt_case in '-g 60 -- bash|' '-g 60 -e -D Hyprland bash|' '-U run bash|' 
     [[ -n "$uw_opt_want" && ( $uw_rc -ne 1 || "$uw_opt_out" != *"Missing command: $uw_opt_want."* ) ]]; then
     uw_wrap_ok=0
     uw_wrap_report+=" option-value(${uw_opt_case%|*}) rc=$uw_rc out=$uw_opt_out;"
+  fi
+done
+
+# An operator ends the word before it without a blank, but not inside quotes. A redirect can also stand before the program.
+# shellcheck disable=SC2016  # the start script expands them
+for uw_opt_case in 'missing-wm>>"$HOME/log.$$" 2>&1|missing-wm' '"missing;wm"&>log|missing;wm' 'missing\;wm;|missing;wm' \
+  '2>>log missing-wm|missing-wm' '2>>log|' '>>"$HOME/log-$(date "+%d %B")" 2>&1|' \
+  '>>"$HOME/log-$(date "+%d %B")" missing-wm|missing-wm' '>>"$(basename "$(pwd) x")" bash|'; do
+  printf '%s\n' '#!/bin/bash' "exec ${uw_opt_case%|*}" >"$uw_wrap_dir/tmpl/.wayland-session-uwopt"
+  uw_rc=0
+  uw_opt_out="$(uw_csc "$uw_wrap_dir/tmpl/.wayland-session-uwopt")" || uw_rc=$?
+  uw_opt_want="${uw_opt_case##*|}"
+  if [[ $uw_rc -ne ${uw_opt_want:+1} || "$uw_opt_out" != *"${uw_opt_want:+Missing command: $uw_opt_want.}"* ]]; then
+    uw_wrap_ok=0
+    uw_wrap_report+=" operator(${uw_opt_case%|*}) rc=$uw_rc out=$uw_opt_out;"
   fi
 done
 
