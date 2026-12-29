@@ -1,26 +1,40 @@
 # Autologin on TTY1 with startx or Wayland
 
-lightXDM provides a display-manager-free autologin experience by:
-- Logging in to TTY1 (via systemd or getty autologin)
-- Using `.bash_profile` to auto-launch the desktop only on TTY1: `~/.wayland-session` when it is executable (Plasma, GNOME, and Budgie on Wayland), otherwise `startx`
+Logging in on TTY1 starts your desktop. [Autologin](#setup) also skips the password prompt. Keep password login if you need PAM to unlock a keyring or an encrypted home.
 
 ## How it works
-- If you log in on TTY1 (an interactive login shell), `.bash_profile` runs `~/.wayland-session` or `startx` automatically (never from inside an X11 or Wayland session). Non-interactive login shells such as `su - user -c cmd` on TTY1 run their command and do not start a desktop.
-- No graphical login screen, no display manager needed.
-- You get a full desktop environment session with minimal RAM and boot time.
+
+The installed `~/.bash_profile` starts the desktop only on an interactive TTY1 login with neither `DISPLAY` nor `WAYLAND_DISPLAY` set. It runs an executable `~/.wayland-session` first, otherwise `startx`. A non-interactive login such as `su - user -c cmd` runs its command without starting the desktop. See [session files and backups](installation.md#session-files-and-backups) to change the launcher.
 
 GNOME also needs the installer's [session-type PAM block](installation.md#gnome-session-requirements), which applies only to the machine login owner on TTY1, including with `--no-keyring`. GNOME cannot lock the screen without GDM.
 
 ## Keyring Unlock Trade-Off
-- **Default mode (password login on TTY1):** You type your password on TTY1, your desktop starts automatically, and PAM unlocks your keyring (KWallet on Plasma, GNOME Keyring on the other supported desktops; a custom session uses GNOME Keyring unless you install it with `--keyring kwallet`, see [installation.md](installation.md)) using that password. When you change your account password, the keyring keeps the old one, so later logins no longer unlock it: open `seahorse` (install it if it is missing), right-click **Login**, choose **Change Password**, and enter the old password first, then the new one. For KWallet see [its guide](kwallet-autounlock.md#troubleshooting).
-- **Autologin mode (`agetty --autologin`):** Login happens without a password, so the PAM keyring module cannot unlock your keyring automatically. The keyring stays locked and asks for its password in the desktop unless its password is empty (`enable-autologin.sh` prints a warning when PAM keyring unlock is configured).
-- **Choosing autologin without keyring unlock:** on a new install, `bash install.sh --no-keyring --autologin` skips the keyring setup and enables autologin in the same run. On an existing default install, `bash install.sh --login-mode autologin` automates switching to passwordless TTY1 autologin without keyring PAM lines (and `bash install.sh --login-mode password` switches back to password login with PAM keyring unlock, both supporting `--dry-run`), or manually run `sudo bash uninstall.sh --keyring-only` (keeping GNOME's session-type block and config) followed by `sudo bash enable-autologin.sh YOURUSER`.
-- **Preset user (password login without the user name):** see [below](#preset-user-type-only-your-password). You still type your password, so PAM unlocks your keyring as in the default mode.
-- **systemd-homed accounts:** An account whose home directory is managed by `systemd-homed` (using LUKS or fscrypt storage) requires a password at login to unlock the home directory. Passwordless TTY1 autologin boots to a failed login because `pam_systemd_home` cannot activate an encrypted home without a password; keep password login on TTY1 for homed accounts so the password unlocks both the home directory and keyring. `enable-autologin.sh` and `install.sh --preflight` warn when the target account is managed by systemd-homed.
+
+For a new setup run `bash install.sh --guided` or `lightxdm-install --guided`. The machine login owner can switch modes without changing session dotfiles, packages or display managers. Preview with `--dry-run`. Run these commands from your clone. With the package substitute `lightxdm-install` for `bash install.sh`.
+
+| Mode | What you type on TTY1 | Switch an existing setup |
+|---|---|---|
+| Password login (default) | User name and password | `bash install.sh --login-mode password` |
+| [Preset user](#preset-user-type-only-your-password) | Password only | `bash install.sh --login-mode preset-user` |
+| [Autologin](#setup) | Nothing | `bash install.sh --login-mode autologin` |
+
+Password and preset user modes require a saved desktop or `--de <id>`. Both enable [PAM unlock](installation.md#keyring-unlock). Adding `--no-keyring` removes lightXDM's keyring lines. **A fingerprint, security key or face scan can leave the keyring locked.** Type your password or unlock it in the desktop.
+
+For a matching desktop, `--login-mode` records `no_keyring=1` in `install-choices` for autologin or `--no-keyring` and `no_keyring=0` for unlock. Autologin retains a known custom backend.
+
+**Changing your account password can leave the keyring locked with your old password.** For GNOME Keyring, open `seahorse` (install it if missing), right-click **Login**, choose **Change Password** and enter the old password and then the new one. For [KWallet](kwallet-autounlock.md#troubleshooting), use `kwalletmanager`.
+
+**Autologin gives anyone at the keyboard access to your account.** It supplies no password, so PAM cannot unlock your keyring. Unless its password is empty, the keyring stays locked and prompts in the desktop. `enable-autologin.sh` warns if keyring lines are configured.
+
+**Keep password login for encrypted `systemd-homed` accounts.** With LUKS or fscrypt, `pam_systemd_home` needs the password to unlock the home directory. Autologin fails. Both `enable-autologin.sh` and `install.sh --preflight` warn about accounts managed by `systemd-homed`.
+
+For a new install use `bash install.sh --no-keyring --autologin`. The installer refuses `--autologin` alone. **Existing keyring lines stay active.** After setting up login and disabling display managers, the installer calls `enable-autologin.sh` before saving choices. **If setup fails late, autologin may already be enabled. Check `bash enable-autologin.sh --status` before rebooting.**
+
+On an existing setup, `--login-mode autologin` removes proven keyring additions and the backend record. It keeps GNOME's settings and updates a former owner's name when needed. [Check for remaining lines](installation.md#uninstall). Alternatively run `sudo bash uninstall.sh --keyring-only` then `sudo bash enable-autologin.sh YOURUSER`. Use `--password-login` to restore the prompt during installation. A plain reinstall can leave autologin active.
 
 ## Preset user: type only your password
 
-This optional mode shows a picture on TTY1, Tux or the Arch Linux logo, and asks only for your password, not for your user name. The rest is a normal password login: the keyring unlocks, and the password goes to the system's own `login` program. On an existing setup, switch it on and off with:
+TTY1 displays Tux or the Arch Linux logo and asks only for your password. The system's `login` program reads it. On an existing installation, use `bash install.sh --login-mode preset-user` or choose the picture explicitly.
 
 ```sh
 bash install.sh --login-mode preset-user --picture arch   # add --dry-run to see the changes first
@@ -28,50 +42,64 @@ bash install.sh --login-mode preset-user --picture tux    # or Tux
 bash install.sh --login-mode password                     # back to user name and password
 ```
 
-Without `--picture`, the command asks which one you want; the default is the Arch Linux logo. For a new install, choose it in `bash install.sh --guided`, or add `--password-login --picture arch` (or `tux`) to the options.
+Only a live interactive switch asks which picture to show. Without `--picture` a preview or unattended run uses the Arch Linux logo. For a new install choose a preset user in `--guided` or add `--password-login --picture arch` or `--password-login --picture tux`.
 
-- **Your account:** it works for the machine login owner. `sudo bash enable-autologin.sh --preset-user YOURUSER` changes only the TTY1 login and leaves the keyring lines in `/etc/pam.d/login` as they are. If you rename the account, run `bash install.sh --login-mode preset-user` again under the new name, with `--no-keyring` if you chose that. Until then, `--doctor` fails the `Autologin` check.
+- **Only the machine login owner can be the preset user.** `sudo bash enable-autologin.sh --preset-user YOURUSER` changes only TTY1 and leaves keyring rules in place. After renaming the account, repeat `bash install.sh --login-mode preset-user` under the new name, adding `--no-keyring` if you chose that. Until then, `--doctor` fails the `Autologin` check.
 - **After a wrong password** `login` asks for the user name too, as on every console. Type your user name and your password. Enter alone counts as a wrong password. On a standard Arch Linux system three wrong passwords lock the account for ten minutes (`man faillock`).
 - **After a minute without a login** (`LOGIN_TIMEOUT` in `/etc/login.defs`) the screen starts over. That does not count as a wrong password, but what you had typed is gone. It repeats until someone logs in, and systemd writes a few lines to the journal each time.
-- **Another account** logs in on another console: press Ctrl+Alt+F2. lightXDM starts a desktop only on TTY1, so an account with its own launcher logs in there: Enter alone makes `login` ask for the user name. For two desktops side by side, see [Switch User](installation.md#what-the-display-manager-did).
+- **Another account** can use a free console (Ctrl+Alt+F2 or Ctrl+Alt+F3). For automatic startup on TTY1, press Enter to reach the user name prompt. This counts as a failed attempt for the preset user. See [Switch User](installation.md#what-the-display-manager-did) for two desktops.
 - **The screen names your account** to everyone who can see it. Use the default mode if you do not want that.
-- **The picture fits your screen:** each time the screen starts, a small script (`/etc/lightxdm/tty1-login`) reads its size in rows and columns and draws the largest picture that leaves room for the text and for a second user name and password below it. The picture stays in the middle, and the password line below it. It first draws the picture with large blocks, the only shapes that a console font has, and then puts a smooth one over it, about a second later; you can type your password meanwhile. The blocks stay where that is not possible, and they come back for up to a minute when you switch to another console and return. A screen with fewer than 25 rows shows only the text. The script then starts the system's `login`, which alone reads your password. A package update, or the owner's `--update`, renews the script and keeps the picture you chose. If you edited the script, both leave it alone, and `--update` prints the command to install the current version. Switching the preset user on again saves your edited script as `/etc/lightxdm/tty1-login.lightxdm-edited` before installing the current version.
-- **Your own picture:** put it into the text file `/etc/lightxdm/tty1.issue`, and TTY1 shows that instead. See `man agetty` for escape codes for colors and system details. Its password line starts at the left edge. Updates and switching the mode on again keep the file. Leaving the mode removes it and `/etc/lightxdm/tty1-login` unless another TTY1 drop-in names the start script in `ExecStart=`. In that case both files stay and lightXDM names the drop-in. The picture that version 1.4.0 wrote there is replaced the next time you switch the mode on, unless you edited it.
-- **It excludes autologin:** both use the same file in `/etc/systemd/system/getty@tty1.service.d/`, so switching one on switches the other off. lightXDM checks the TTY1 command that systemd has loaded, or the one in the unit files on the disk [before the first boot](installation.md#quick-install-arch-linux), and puts the old one back if it is not the expected one.
+- `/etc/lightxdm/tty1-login` centers the largest picture that fits above the prompt with room for a second user name and password. Both pictures need at least 25 rows. Tux needs 32 columns and Arch needs 36. Smaller consoles get text only. The script draws console blocks first and, where possible, a smooth picture about a second later. You can type meanwhile. The blocks can return for up to a minute after switching consoles. The system's `login` reads the password.
+- A package update or the owner's `--update` renews a recognized older script and keeps the chosen picture. An edited script stays in place. When it recognizes the drop-in and picture, `--update` prints the command for the current version. Switching the preset user on again saves an edited script as `/etc/lightxdm/tty1-login.lightxdm-edited` first.
+- **For your own picture**, put text in `/etc/lightxdm/tty1.issue`. See `man agetty` for color and system information escapes. The password line starts at the left edge. Updates and re-enabling the mode keep the file. **Leaving the mode removes it and `/etc/lightxdm/tty1-login`** unless another TTY1 drop-in names the script on a non-comment line. In that case both files stay and lightXDM names the drop-in.
+- If you upgraded from 1.4.0, switching the mode on again replaces that version's picture unless you edited it.
+- A preset user and autologin use the same file under `/etc/systemd/system/getty@tty1.service.d/`. Switching one on switches the other off. lightXDM checks the command systemd loaded or, [before first boot](installation.md#quick-install-arch-linux), the command on disk. If it differs from the expected command, lightXDM tries to restore the old one.
 
 ### Larger text on the console
 
-On a screen with many pixels the standard console font is very small. `latarcyrheb-sun32` from the `kbd` package is twice as large and has the characters that the pictures need:
+For a larger console font, use `latarcyrheb-sun32` from the `kbd` package. It doubles the size of the standard font and includes the characters the pictures need.
 
 ```sh
 sudoedit /etc/vconsole.conf   # set the line FONT=latarcyrheb-sun32 (add it if there is none)
 sudo mkinitcpio -P            # use the font from the start of the boot
 ```
 
-It changes after the next restart, on every text console and also where the disk password is asked. `setfont latarcyrheb-sun32`, typed on a text console, shows the font at once and only until the restart. The picture adapts to the new number of rows by itself.
+After the next restart the font changes on every text console, including the disk password prompt. `setfont latarcyrheb-sun32`, typed on a text console, shows the font at once and only until the restart. The picture adapts to the new number of rows by itself.
 
-Tux is the Linux mascot by Larry Ewing. The Arch Linux name and logo are trademarks; lightXDM is an independent project, not affiliated with or endorsed by Arch Linux.
+Tux is the Linux mascot by Larry Ewing. The Arch Linux name and logo are trademarks. lightXDM is an independent project without affiliation or endorsement by Arch Linux.
 
 ## zsh and fish users
-The installer writes `~/.bash_profile` by default. Before you run `--setup-shell`, remove your own line that starts a desktop on TTY1. lightXDM adds no block beside an `exec startx` of your own, and that line never starts a Wayland desktop; a line for a compositor (`exec sway`, `exec uwsm start ...`) runs before lightXDM's block. With zsh, if `~/.zshenv` or `/etc/zsh/zshenv` sets `ZDOTDIR`, `export` it there and log in again first: otherwise lightXDM cannot see it and writes a `~/.zprofile` that zsh does not read. If your login shell is zsh or fish, either manage the fenced block automatically:
+
+**zsh and fish do not read `~/.bash_profile`.** Without a start block you get a shell prompt on TTY1. Use `~/.zprofile` (`$ZDOTDIR/.zprofile` if set) or `~/.config/fish/config.fish` (`$XDG_CONFIG_HOME/fish/config.fish` if set). For managed blocks, keep these paths inside `$HOME` without `..` components.
+
+Remove your own desktop start line first. lightXDM adds no block beside your own `exec startx`, which never starts a Wayland desktop. A line such as `exec sway` or `exec uwsm start ...` runs before lightXDM's block.
+
+If `~/.zshenv` or `/etc/zsh/zshenv` sets `ZDOTDIR`, export it there and log in again so setup finds the right file. **For a linked login file or parent directory use the manual snippet below.** Otherwise run `lightxdm-install --setup-shell auto` or the first clone command below before your next login. Repeating it updates the same block.
+
 ```sh
 bash install.sh --setup-shell auto     # or pass zsh / fish explicitly (supports --dry-run and --recover)
 bash install.sh --setup-shell remove   # strip lightXDM's managed zsh/fish blocks without uninstalling (supports --dry-run, no sudo)
 ```
-or add the equivalent block yourself. [`--setup-shell`](cli-reference.md#tty1-start-block-and-settings) names the files and markers it uses; it replaces the block between the markers as a whole, so keep your own lines outside it. An [uninstall](installation.md#uninstall) removes only that block. These snippets match `~/.bash_profile` in honoring `~/.config/lightxdm/no-autostart`, pausing TTY1 auto-start after 3 launches within 30 seconds (or the window set in `~/.config/lightxdm/crash-window`), wrapping launches in `systemd-cat -t lightxdm` when `~/.config/lightxdm/session-journal` exists, skipping auto-start for one boot when `lightxdm.autostart=0` is on the kernel command line, waiting for a key when `~/.config/lightxdm/autostart-delay` sets a delay, staying in the shell after the desktop exits when `~/.config/lightxdm/return-to-shell` exists, and running `~/.config/lightxdm/session-wrapper` in front of the session (`lightxdm-update`, `--setup-shell <zsh|fish|auto>`, and `--fix` upgrade an older managed block in place while leaving unmanaged custom hooks untouched).
 
-You can also print either snippet directly to stdout without opening this file (for example under a package install with `lightxdm-install`):
+**Keep personal lines outside `# >>> lightXDM TTY1 auto-start >>>` and `# <<< lightXDM TTY1 auto-start <<<`.** `lightxdm-update` or `bash install.sh --update` replaces the entire marked block, including your edits. `--setup-shell` and `--fix` can also replace it. [Uninstall](installation.md#uninstall) removes it and keeps surrounding lines.
+
+A manual update checks default, configured and recorded paths and preserves file permissions. It warns and continues past unwritable files, links and incomplete markers. The preview shows skipped files. The [package hook](installation.md#package-updates) renews only recognized older blocks.
+
+These blocks use the same [pause, delay, journal and wrapper settings](#recovery) as the Bash login file.
+
+To add a manual block, run the matching command **once** from Bash in the clone. With the package substitute `lightxdm-install`. **Check the destination and make sure any existing text ends with a newline.**
 ```sh
-bash install.sh --shell-snippet zsh >> ~/.zprofile
-mkdir -p ~/.config/fish && bash install.sh --shell-snippet fish >> ~/.config/fish/config.fish
+bash install.sh --shell-snippet zsh >> "${ZDOTDIR:-$HOME}/.zprofile"
+mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/fish" && bash install.sh --shell-snippet fish >> "${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish"
 ```
-A block added this way is yours: `lightxdm-update`, `--setup-shell`, and `uninstall.sh` neither refresh nor remove it. After an update that changes the block, the old one still starts the desktop, but it lacks what is new: delete it, then run `bash install.sh --setup-shell auto` or add the new one. Delete it by hand when you uninstall.
 
-Your own lines may stand around the whole block, also ones that name `startx`, such as an alias or a function. In a file without the block, `--doctor` and `--setup-shell` call the TTY1 trigger ambiguous when they cannot tell whether your code starts the desktop: remove your own start block, or move a function that names `startx` to another file (`~/.zshrc`, or `~/.config/fish/functions/<name>.fish`), then run `bash install.sh --setup-shell auto`.
+You maintain a block added with `--shell-snippet`. `lightxdm-update`, `--setup-shell` and `uninstall.sh` leave it alone. [Refresh older blocks](#updating-an-old-start-block) to use new settings. Remove manual blocks yourself on uninstall.
 
-lightXDM never writes through a symlink. If `~/.zprofile`, `config.fish` or a folder above it is a link into a dotfiles folder, `--setup-shell` refuses it: add the block to the file behind the link with `--shell-snippet`, as above. `--status` and `--doctor` accept a start block there as your own, and `--fix` goes on to its other repairs. The same holds for a linked `~/.bash_profile`; when `--update` brings another version of it, that one waits beside the link as `~/.bash_profile.lightxdm-new` for you to merge.
+An alias or function naming `startx` can stay outside a working block. Without one, `--doctor` and `--setup-shell` may report an ambiguous trigger. Remove your start command or move the function to `~/.zshrc` or `~/.config/fish/functions/<name>.fish` before adding the block.
 
-zsh, in `~/.zprofile`:
+`--setup-shell` refuses linked paths. Edit the file behind the link. `--status` and `--doctor` accept a working block there as your own. `--fix` handles the current login shell and requires real `~/.config` and `~/.config/lightxdm` directories. For a linked `~/.bash_profile` merge `~/.bash_profile.lightxdm-new` by hand.
+
+The zsh block belongs in `~/.zprofile` or `$ZDOTDIR/.zprofile`.
 ```zsh
 if [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == /dev/tty1 && ! -e $HOME/.config/lightxdm/no-autostart ]]; then
   export PATH="$HOME/.local/bin:$PATH"
@@ -274,7 +302,7 @@ elif [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) =
 fi
 ```
 
-fish, in `~/.config/fish/config.fish`:
+The fish block belongs in `~/.config/fish/config.fish` or `$XDG_CONFIG_HOME/fish/config.fish`.
 ```fish
 if status is-login; and status is-interactive; and test -z "$DISPLAY"; and test -z "$WAYLAND_DISPLAY"; and test (tty) = /dev/tty1; and not test -e "$HOME/.config/lightxdm/no-autostart"
   set -gx PATH $HOME/.local/bin $PATH
@@ -480,7 +508,7 @@ end
 ```
 
 ### Other login shells
-lightXDM has no block for shells such as ksh, dash, or tcsh. Make Bash, zsh, or fish your login shell (`chsh -s /bin/bash`). To keep ksh or dash, let it hand TTY1 over to Bash, which reads the installed `~/.bash_profile`: add these lines to `~/.profile`.
+lightXDM has no block for ksh, dash or tcsh. Choose Bash, zsh or fish as your login shell (`chsh -s /bin/bash` for Bash). To keep ksh or dash, add these lines to `~/.profile` to hand TTY1 to Bash and its installed `~/.bash_profile`.
 ```sh
 # Hand an interactive login on TTY1 to Bash, unless a desktop already runs
 case $- in
@@ -489,95 +517,185 @@ case $- in
     ;;
 esac
 ```
-`--doctor` keeps its warning about the login shell, because it cannot see what that file does. With `/bin/sh` as the login shell the lines do nothing, because `/bin/sh` is Bash on Arch: use `chsh -s /bin/bash` instead.
+`--doctor` still warns because it cannot see what this file does. On Arch, `/bin/sh` is Bash, so the lines have no effect there. Use `chsh -s /bin/bash` instead.
 
 ## Setup
-- The installer copies `.bash_profile` and `.xinitrc` (or `.wayland-session` for Plasma, GNOME, and Budgie) to your home. Installing an X11 desktop moves any `.wayland-session` aside and removes it so `startx` can run; uninstall restores the original backup. See [session files and backups](installation.md#session-files-and-backups).
-- With the installed Bash profile, you can keep autologin enabled and temporarily skip the desktop using `~/.config/lightxdm/no-autostart` (see Recovery below).
-- To enable TTY1 autologin, set up a systemd override for `agetty` on tty1 for your user:
+
+Read the [keyring and encrypted home warnings](#keyring-unlock-trade-off) before enabling autologin. To keep autologin and skip starting the desktop, [pause automatic startup](#recovery).
+
+The [helper script](#optional-helper-script) writes a systemd override for `agetty` on TTY1. You can also create it by hand.
 
 ### Example: Enable Autologin on TTY1 (systemd)
 
-1. Create an override directory:
+1. Create the override directory.
    ```sh
    sudo mkdir -p /etc/systemd/system/getty@tty1.service.d
    ```
-2. Create the override file:
+2. Open the override file.
    ```sh
    sudo nano /etc/systemd/system/getty@tty1.service.d/lightxdm-autologin.conf
    ```
-   Paste the following content (replace `YOURUSER` with your username):
+   Replace `YOURUSER` with your login name and enter these lines.
    ```ini
    [Service]
    ExecStart=
    ExecStart=-/usr/bin/agetty --autologin YOURUSER --noclear %I $TERM
    ```
-3. Reload systemd (takes effect at next login or reboot):
+3. Reload systemd for the next login or reboot.
    ```sh
    sudo systemctl daemon-reload
    ```
 
-**To disable autologin:**
-Remove the override file and reload systemd (takes effect at next login or reboot):
+**Removing this override alone does not rule out other autologin settings.** To undo the manual change, remove this file and reload systemd.
 ```sh
 sudo rm /etc/systemd/system/getty@tty1.service.d/lightxdm-autologin.conf
 sudo systemctl daemon-reload
 ```
 
+To remove lightXDM's override and a recognized legacy `override.conf` and verify password login, run `sudo bash enable-autologin.sh --disable --require-password`.
+
 ### Optional: Helper Script
-You can use the provided `enable-autologin.sh` script to automate this setup (changes take effect at the next login or reboot). With the AUR package, `lightxdm-autologin` takes the same arguments as `enable-autologin.sh`, so the commands below become `sudo lightxdm-autologin YOURUSER`, `sudo lightxdm-autologin --disable`, and `lightxdm-autologin --status [--json]`. Run:
+
+`enable-autologin.sh` changes TTY1 at the next login or reboot. It leaves keyring rules and saved choices alone. The [package command](installation.md#install-from-the-aur) accepts the same arguments. Use `sudo lightxdm-autologin YOURUSER`, `sudo lightxdm-autologin --disable` or `lightxdm-autologin --status [--json]`.
+
+In a clone, replace `YOURUSER` with the machine login owner's name.
+
 ```sh
 sudo bash enable-autologin.sh YOURUSER
 ```
-This will create the override for you. Before a switch or uninstall replaces or removes an edited `lightxdm-autologin.conf`, lightXDM saves it alongside the original as `lightxdm-autologin.conf.lightxdm-edited`. `YOURUSER` must be the machine login owner, and only that account (or root itself) may turn autologin on or off with the script; `--status` is open to every account. A full install records the owner, and `sudo bash install.sh --set-owner <user>` changes it (see [Shared login settings](installation.md#shared-login-settings)). If `getty@tty1.service` is masked or disabled, the script changes nothing and asks you to run `systemctl unmask getty@tty1.service` or `systemctl enable getty@tty1.service`. If the target account is managed by `systemd-homed`, the script prints a warning to stderr that its home directory may not unlock without a password (autologin is still configured; it does not refuse). To remove autologin (or a [preset user](#preset-user-type-only-your-password)), run:
+
+The helper saves an edited regular `lightxdm-autologin.conf` as `lightxdm-autologin.conf.lightxdm-edited` before replacement or removal. Backup failure leaves the file intact. **A symlink can be removed or replaced without that backup.** The helper refuses a linked override directory. Only the [machine login owner](installation.md#shared-login-settings) or root can change the login. Transfer ownership with `sudo bash install.sh --set-owner <user>`.
+
+When enabling autologin or a preset user, a persistent mask or disabled `getty@tty1.service` stops setup. Follow the advice to run `sudo systemctl unmask getty@tty1.service` or `sudo systemctl enable getty@tty1.service`. **For `systemd-homed` the helper warns on standard error but still enables autologin. An encrypted home may stay locked.**
+
+To turn off autologin or a preset user, run the following command.
+
 ```sh
 sudo bash enable-autologin.sh --disable
 ```
-With `--require-password` (`sudo bash enable-autologin.sh --disable --require-password`), it reloads systemd and checks the loaded `getty@tty1.service` login command, failing when the reload fails, autologin still applies, or TTY1 password login cannot be verified. [Before the first boot](installation.md#quick-install-arch-linux) it checks the unit files on the disk instead. `install.sh --login-mode password` (and `--password-login`) runs it. To inspect the saved configuration without sudo, run:
+
+Add `--require-password` to reload and verify the active `getty@tty1.service` command. The helper fails if the reload fails, autologin remains or it cannot verify password login. [Before first boot](installation.md#quick-install-arch-linux) it checks unit files on disk. `--login-mode password` and `--password-login` without a picture use this check. With `--picture` the installer uses `--preset-user` and checks that login instead.
+
+Any account can inspect the saved configuration without `sudo`.
+
 ```sh
 bash enable-autologin.sh --status
 bash enable-autologin.sh --status --json
 ```
-This prints `enabled for <user> (<file>)` for the lightXDM drop-in (or an accepted legacy `override.conf`), otherwise `disabled`, with a second line `preset user <user> (<file>)` when TTY1 asks only for that account's password, or structured JSON (`"mode": "autologin-status"`, `"state": "enabled" | "disabled" | "unknown-needs-root"`, user/file details, `preset_user`, `keyring_configured`, `dropin_files`, `warnings`, and `notes`) when `--json` is passed. It warns about other drop-ins that enable autologin or override it or the preset user with a later `ExecStart=`, and about PAM keyring unlock lines when autologin is enabled. For both autologin and a preset user, it warns if `getent passwd` cannot find the account (exit status `2`), returns a different name or reports UID `0` or a `*nologin`/`*false` shell. Other lookup errors appear as notes. It exits successfully without changing files or calling `systemctl`. The status describes the saved configuration; changes take effect at the next login or reboot.
+
+`enabled for <user> (<file>)` covers only lightXDM's drop-in or a recognized legacy `override.conf`. Otherwise the helper prints `disabled`. A preset user adds `preset user <user> (<file>)`. Check notes for unreadable files. [JSON output](cli-reference.md#json-output) distinguishes `unknown-needs-root` from `disabled`.
+
+**Read warnings even if the result is `disabled`.** Another drop-in can enable autologin or override the login with a later `ExecStart=`. The helper also warns about PAM unlock with autologin and a missing, broken or unusable preset user script.
+
+For either account the helper warns if `getent passwd` returns status `2`, a different name, UID `0` or a `*nologin` or `*false` shell. Other lookup errors give notes. Status changes nothing and never calls `systemctl`.
 
 ## Recovery
 
-Before starting the desktop, the Bash, zsh, and fish TTY1 hooks record the attempt by atomically renaming a temporary file to `${XDG_STATE_HOME:-~/.local/state}/lightxdm/startx-attempts`, falling back to `$XDG_RUNTIME_DIR/lightxdm-startx-attempts` if you own the runtime directory and its mode is `700`. If neither location can record the attempt, the hook prints a diagnostic and leaves you at the interactive TTY1 shell.
+If no desktop starts, switch to a console with a login prompt. Try Ctrl+Alt+F2, or Ctrl+Alt+F3 if Ly occupies TTY2. Log in and run `lightxdm-install --doctor` or `bash install.sh --doctor` in your clone. Check [logs and repairs](#automated-diagnostics-and-repair) before resuming.
 
-Right after power-on the graphics driver may still be loading. While systemd reports no graphics device (`loginctl show-seat seat0 -p CanGraphical` says `no`), the hooks print `TTY1 auto-start waits up to 5 s for a graphics device.` and record the attempt after the wait. If none appears, they start the desktop all the same and count the starts of that login in a crash window that is 25 seconds longer, so a computer that never gets a graphics device still pauses after three starts.
+### Why automatic startup pauses
 
-When a TTY1 login finds three attempts across both counters within the past 30 seconds (or the configured crash window in `~/.config/lightxdm/crash-window`, from 30 to 300 seconds), it pauses auto-start, creates `~/.config/lightxdm/no-autostart`, clears the counters, and prints how to resume. Run [`bash install.sh --crash-window <seconds|default>`](cli-reference.md#tty1-start-block-and-settings) (`lightxdm-install` with the package) to raise the window when a desktop crashes more than 10 seconds after starting (so three starts no longer fit in 30 seconds). The Bash, zsh, and fish TTY1 hooks read only the first line of a regular, non-symlink file containing 30 to 300 under real `~/.config` and `~/.config/lightxdm` directories; anything else (including a file under a symlinked `~/.config` or `~/.config/lightxdm`) prints `TTY1 crash window ignored: ...` on stderr and falls back to 30 seconds. `install.sh --status` shows `Crash window: <n> s (<file>)` (or `ignored` / `unknown`, omitted when absent) and `Recent TTY1 launch attempts (<window>s): <n>` (`--status --json` adds `tty1.launch_attempt_window_seconds` and `tty1.recent_launch_attempts` while keeping `tty1.recent_launch_attempts_30s` at 30 seconds), and `--doctor` uses the configured window in its `Auto-start status` warning and adds a `Crash window` warning with a remedy when `~/.config/lightxdm/crash-window` is ignored (below a symlinked `~/.config` or `~/.config/lightxdm`, the `Auto-start pause` row fails instead). `install.sh --status` and `--doctor` combine recent timestamps from both `startx-attempts` and a safe mode-`700` `$XDG_RUNTIME_DIR/lightxdm-startx-attempts` counter (ignoring unsafe runtime directories or symlinks), and `--recover`, `--resume-autostart` and `--fix` clear both counters. `uninstall.sh` removes the persistent counter from the resolved state directory—the custom root saved in `~/.lightxdm-state-home`, an absolute `XDG_STATE_HOME` without newlines or `..` components passed through `sudo` (for older installations), or `~/.local/state/lightxdm` by default—and removes the state directory if empty (plus `~/.lightxdm-state-home` once cleanup succeeds).
+Before starting the desktop, the Bash, zsh and fish blocks record an attempt in `startx-attempts` in the [state directory](installation.md#uninstall), normally `~/.local/state/lightxdm`. They rename a temporary file into place. If necessary they can use `$XDG_RUNTIME_DIR/lightxdm-startx-attempts` when you own that directory and its mode is `700`. **If neither location works, you get a diagnostic and an interactive shell on TTY1.** A busy counter lock also skips startup for that login.
 
-You can also create the marker manually as your user from another TTY or SSH:
+While `loginctl show-seat seat0 -p CanGraphical --value` says `no`, the start block prints `TTY1 auto-start waits up to 5 s for a graphics device.` It checks the counters after waiting. After the full five seconds it adds 25 seconds to the window for that check. It can still try the desktop without a graphics device.
+
+**The fourth attempt pauses if the previous three starts are still in the window.** The block counts starts across both files in the past 30 seconds by default. It creates `~/.config/lightxdm/no-autostart`, clears the counters and prints how to resume. If it cannot create the marker, it skips the desktop for that login and keeps the counters.
+
+Use [`bash install.sh --crash-window <seconds|default>`](cli-reference.md#tty1-start-block-and-settings) or `lightxdm-install --crash-window <seconds|default>` to allow for slower crashes. For example, with starts at 0, 11 and 22 seconds, a check at 33 seconds sees only two starts in the default window.
+
+The start block reads the first line of `~/.config/lightxdm/crash-window`. Use 30 to 300 seconds in a regular file under real `~/.config` and `~/.config/lightxdm` directories. A link, unsafe path or invalid value gives `TTY1 crash window ignored: ...` on standard error and restores the 30-second default.
+
+`--status` and `--doctor` count recent attempts in both files, ignoring unsafe runtime directories and links. `--recover` clears both counters. `--resume-autostart` clears them only with a pause. `--fix` clears them during recovery or when a pause or recent starts need clearing.
+
+- `--status` shows `Recent TTY1 launch attempts (<window>s): <n>` for a nonzero count. A configured window shows `Crash window: <n> s (<file>)`, `ignored` or `unknown`.
+- `--status --json` reports `tty1.launch_attempt_window_seconds` and `tty1.recent_launch_attempts`. The field `tty1.recent_launch_attempts_30s` always covers 30 seconds.
+- `--doctor` uses the configured window in its `Auto-start status` warning. It adds a `Crash window` warning with a remedy for an ignored file. A symlinked `~/.config` or `~/.config/lightxdm` causes an `Auto-start pause` failure.
+
+[Uninstall](installation.md#uninstall) removes the persistent counter, the state directory if empty and `~/.lightxdm-state-home` once cleanup succeeds.
+
+### Skip the desktop
+
+From another TTY or SSH, create the pause marker as your regular user.
+
 ```sh
 mkdir -p ~/.config/lightxdm
 touch ~/.config/lightxdm/no-autostart
 ```
 While the marker exists, the installed `.bash_profile` (and `zsh`/`fish` TTY1 snippets) skips the desktop launch and opens your interactive shell on the next TTY1 login. Other TTYs are unchanged, and no edit to `~/.bash_profile` is needed.
 
-A session that hangs without crashing never reaches the three-start pause, and with autologin you may have no other TTY or SSH to create the marker from. For one boot, add `lightxdm.autostart=0` to the kernel command line in the boot loader (press `e` on the entry in systemd-boot or GRUB and append it to the kernel options). The Bash, zsh, and fish TTY1 hooks then print `TTY1 auto-start skipped for this boot: lightxdm.autostart=0 is on the kernel command line.`, record no launch attempt, and open your interactive shell. Only that exact word counts (`lightxdm.autostart=1` starts the desktop as usual), and the boot loader does not keep the edit, so the next normal boot starts the desktop again unless you create the marker first. If the word is saved in the boot loader entry, every boot skips the desktop: `install.sh --status` then shows `TTY1 auto-start: skipped for this boot (lightxdm.autostart=0 is on the kernel command line)` (`tty1.autostart_skipped_this_boot` in `--json`; an existing `no-autostart` marker is shown first), and `--doctor` adds an `Auto-start status` warning that tells you to boot without it; like every warning it leaves the exit status at 0.
+**A session that hangs without exiting never triggers the crash pause.** With autologin you may have no other TTY or SSH access. To skip the desktop for one boot, press `e` on the boot entry in systemd-boot or GRUB. Append `lightxdm.autostart=0` to the kernel options.
 
-To get a shell from the TTY1 keyboard at any boot, with no second TTY, SSH, or marker to remove later, run [`bash install.sh --autostart-delay <seconds|off>`](cli-reference.md#tty1-start-block-and-settings) (`lightxdm-install` with the package). Or write a number of seconds from 1 to 30 to `~/.config/lightxdm/autostart-delay` manually:
+The hooks print `TTY1 auto-start skipped for this boot: lightxdm.autostart=0 is on the kernel command line.` and open an interactive shell without recording an attempt. Only that exact option works. With `lightxdm.autostart=1` the desktop starts as usual. The boot loader discards the temporary edit. Create the marker to keep the pause for the next boot.
+
+**A saved `lightxdm.autostart=0` skips the desktop on every boot.** `--status` shows `TTY1 auto-start: skipped for this boot (lightxdm.autostart=0 is on the kernel command line)` or lists the `no-autostart` marker first. In JSON look for `tty1.autostart_skipped_this_boot`. A pause or configuration path failure takes priority over the `Auto-start status` boot warning in `--doctor`. A warning alone leaves exit status `0`.
+
+### Wait for a key on TTY1
+
+For a chance to open a shell at every login, set a delay of 1 to 30 seconds with [`bash install.sh --autostart-delay <seconds|off>`](cli-reference.md#tty1-start-block-and-settings) or `lightxdm-install` with the package. This needs no other console, SSH access or marker. You can also set the delay by hand.
+
 ```sh
 mkdir -p ~/.config/lightxdm
 echo 5 > ~/.config/lightxdm/autostart-delay
 ```
-Each TTY1 login then prints `Starting the desktop in 5 s; press any key for a shell.` and waits, before it takes the counter lock or records a launch attempt. A key press prints `TTY1 auto-start skipped: key pressed.`, records no attempt, creates no marker, and opens your interactive shell for that login only; the next TTY1 login offers the window again. Without a key, the desktop starts when the wait ends. The Bash, zsh, and fish TTY1 hooks read only the first line of a regular, non-symlink file containing 1 to 30 under real `~/.config` and `~/.config/lightxdm` directories; anything else (including a file under a symlinked `~/.config` or `~/.config/lightxdm`) prints `TTY1 auto-start delay ignored: ...` on stderr and starts the desktop at once. The `no-autostart` marker and `lightxdm.autostart=0` are checked first, so either one skips the window. Because each start is recorded only after the wait, a delay over 10 seconds keeps three recorded starts from falling within the default 30-second window (raise `--crash-window` if you want the pause to still trigger, or use the key press as your way out of a crash loop). `install.sh --status` shows the setting as `Auto-start delay: 5 s (<file>)`, or `ignored` for a file the hooks would ignore (`tty1.autostart_delay_seconds` in `--json`, `null` when unset or ignored). When `~/.config` or `~/.config/lightxdm` is a symlink, which lightXDM skips, the row reads `Auto-start delay: unknown (...)` and the field is `null`. The hooks' warning scrolls away as soon as the desktop starts, so `--doctor` adds an `Auto-start delay` warning for a file they ignore, with a remedy for the cause: `bash install.sh --autostart-delay 5` (or `--autostart-delay off`) for a regular file whose first line is invalid, `chmod u+r -- <path>` for an unreadable regular file (with a `sudo chown` first when someone else owns it), `bash install.sh --autostart-delay off`, then `bash install.sh --autostart-delay 5` to replace a symlink, making a symlinked `~/.config` or `~/.config/lightxdm` a real directory, or moving a directory or other non-regular file aside. Like every warning it leaves the exit status at 0. Remove the file to start the desktop without waiting. A `~/.bash_profile`, `~/.zprofile` or `config.fish` with the start block of v1.1.0 or older reads neither this file nor `~/.config/lightxdm/crash-window`: `--autostart-delay` and `--crash-window` then set the value and print a note that names the commands for the current block (`--update`, then `--dotfile-updates accept` for a regular file with your own edits, or `--recover --de <id>` without saved install choices, where `<id>` is the installed desktop; for zsh and fish, remove the old block, then run `--setup-shell`). For a linked `~/.bash_profile`, merge the block by hand and choose `keep` for that file in `--dotfile-updates interactive`.
+Each TTY1 login then prints `Starting the desktop in 5 s; press any key for a shell.` before taking the counter lock. Press a key to see `TTY1 auto-start skipped: key pressed.` and open a shell for that login. No attempt or marker is recorded. Otherwise the desktop starts when the wait ends.
 
-To restore desktop auto-start at the next TTY1 login:
+Use a regular `autostart-delay` file under real `~/.config` and `~/.config/lightxdm` directories. The first line must contain 1 to 30. A link, unsafe path or invalid value gives `TTY1 auto-start delay ignored: ...` on standard error and skips the wait. `no-autostart` and `lightxdm.autostart=0` take priority.
+
+**A delay over 10 seconds can prevent the crash pause.** The next check may no longer see all three previous starts. Increase [`--crash-window`](#why-automatic-startup-pauses) or press a key to break the loop.
+
+`install.sh --status` shows the setting as `Auto-start delay: 5 s (<file>)`, or `ignored` for a file the hooks would ignore (`tty1.autostart_delay_seconds` in `--json`, `null` when unset or ignored). When `~/.config` or `~/.config/lightxdm` is a symlink, which lightXDM skips, the row reads `Auto-start delay: unknown (...)` and the field is `null`.
+
+The startup warning can scroll away. Run `bash install.sh --doctor` for the `Auto-start delay` warning and remedy. A warning alone leaves exit status `0`. A linked configuration directory also causes an `Auto-start pause` failure.
+
+- For an invalid first line, run `bash install.sh --autostart-delay 5` or turn the delay off with `bash install.sh --autostart-delay off`.
+- For an unreadable regular file, use `chmod u+r -- <path>`. Correct the owner with `sudo chown` first if needed.
+- To replace a symlink, run `bash install.sh --autostart-delay off` and then `bash install.sh --autostart-delay 5`.
+- Use real directories for `~/.config` and `~/.config/lightxdm`. Move a directory or other non-regular file at the delay path aside.
+
+Remove the delay file to start the desktop without waiting.
+
+### Resume automatic startup
+
+After fixing the cause, [check the saved desktop, template and launcher](cli-reference.md#repair) without rewriting login files. `--resume-autostart` never runs the launcher. Without a pause it leaves counters alone. Manual removal bypasses the checks.
+
 ```sh
-bash install.sh --resume-autostart    # checks the active launcher first, then clears the marker and attempt counters (optional --dry-run)
+bash install.sh --resume-autostart    # add --dry-run for a preview
 # Or remove the marker directly without checking the launcher:
 rm ~/.config/lightxdm/no-autostart
 ```
 
-To keep the session's output, run [`bash install.sh --session-journal on`](cli-reference.md#tty1-start-block-and-settings) (`lightxdm-install` with the package), or create `~/.config/lightxdm/session-journal` manually with `mkdir -p ~/.config/lightxdm && touch ~/.config/lightxdm/session-journal`. From the next TTY1 login, the session's stdout and stderr go to the journal; read them with `bash install.sh --session-log` (`lightxdm-install --session-log`) or `journalctl -b -t lightxdm` (or `journalctl -b -1 -t lightxdm` after a reboot). This needs `systemd-cat` (part of systemd). Plasma and GNOME start most of their components as systemd user services, and uwsm runs a compositor as one (`--uwsm`); these log under their own names (`journalctl --user -b`, or `journalctl --user -b -1` after a reboot), so a crash that paused auto-start is there already, and `--doctor` names this journal in its pause advice and its recent-launch warning for such a session. The `lightxdm` identifier holds only what the session launcher itself prints, which on a working Plasma session can be nothing. Run `bash install.sh --session-journal off` (or remove the file) to send the output to the terminal again.
+### Record the session log
 
-By default the TTY1 hooks replace the login shell with the desktop, so logging out of an autologin desktop makes getty log you in and start the desktop again at once, and quick logouts count toward the crash-loop pause. To get a console instead, create `~/.config/lightxdm/return-to-shell` with `mkdir -p ~/.config/lightxdm && touch ~/.config/lightxdm/return-to-shell`. From the next TTY1 login, the Bash, zsh, and fish hooks still record the launch attempt and still honor `session-journal`, but run the desktop as a child of the login shell. When the desktop exits they print `Desktop session ended (status N); this shell stays logged in on TTY1. Type exit to log out.` and continue with the rest of your shell startup (`~/.bashrc` for Bash). Type `exit` to log out; with autologin, getty then starts the desktop again. `install.sh --status` shows `Return to shell: enabled (<file> exists; ...)` while the marker exists (`tty1.return_to_shell` in `--json`), and `Return to shell: unknown (...)` with `null` in `--json` when a symlinked `~/.config` or `~/.config/lightxdm` is skipped. Remove the file to restore the default.
+Run `bash install.sh --session-log` or `lightxdm-install --session-log` as your regular user. The header names the source and time window, which can include several starts. Existing `~/.config` and `~/.config/lightxdm` must be real, searchable directories. [Exit 1](cli-reference.md#check-the-setup) means no usable source or a read failure.
 
-**Screen-lock risk:** the shell left on TTY1 is already logged in. With password login (no lightXDM autologin drop-in), a screen locker or compositor that crashes ends the desktop session and leaves that authenticated shell open to anyone at the keyboard, where the default setup would return to a password prompt. `--doctor` warns (`Return to shell`) when the marker exists and lightXDM's autologin drop-in is not enabled. Autologin opens a shell for anyone at TTY1 already, so the doctor stays quiet there.
+- With capture enabled it reads your entries under `journalctl -t lightxdm`. Otherwise it uses `journalctl --user` for Plasma, GNOME and `uwsm start`, or `${XDG_DATA_HOME:-~/.local/share}/xorg/Xorg.0.log` for X11.
+- A regular `no-autostart` file sets the journal window from its modification time minus the crash window and another 30 seconds through five seconds after it, even across boots. A symlink or directory can pause startup but sets no window. As with a missing marker, you get the last 50 journal lines of this boot or the current Xorg log alone.
+- For X11 the command reads the last 50 lines of `Xorg.0.log`, which must be a readable regular file. If the marker predates the log, a readable `Xorg.0.log.old` adds up to 50 earlier lines. It refuses symlinked logs.
 
-To run the desktop through a command of your own (an SSH agent, `nice`, a logger) without editing the managed launcher, create an executable `~/.config/lightxdm/session-wrapper`. After recording the launch attempt, the Bash, zsh, and fish hooks run it in front of the launcher and pass the launcher (`$HOME/.wayland-session` or `startx`) as its last argument, so the wrapper must end by running `"$@"`, normally with `exec`. The launcher stays as installed, so `--update` keeps refreshing it instead of writing a `*.lightxdm-new` beside an edited copy. Session-journal capture wraps the wrapper (`systemd-cat -t lightxdm <wrapper> <launcher>`), and with `return-to-shell` the status line reports the wrapper's exit status. For example, one `ssh-agent` for the whole session:
+To capture the next start, run [`bash install.sh --session-journal on`](cli-reference.md#tty1-start-block-and-settings) or `lightxdm-install --session-journal on`. You can also run `mkdir -p ~/.config/lightxdm && touch ~/.config/lightxdm/session-journal`. When available, `systemd-cat` sends the launcher's standard output and errors to the journal.
+
+- Read captured output with `journalctl -b -t lightxdm` or `journalctl -b -1 -t lightxdm` after a reboot.
+- For Plasma, GNOME or `--uwsm` also check `journalctl --user -b` or `journalctl --user -b -1` after a reboot. Most Plasma and GNOME components and uwsm compositors log as systemd user services even without capture. `--doctor` names this journal for pauses or recent launches. The `lightxdm` tag covers only the launcher, which can be silent on Plasma.
+
+Run `bash install.sh --session-journal off` or remove the marker to send output back to the terminal.
+
+### Return to the login shell
+
+The TTY1 hooks normally replace the login shell with the desktop. With autologin, getty logs you back in as soon as you log out, so the desktop starts again. Quick logouts count toward the crash-loop pause.
+
+To keep the shell open, run `mkdir -p ~/.config/lightxdm && touch ~/.config/lightxdm/return-to-shell`. From the next TTY1 login the hooks run the desktop as a child of the shell. They still record the attempt and honor `session-journal`.
+
+When the desktop exits, the hooks print `Desktop session ended (status N); this shell stays logged in on TTY1. Type exit to log out.` and continue shell startup (`~/.bashrc` for Bash). Type `exit` to log out. Autologin then starts the desktop again.
+
+`--status` shows `Return to shell: enabled (<file> exists; ...)` when the marker exists (`tty1.return_to_shell` in JSON). With a symlinked `~/.config` or `~/.config/lightxdm` it shows `Return to shell: unknown (...)` and JSON reports `null`. Remove the marker to restore the default.
+
+**Anyone at the keyboard can use the authenticated shell after logout or a crash.** A failed locker can also leave the desktop unlocked. `--doctor` warns about `Return to shell` only when it finds autologin disabled in readable settings. If it cannot read them, check the marker yourself.
+
+### Run a session wrapper
+
+To start an SSH agent, `nice` or a logger without editing the launcher, create an executable `~/.config/lightxdm/session-wrapper`. The hooks record the launch attempt and pass the launcher (`$HOME/.wayland-session` or `startx`) as the last argument. End the wrapper by running `"$@"`, normally with `exec`.
+
+An unedited launcher still gets refreshed by `--update`. With journal capture the command is `systemd-cat -t lightxdm <wrapper> <launcher>`. With `return-to-shell` the status line reports the wrapper's exit status. This example starts one `ssh-agent` for the whole session.
 
 ```sh
 mkdir -p ~/.config/lightxdm
@@ -585,34 +703,50 @@ printf '%s\n' '#!/bin/sh' 'exec ssh-agent "$@"' >~/.config/lightxdm/session-wrap
 chmod 755 ~/.config/lightxdm/session-wrapper
 ```
 
-The session launchers point `SSH_AUTH_SOCK` at `gpg-agent` when `enable-ssh-support` is set (see [gpg-agent.md](gpg-agent.md)), which replaces this agent's socket.
+A [working GPG SSH socket](gpg-agent.md#how-it-works) can replace the wrapper's socket when `enable-ssh-support` is valid.
 
-The wrapper must leave the launcher in the login session. One that moves it into a scope or service of its own (`systemd-run --user --scope`) leaves an X11 desktop without keyboard and mouse: the X server asks logind for the session of its own process, finds none there, and cannot open the input devices. To cap the desktop's memory, limit your account's slice instead; it covers every login of that account and its user services:
+**Leave the launcher in the login session.** A wrapper that moves it into a separate scope or service (`systemd-run --user --scope`) leaves X11 without keyboard and mouse. The X server cannot find its login session through logind to open the devices. To cap memory, limit your account's slice. This affects every login and user service for that account.
 
 ```sh
 sudo systemctl set-property user-$(id -u).slice MemoryMax=8G
 ```
 
-The limit applies at once and stays after a reboot. To remove it later, run the next command; it also removes every other override you set on that slice with `systemctl set-property` or `systemctl edit`:
+The limit applies immediately and survives a reboot. **The command below removes every other override on that slice from `systemctl set-property` or `systemctl edit` too.**
 
 ```sh
 sudo systemctl revert user-$(id -u).slice
 ```
 
-The hooks use the file only when it is a regular executable file you own and not a symlink. Anything else at that path is ignored with `TTY1 session wrapper ignored: <path> must be a regular executable file you own.` on stderr, and the desktop starts without it. Every start through the wrapper counts toward the crash-loop pause, so a wrapper that fails at once pauses auto-start after three starts within 30 seconds (or the `--crash-window` value); `--doctor` then names it in the `Auto-start pause` advice, with a command that moves it to `session-wrapper.off` and keeps an earlier one there as a numbered copy. `install.sh --status` shows `Session wrapper: <path>`, `Session wrapper: ignored (...)`, or `Session wrapper: none` (`tty1.session_wrapper` in `--json`: the path, `"ignored"`, or `"none"`). The stderr warning scrolls away as soon as the desktop starts, so `--doctor` adds a `Session wrapper` warning for a wrapper the hooks ignore, with a remedy for the cause: `chmod u+x -- <path>` for a file that is not executable (with a `sudo chown` first when someone else owns it), replacing the link with the file it points to for a symlink, or moving a directory or other non-regular file aside. Like every warning it leaves the exit status at 0, and the `Session wrapper` doctor row appears only when `~/.config` and `~/.config/lightxdm` are real, searchable directories. Remove the file to start the launcher directly again.
+The wrapper must be a regular executable file you own. The hooks skip symlinks. For an invalid wrapper they print `TTY1 session wrapper ignored: <path> must be a regular executable file you own.` on standard error and start the desktop directly.
 
-`uninstall.sh` keeps `~/.config/lightxdm` and every file inside it in place, so these settings (`no-autostart`, `autostart-delay`, `crash-window`, `session-journal`, `return-to-shell`, `session-wrapper`) and any user session templates survive an uninstall and take effect again on a reinstall; see [What uninstall keeps](installation.md#what-uninstall-keeps) for why they are kept and how to remove the directory.
+Every launch through a wrapper counts. A failing wrapper can trigger the [crash pause](#why-automatic-startup-pauses). The `Auto-start pause` advice from `--doctor` names the command to move it to `session-wrapper.off` and keep any earlier copy under a numbered name.
+
+- `--status` shows `Session wrapper: <path>`, `Session wrapper: ignored (...)` or `Session wrapper: none`. The JSON field `tty1.session_wrapper` holds the path, `"ignored"` or `"none"`. With a symlinked `~/.config` or `~/.config/lightxdm` the status is `Session wrapper: unknown (...)` and the JSON field is `null`.
+- `--doctor` reports `Session wrapper` only for an ignored wrapper under real, searchable `~/.config` and `~/.config/lightxdm` directories. A warning alone leaves exit status 0. Confirm a valid wrapper with `--status`.
+- For a missing execute bit use `chmod u+x -- <path>`. Correct the owner with `sudo chown` first if needed. Replace a symlink with its target file or move a directory or other non-regular file aside.
+
+Remove the wrapper to start the launcher directly again.
+
+**[Uninstall keeps these settings and your session templates](installation.md#what-uninstall-keeps).** They take effect again if you reinstall lightXDM.
+
+### Updating an old start block
+
+From 1.1.0 or older, update the login file before relying on `--autostart-delay`, `--crash-window` or `--session-journal`. An old start block ignores these settings even if the command saves them. The command prints a note when it detects this.
+
+- For Bash, run `bash install.sh --update` and then `bash install.sh --dotfile-updates interactive`. [Review the changes](cli-reference.md#update) and adopt the profile if appropriate. For a linked profile, merge it by hand and choose `keep`. **`--dotfile-updates accept` would adopt every waiting file.**
+- Without saved install choices, run `bash install.sh --recover --de <id>` with the installed desktop's ID.
+- For managed zsh or fish blocks run `bash install.sh --setup-shell auto`. Replace manual blocks with [current `--shell-snippet` output](#zsh-and-fish-users) in the file behind any link. On an unlinked path you can remove the manual block and switch to managed setup.
 
 ### Automated Diagnostics and Repair
 
-Instead of editing files by hand, run these commands as your regular user. [Check the setup](cli-reference.md#check-the-setup) and [Repair](cli-reference.md#repair) describe them in full.
+Run these commands as your regular user. For `--recover` or `--fix` you need a saved desktop or `--de <id>` and a usable template. See [diagnostics](cli-reference.md#check-the-setup) and [repair options](cli-reference.md#repair) for limits and exit codes.
 
 | Command | What it does |
 |---|---|
-| `bash install.sh --doctor` | checks your home files, the login shell, PAM, the keyring and the next boot, and names the command that repairs each problem; it changes nothing |
-| `bash install.sh --session-log` | prints the log of the last desktop start on TTY1 |
-| `bash install.sh --resume-autostart` | checks the launcher and lifts the crash-loop pause, without rewriting a dotfile |
-| `bash install.sh --recover` | writes fresh session dotfiles into your home and keeps your edits as `*.lightxdm-edited*`; it needs no `sudo` and leaves the system alone |
-| `bash install.sh --fix` | finds and repairs what is broken in your home and, for the machine login owner, in the system, then runs `--doctor` |
+| `bash install.sh --doctor` | Check login files, PAM, keyring and next boot without changes. Follow any suggested remedies. |
+| `bash install.sh --session-log` | Read [relevant journal or Xorg lines](#record-the-session-log). |
+| `bash install.sh --resume-autostart` | Check the saved template and launcher, then lift a pause without rewriting files. |
+| `bash install.sh --recover` | **Replace** home session files under the [backup rules](installation.md#configuration-lifecycle). No `sudo` or shared changes. |
+| `bash install.sh --fix` | Preview with `--dry-run`. Repairs home files and, for the owner, shared settings. **Full recovery can replace a working launcher.** Runs `--doctor` afterwards. |
 
 `--resume-autostart`, `--recover` and `--fix` take `--dry-run` to show first what they would change.

@@ -1,0 +1,43 @@
+% From the repository root, run the last command twice for PDF bookmarks.
+% mkdir -p scratch
+% lualatex -output-directory=scratch docs/images/architecture.tex
+% lualatex -output-directory=scratch docs/article.tex
+\documentclass[11pt,parskip=half-,headings=small]{scrartcl}
+\usepackage[hmargin=28mm,vmargin=24mm]{geometry}
+\usepackage{fontspec,microtype,graphicx,xcolor,array,booktabs,enumitem,xstring}
+\setmainfont{Noto Serif}
+\setsansfont{Noto Sans}
+\setmonofont[Scale=0.88]{DejaVu Sans Mono}
+\definecolor{ink}{HTML}{163651}
+\definecolor{link}{HTML}{006661}
+\addtokomafont{disposition}{\color{ink}}
+\RedeclareSectionCommands[beforeskip=-1.7\baselineskip,afterskip=.7\baselineskip]{section,subsection}
+\usepackage[pipeTables]{markdown}
+\usepackage[colorlinks,urlcolor=link,linkcolor=link]{hyperref}
+\urlstyle{same}
+\raggedbottom
+\setlength{\emergencystretch}{2em}
+
+% The Markdown table has two columns. Give both room to wrap.
+\renewcommand{\markdownLaTeXReadAlignments}[2]{%
+  \markdownLaTeXTableAlignment{@{}>{\raggedright\arraybackslash}p{.40\linewidth}
+    >{\raggedright\arraybackslash}p{\dimexpr.60\linewidth-2\tabcolsep}@{}}}
+\renewcommand{\arraystretch}{1.45}
+\newcommand{\articleLink}[2]{%
+  \IfBeginWith{#2}{https://}{\mbox{\href{#2}{\nolinkurl{#2}}}}%
+    {\href{https://github.com/eserlxl/lightXDM/blob/main/docs/#2}{#1}}}
+\markdownSetup{renderers={
+  headingOne={\pdfbookmark[0]{#1}{title}\hypersetup{pdftitle={#1}}%
+    {\raggedright\usekomafont{disposition}\LARGE #1\par}\smallskip},
+  headingTwo={\addsec{#1}},
+  headingThree={\subsection*{#1}},
+  codeSpan={\mbox{\texttt{#1}}},
+  link={\articleLink{#1}{#3}},
+  image={\par\noindent\includegraphics[width=\linewidth,alt={#1}]{scratch/architecture.pdf}\par},
+  olBeginTight={\begin{enumerate}[leftmargin=*,nosep,itemsep=.55em]%
+    \sffamily\fontsize{9.6}{12}\selectfont\raggedright},
+  olEndTight={\end{enumerate}}
+}}
+\begin{document}
+\markdownInput{docs/article.md}
+\end{document}

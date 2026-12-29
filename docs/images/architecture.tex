@@ -1,0 +1,43 @@
+% From the repository root, with scratch/ present
+% lualatex -output-directory=scratch docs/images/architecture.tex
+% pdftocairo -svg scratch/architecture.pdf docs/images/architecture.svg
+\documentclass[tikz]{standalone}
+\usepackage{fontspec}
+\setsansfont{Noto Sans}
+\setmonofont{DejaVu Sans Mono}
+\usetikzlibrary{arrows.meta,backgrounds}
+\definecolor{ink}{HTML}{163651}
+\definecolor{copper}{HTML}{8B390B}
+\begin{document}
+\begin{tikzpicture}[
+  x=1pt,y=-1pt,font=\sffamily\fontsize{13}{16}\selectfont,
+  box/.style={minimum height=26pt,minimum width=118pt,inner xsep=9pt,
+    line width=1.2pt,draw=ink,fill=blue!5!white,text=ink},
+  added/.style={box,rounded corners=10pt,dash pattern=on 5pt off 2.5pt,
+    draw=copper,fill=orange!12!white,text=copper},
+  flow/.style={draw=ink,line width=1.25pt,-{Stealth[length=6pt,width=6pt]}}
+]
+  \node[box]   (getty)   at (0,0)    {getty@tty1.service starts agetty};
+  \node[box]   (login)   at (0,40)   {login and PAM};
+  \node[added] (rules)   at (-146,40){Added PAM rules};
+  \node[box]   (logind)  at (146,40) {logind};
+  \node[box]   (shell)   at (0,80)   {Login shell reads its profile};
+  \node[added] (start)   at (0,120)  {TTY1 start block};
+  \node[box]   (xinit)   at (-105,172) {startx and xinit};
+  \node[added] (xfile)   at (-105,212) {\ttfamily\string~/.xinitrc};
+  \node[added] (wfile)   at (105,172)  {\ttfamily\string~/.wayland-session};
+  \node[box]   (comp)    at (105,212)  {Wayland compositor};
+  \node[box]   (xdesk)   at (-105,252) {X11 desktop};
+  \node[box]   (wdesk)   at (105,252)  {Wayland desktop};
+
+  \foreach \a/\b in {getty/login,rules/login,login/logind,login/shell,
+                      shell/start,xinit/xfile,xfile/xdesk,wfile/comp,comp/wdesk}
+    \draw[flow] (\a) -- (\b);
+  \draw[flow] (start) -- (0,146) -| (xinit);
+  \draw[flow] (0,146) -| (wfile);
+  \begin{scope}[on background layer]
+    \fill[white] ([shift={(-8pt,-8pt)}]current bounding box.south west)
+      rectangle ([shift={(8pt,8pt)}]current bounding box.north east);
+  \end{scope}
+\end{tikzpicture}
+\end{document}
