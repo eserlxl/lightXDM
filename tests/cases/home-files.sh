@@ -2515,14 +2515,17 @@ check_gnome_session_import() (
     "NOTE='two words' exec gnome-session" 'QT_QPA_PLATFORM="wayland;xcb" exec gnome-session' \
     "NOTE='\$5 (a|b) \\' exec gnome-session" \
     $'exec\t/usr/bin/gnome-session' $'exec env \\\n  FOO=1 \\\n  /usr/bin/gnome-session' \
-    $'exec 3>&1 # log \\\nexec /usr/bin/gnome-session' "exec gnome-session>>\"\$HOME/log\" 2>&1"; do
+    $'exec 3>&1 # log \\\nexec /usr/bin/gnome-session' "exec gnome-session>>\"\$HOME/log\" 2>&1" \
+    $'export XDG_CURRENT_DESKTOP=sway\nexport XDG_CURRENT_DESKTOP="GNOME"' 'export XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_TYPE=x' \
+    $'export XDG_CURRENT_DESKTOP=GNOME\nexport XDG_CURRENT_DESKTOP="$XDG_CURRENT_DESKTOP:GTK"'; do
     printf '%s' "$line" >"$template"
     installing_template="$template" needs_gnome_session_type work || { echo "missed $line"; return 1; }
   done
   for line in 'export XDG_CURRENT_DESKTOP="GNOMEX"' "export XDG_CURRENT_DESKTOP=\$GNOME" \
     'NAME=value gnome-session' "NOTE='exec gnome-session'" 'NAME=value PATH=/other exec gnome-session' \
     "NAME=\$value exec gnome-session" "NAME=\"\$value\" exec gnome-session" ' NAME=value exec gnome-session' \
-    "exec sway -c 'gnome-session'" $'exec sway \\\n  gnome-session-x'; do
+    "exec sway -c 'gnome-session'" $'exec sway \\\n  gnome-session-x' \
+    $'export XDG_CURRENT_DESKTOP="GNOME"\nexport XDG_CURRENT_DESKTOP=sway\nexec sway'; do
     printf '%s\n' "$line" >"$template"
     if installing_template="$template" needs_gnome_session_type work; then echo "matched $line"; return 1; fi
   done
