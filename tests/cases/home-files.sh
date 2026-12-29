@@ -3738,7 +3738,7 @@ for uw_opt_case in '-g 60 -- bash|' '-g 60 -e -D Hyprland bash|' '-U run bash|' 
   '-D Hyprland >>log 2>&1 -- missing-wm;true|missing-wm' '-N $NAME -g "${NAME}$@" -- missing-wm>>log|missing-wm' \
   '-N ${NAME:-a|b} -- missing-wm>>log|missing-wm' '-N "${NAME:-"a;b"}" -- bash|' '-g $((1<2?60:30)) -- bash|' '-N `true;true` -- missing-wm>>log|missing-wm' \
   "-N \$'a\\'b;c' -- bash|" '-D $(cat</dev/null) -- missing-wm|missing-wm' '--name=<(true) -- bash|' \
-  '>>"$(echo ")")" -- bash|' '-D @(Hyprland|Sway) -- bash|' '-g 60&>log bash|' '-- İşYok|İşYok'; do
+  '>>"$(echo ")")" -- bash|' '-D @(Hyprland|Sway) -- bash|' '-g 60&>log bash|' '&>>"${STATE:-${HOME}/state}/log" -- bash|' '-- İşYok|İşYok'; do
   printf '%s\n' '#!/bin/bash' "exec uwsm start ${uw_opt_case%|*}" >"$uw_wrap_dir/tmpl/.wayland-session-uwopt"
   uw_rc=0
   uw_opt_out="$(uw_csc "$uw_wrap_dir/tmpl/.wayland-session-uwopt")" || uw_rc=$?
@@ -3752,9 +3752,9 @@ done
 
 # An operator ends the word before it without a blank, but not inside quotes. A redirect can also stand before the program.
 # shellcheck disable=SC2016  # the start script expands them
-for uw_opt_case in 'missing-wm>>"$HOME/log.$$" 2>&1|missing-wm' '"missing;wm"&>log|missing;wm' 'missing\;wm;|missing;wm' \
-  '2>>log missing-wm|missing-wm' '2>>log|' '>>"$HOME/log-$(date "+%d %B")" 2>&1|' \
-  '>>"$HOME/log-$(date "+%d %B")" missing-wm|missing-wm' '>>"$(basename "$(pwd) x")" bash|'; do
+for uw_opt_case in 'missing-wm>>"$HOME/log.$$" 2>&1|missing-wm' '"missing;wm"&>log|missing;wm' 'missing\;wm&|missing;wm' \
+  '2>>log missing-wm|missing-wm' '2>>log|' '>>"$HOME/log-$(date "+%d %b %Y")" 2>&1|' \
+  '>>"$HOME/log-$(date "+%d %B")" missing-wm|missing-wm' '>>"$(basename "a b $(pwd)")" bash|'; do
   printf '%s\n' '#!/bin/bash' "exec ${uw_opt_case%|*}" >"$uw_wrap_dir/tmpl/.wayland-session-uwopt"
   uw_rc=0
   uw_opt_out="$(uw_csc "$uw_wrap_dir/tmpl/.wayland-session-uwopt")" || uw_rc=$?

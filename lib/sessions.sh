@@ -1441,7 +1441,7 @@ template_session_exec() {
       [[ "$next" == \&* || "${line##*[[:blank:]]}" == *[!0-9]* ]] || line="${line%"${line##*[[:blank:]]}"}"
       session_line="$line ${next:${#BASH_REMATCH[1]}}"
     else
-      [[ "$next" == [\<\>]* ]] || session_line="$line"
+      [[ "$next" == [\<\>]* || "$next" == "&>"* ]] || session_line="$line"
       break
     fi
   done
