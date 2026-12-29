@@ -2518,7 +2518,8 @@ check_gnome_session_import() (
     $'exec 3>&1 # log \\\nexec /usr/bin/gnome-session' "exec gnome-session>>\"\$HOME/log\" 2>&1" \
     $'export XDG_CURRENT_DESKTOP=sway\nexport XDG_CURRENT_DESKTOP="GNOME"' 'export XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_TYPE=x' \
     $'export XDG_CURRENT_DESKTOP=GNOME\nexport XDG_CURRENT_DESKTOP="$XDG_CURRENT_DESKTOP:GTK"' \
-    "export XDG_CURRENT_DESKTOP=GNOME:\$XDG_CURRENT_DESKTOP"; do
+    "export XDG_CURRENT_DESKTOP=GNOME:\$XDG_CURRENT_DESKTOP" "export XDG_CURRENT_DESKTOP=GNOME\${EXTRA:+:\$EXTRA}" \
+    $'export XDG_CURRENT_DESKTOP=GNOME\nexport XDG_CURRENT_DESKTOP="${EXTRA:+$EXTRA:}$XDG_CURRENT_DESKTOP"'; do
     printf '%s' "$line" >"$template"
     installing_template="$template" needs_gnome_session_type work || { echo "missed $line"; return 1; }
   done
