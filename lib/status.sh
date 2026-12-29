@@ -219,7 +219,7 @@ autologin_note_needs_root() {
 }
 
 # Return 0 for a launcher in command position, 1 for none, or 2 for a profile that needs inspection.
-# An alias or abbr definition starts nothing.
+# An alias or abbr definition starts nothing, nor does a question whether the program is there.
 # shellcheck disable=SC2016  # The patterns match literal shell text.
 shell_file_has_trigger() {
   local file="$1" profile own bundled="" named=0 begin end rest block old=() parse=()
@@ -374,13 +374,13 @@ shell_file_has_trigger() {
             function | case | switch | *'()'*) compound=1 ;;
           esac
         fi
-      elif [[ "$head" == command && "$word" =~ ^-[vVq]$ ]]; then
+      elif [[ "$head" == command && "$word" =~ ^-[svVq]+$ ]]; then
         head='test'
       elif [[ "$head" =~ ^(command|builtin)$ && "${word##*/}" =~ ^(echo|printf)$ ]]; then
         head="$word"
       else
         case "${head##*/}" in
-          : | echo | printf | alias | abbr | test | '[' | export | set | for) ;;
+          : | echo | printf | alias | abbr | type | which | hash | test | '[' | export | set | for) ;;
           *) [[ ! "$word" =~ $mention ]] || return 2 ;;
         esac
         [[ "$word" != '()' ]] || compound=1

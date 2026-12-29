@@ -3333,6 +3333,9 @@ done <<'EOF'
 configured|if test -t 0; then exec "$HOME/.wayland-session"; fi
 configured|while test -t 0; do A=1 B=two xinit; done
 configured|test -n "$DISPLAY" || exec startx
+configured|type startx >/dev/null 2>&1 && exec startx
+configured|which startx >/dev/null && exec startx
+configured|hash startx 2>/dev/null && exec startx
 missing-trigger|printf '%s\n' 'then exec startx; do xinit' # && ~/.wayland-session
 missing-trigger|/usr/bin/printf '%s\n' startx
 missing-trigger|command echo 'run xinit from TTY1'
@@ -3464,6 +3467,7 @@ for js_shell in zsh fish; do
       "v162|custom|$js_v162" "v162-own-lines|custom|$js_fish_own$js_v162"$'\n'"$js_fish_own"
       "v162-changed|ambiguous|${js_v162/-t lightxdm/-t mine}"
       $'own-chain|custom|test (tty) = /dev/tty1; and test -z "$DISPLAY"\nand exec startx' "own-or|custom|test -n \"\$DISPLAY\"; or exec startx"
+      'own-asks|custom|type -q startx; and command -sq startx; and exec startx'
       "v110-changed|ambiguous|${js_old/exec startx/exec  startx}")
     # A syntax error anywhere in the file keeps fish from running any of it.
     for js_block in "$js_old" "$js_new"; do
