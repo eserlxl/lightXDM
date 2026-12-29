@@ -111,6 +111,15 @@ machine_login_is_fresh() {
   [[ $needs_sudo -eq 0 ]] || return 2
 }
 
+# A reinstalled system with the old home folder has no shared configuration to adopt: name the install that sets it up.
+note_fresh_machine_login() {
+  local fresh_rc=0 saved_de=""
+  machine_login_is_fresh 0 || fresh_rc=$?
+  if [[ $fresh_rc -ne 1 ]] && saved_de="$(saved_install_de 2>/dev/null)"; then
+    OWNER_NOTE="Machine login owner: unassigned. This computer's login settings are not set up for lightXDM; run $(saved_install_command "$(script_cmd install.sh)" "$saved_de")$(missing_hook_option)."
+  fi
+}
+
 plan_install_owner() {
   local allow_claim="$1" preview="$2"
   # --update reuses this decision and descriptor when it applies the saved choices.
@@ -145,6 +154,7 @@ plan_install_owner() {
       OWNER_NOTE+=" Shared login configuration is skipped for $DESKTOP_USER (UID $install_uid)."
     fi
   else
+    [[ "$MACHINE_OWNER_UID" != none ]] || note_fresh_machine_login
     OWNER_NOTE+=" Shared login configuration is skipped for $DESKTOP_USER (UID $install_uid)."
   fi
 }

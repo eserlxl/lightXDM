@@ -3506,6 +3506,7 @@ update_owner_question_case() (
   local root="$TMP_DIR/update_owner_question" c="" out="" rc=0 answer="" number=0 doctor="" doctor_rc=0 status="" all="" shared=""
   local asked="Did testuser, and not another account, set lightXDM up on this computer?"
   local reinstall="If you reinstalled the system and kept your home folder, answer no and run"
+  local not_set_up="Machine login owner: unassigned. This computer's login settings are not set up for lightXDM; run"
   local would_ask="Without --dry-run, the update asks on a terminal whether testuser is the owner."
   local skipped="Shared login configuration is skipped for testuser (UID $EUID)."
   local checking="=> Checking the setup ($CMD_INSTALL --doctor lists every check)..."
@@ -3720,12 +3721,12 @@ PY
       return 1
     fi
     if ! status="$("${run[@]}" --status 2>&1)" ||
-      ! grep -Fqx "Machine login owner: unassigned. This computer's login settings are not set up for lightXDM; run $install." <<<"$status"; then
+      ! grep -Fqx "$not_set_up $install." <<<"$status"; then
       echo "old home ($case_row) --status: $status"
       return 1
     fi
     on_terminal $'n\n' --update
-    if ! ends_with_check || [[ $rc -ne 0 || "$out" != *"$reinstall $install"$'\n'"$asked"*"$skipped"* ||
+    if ! ends_with_check || [[ $rc -ne 0 || "$out" != *"$reinstall $install"$'\n'"$asked"*"$not_set_up $install. $skipped"* ||
       "$(files_of etc)" != "$shared" || -e "$c/sudo.log" ]]; then
       echo "old home ($case_row) --update: rc=$rc out=$out"
       return 1

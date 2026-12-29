@@ -854,12 +854,7 @@ inspect_machine_owner_status() {
   case "$MACHINE_OWNER_UID" in
     none)
       MACHINE_OWNER_STATUS_STATE=unassigned
-      # A reinstalled system with the old home folder has no shared configuration to adopt.
-      local fresh_rc=0 saved_de=""
-      machine_login_is_fresh 0 || fresh_rc=$?
-      if [[ $fresh_rc -ne 1 ]] && saved_de="$(saved_install_de 2>/dev/null)"; then
-        OWNER_NOTE="Machine login owner: unassigned. This computer's login settings are not set up for lightXDM; run $(saved_install_command "$(script_cmd install.sh)" "$saved_de")$(missing_hook_option)."
-      fi
+      note_fresh_machine_login
       ;;
     unknown) MACHINE_OWNER_STATUS_STATE=unknown-needs-root ;;
     "")
