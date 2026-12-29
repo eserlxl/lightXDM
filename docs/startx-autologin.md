@@ -733,7 +733,7 @@ Remove the wrapper to start the launcher directly again.
 
 From 1.1.0 or older, update the login file before relying on `--autostart-delay`, `--crash-window` or `--session-journal`. An old start block ignores these settings even if the command saves them. The command prints a note when it detects this.
 
-- For Bash, run `bash install.sh --update` and then `bash install.sh --dotfile-updates interactive`. [Review the changes](cli-reference.md#update) and adopt the profile if appropriate. For a linked profile, merge it by hand and choose `keep`. **`--dotfile-updates accept` would adopt every waiting file.**
+- For Bash, run `bash install.sh --update` and then `bash install.sh --dotfile-updates interactive`. [Review the changes](cli-reference.md#update) and adopt only `~/.bash_profile` if appropriate. Choose `skip` to leave other updates waiting. For a linked profile, merge it by hand and choose `keep`. **`--dotfile-updates accept` would adopt every waiting file.**
 - Without saved install choices, run `bash install.sh --recover --de <id>` with the installed desktop's ID.
 - For managed zsh or fish blocks run `bash install.sh --setup-shell auto`. Replace manual blocks with [current `--shell-snippet` output](#zsh-and-fish-users) in the file behind any link. On an unlinked path you can remove the manual block and switch to managed setup.
 

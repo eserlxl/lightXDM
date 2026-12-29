@@ -38,6 +38,14 @@ mkdir -p "$wl_sw_bundled"
   export USER="testuser"
   copy_dotfiles "plasma" 2>/dev/null
 )
+if wl_sw_preview="$(HOME="$wl_sw_bundled" copy_dotfiles xfce 1 2>&1)" &&
+  [[ "$wl_sw_preview" == *"Remove dotfile (own content stays in a copy): $wl_sw_bundled/.wayland-session"* &&
+    ! -e "$wl_sw_bundled/.wayland-session.lightxdm.bak" && ! -e "$wl_sw_bundled/.xinitrc" ]] &&
+  cmp -s "$wl_sw_bundled/.wayland-session" "$REPO_ROOT/dotfiles/.wayland-session-plasma"; then
+  pass "the X11 preview does not promise a copy of an unedited Wayland launcher"
+else
+  fail "X11 preview for a bundled Wayland launcher (output=$wl_sw_preview)"
+fi
 wl_sw_bundled_out="$(
   export HOME="$wl_sw_bundled"
   export USER="testuser"

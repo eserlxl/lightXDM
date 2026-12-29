@@ -1149,7 +1149,8 @@ for old_block_case in "note|$bash_stub_dir|v110" "quiet|$bash_stub_dir|current" 
         [[ "$(cat "$old_block_home/.config/lightxdm/$old_block_name")" == "$old_block_value" ]] || old_block_rc="unset"
       fi
       if [[ $old_block_rc != 0 || $old_block_got != "$old_block_expect" ]] ||
-        [[ $old_block_got == note && ( "$old_block_out" != *"$old_block_note$old_block_name yet"*"$CMD_INSTALL --update ("*"--dotfile-updates accept;"*"--recover --de <id>; <id> is the installed desktop)"* ) ]]; then
+        [[ $old_block_got == note && ( "$old_block_out" != *"$old_block_note$old_block_name yet"*"$CMD_INSTALL --update ("*"$CMD_INSTALL --dotfile-updates interactive"*"--recover --de <id>; <id> is the installed desktop)"* ||
+          "$old_block_out" == *"--dotfile-updates accept"* ) ]]; then
         old_block_report+=" [$old_block_case --$old_block_name $old_block_args: rc=$old_block_rc out=$old_block_out]"
       fi
     done
@@ -1253,6 +1254,22 @@ if [[ -z "$old_block_report" ]]; then
   pass "--autostart-delay, --crash-window, --session-journal and the update summary say when the ~/.bash_profile of v1.1.0 or your own does not read the setting"
 else
   fail "settings that an old ~/.bash_profile does not read:$old_block_report"
+fi
+
+# A second offer must not cost the user their launcher settings just to get the new Bash block.
+cp -- "$old_block_home/v110" "$old_block_home/.bash_profile"
+printf '# my launcher edit\n' >>"$old_block_home/.xinitrc"
+cp -- "$old_block_home/.xinitrc" "$old_block_home/launcher"
+if old_block_out="$(MACHINE_OWNER_FILE="$TMP_DIR/old_block_owner" old_block_set "$bash_stub_dir" --update)" &&
+  [[ "$old_block_out" == *"${old_block_note}autostart-delay yet"*"$CMD_INSTALL --dotfile-updates interactive"*"adopt only ~/.bash_profile"* &&
+    "$old_block_out" != *"--dotfile-updates accept"* ]] &&
+  HOME="$old_block_home" run_dotfile_updates interactive <<< $'a\ns' >/dev/null 2>&1 &&
+  cmp -s "$REPO_ROOT/dotfiles/.bash_profile" "$old_block_home/.bash_profile" &&
+  cmp -s "$old_block_home/launcher" "$old_block_home/.xinitrc" &&
+  [[ -f "$old_block_home/.xinitrc.lightxdm-new" ]]; then
+  pass "the old Bash block remedy lets the user adopt only ~/.bash_profile and skip a waiting launcher"
+else
+  fail "old Bash block remedy with a waiting launcher (out=$old_block_out)"
 fi
 
 # The same for the zsh and fish start blocks of the v1.1.0 guide and for a start of the user's own. The note names the file and

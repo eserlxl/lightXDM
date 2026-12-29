@@ -694,7 +694,7 @@ copy_dotfiles() {
           fi
         elif [[ $preview -eq 1 ]]; then
           check_dotfile_copyable "$wl_session" || return
-          printf 'Remove dotfile (preserving existing content): %s\n' "$wl_session"
+          printf 'Remove dotfile (own content stays in a copy): %s\n' "$wl_session"
         else
           preserve_dotfile "$wl_session" "${wl_templates[@]}" || return
           rm -f -- "$wl_session" || return 1

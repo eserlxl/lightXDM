@@ -672,7 +672,7 @@ login_file_lacks_setting() {
   install_cmd="$(script_cmd install.sh)"
   if [[ "$SHELL_HOOK_STATUS_KIND" == bash ]]; then
     [[ $preview -eq 0 ]] || return 1
-    remedy="run: $install_cmd --update (if the file has your own edits, then also: $install_cmd --dotfile-updates accept; without saved install choices, run instead: $install_cmd --recover --de <id>; <id> is the installed desktop)."
+    remedy="run: $install_cmd --update (if you edited the profile, use $install_cmd --dotfile-updates interactive to review and adopt only ~/.bash_profile, skipping other files; without saved install choices, run instead: $install_cmd --recover --de <id>; <id> is the installed desktop)."
     [[ ! -L "$SHELL_HOOK_STATUS_PATH" ]] ||
       remedy="compare and merge $SCRIPT_DIR/dotfiles/.bash_profile by hand, then choose keep for any pending update in $install_cmd --dotfile-updates interactive."
   else

@@ -195,7 +195,7 @@ None of these options changes a file or needs `sudo`. `--sync-env` is the only o
   - `accept` acts on **every waiting file**. Like interactive adoption it runs [launcher checks](installation.md#what-the-installer-does), even with `--dry-run`. A missing program leaves that pair in place.
   - Adoption saves [edits](installation.md#configuration-lifecycle) as `*.lightxdm-edited*`. Unchanged files may need no backup. It installs the new file atomically (`644`, `744`, `755` or `700` for a private launcher) and removes the waiting copy. Only recognized templates get a new hash. Hand merges count as edits.
   - `dismiss` removes the `*.lightxdm-new` files unless a dotfile links to its own waiting copy. One that you edited is saved first as `<file>.lightxdm-new.lightxdm-edited` (then `.1`, `.2`).
-  - `interactive` asks about each file with `[a]dopt new / [k]eep current / [s]kip / [q]uit`.
+  - `interactive` asks about each file with `[a]dopt new / [k]eep current / [s]kip / [q]uit`. Choose `skip` to leave an update waiting or `keep` to dismiss it.
   - lightXDM refuses unsafe parent directories and will not replace symlinks or other non-regular files. For a linked dotfile, `diff` names the link target. Compare and merge the changes by hand, then choose `keep` for that file in `--dotfile-updates interactive`.
   - If the link points to the waiting file itself, `keep` and `dismiss` leave both in place and return status 1, even with `--dry-run`. They print a command to replace the link with the merged file.
   - With `--update` it runs only after the update exits `0`, and `interactive` cannot combine with `--non-interactive`.
