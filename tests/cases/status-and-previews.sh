@@ -3448,6 +3448,7 @@ for js_shell in zsh fish; do
       "v162|custom|$js_v162" "v162-own-lines|custom|$js_zsh_own$js_v162"$'\n'"$js_zsh_own"
       "v162-changed|ambiguous|$js_zsh_function${js_v162/-t lightxdm/-t mine}"
       "v110-changed|ambiguous|$js_zsh_function${js_old/exec startx/exec  startx}"
+      'own-chain|ambiguous|[[ -o login ]]; and exec startx'
       "v110-operator|ambiguous|$js_zsh_function"$'true && \n'"$js_old" "v110-continued|missing-trigger|$js_zsh_function"$'export A=1 \\\n'"$js_old")
     for js_block in "$js_old" "$js_new"; do
       js_rows+=($'here-document|ambiguous|cat <<\'EOT\' >/dev/null\n'"$js_block"$'\nEOT' $'uncalled-function|ambiguous|f() {\n'"$js_block"$'\n}'
@@ -3462,6 +3463,7 @@ for js_shell in zsh fish; do
       "named-alone|ambiguous|$js_fish_named" "named-exec|ambiguous|$js_fish_named"$'if status is-interactive\n  exec bash\nend\n'"$js_new"
       "v162|custom|$js_v162" "v162-own-lines|custom|$js_fish_own$js_v162"$'\n'"$js_fish_own"
       "v162-changed|ambiguous|${js_v162/-t lightxdm/-t mine}"
+      $'own-chain|custom|test (tty) = /dev/tty1; and test -z "$DISPLAY"\nand exec startx' "own-or|custom|test -n \"\$DISPLAY\"; or exec startx"
       "v110-changed|ambiguous|${js_old/exec startx/exec  startx}")
     # A syntax error anywhere in the file keeps fish from running any of it.
     for js_block in "$js_old" "$js_new"; do

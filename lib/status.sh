@@ -355,7 +355,9 @@ shell_file_has_trigger() {
         [[ ! "$word" =~ $mention ]] || return 2
         head=""
       fi
-      if [[ -z "$head" && ( "$word" =~ ^(then|do)$ || "$word" =~ ^[a-zA-Z_][a-zA-Z_0-9]*= ) ]]; then
+      # In fish "; and" and "; or" go on as && and || do.
+      if [[ -z "$head" && ( "$word" =~ ^(then|do)$ || "$word" =~ ^[a-zA-Z_][a-zA-Z_0-9]*= ||
+        ( "${file##*/}" == config.fish && "$word" =~ ^(and|or)$ ) ) ]]; then
         continue
       elif [[ -z "$head" || "$head" == exec ]]; then
         head="$word"
