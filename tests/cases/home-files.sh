@@ -2517,7 +2517,8 @@ check_gnome_session_import() (
     $'exec\t/usr/bin/gnome-session' $'exec env \\\n  FOO=1 \\\n  /usr/bin/gnome-session' \
     $'exec 3>&1 # log \\\nexec /usr/bin/gnome-session' "exec gnome-session>>\"\$HOME/log\" 2>&1" \
     $'export XDG_CURRENT_DESKTOP=sway\nexport XDG_CURRENT_DESKTOP="GNOME"' 'export XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_TYPE=x' \
-    $'export XDG_CURRENT_DESKTOP=GNOME\nexport XDG_CURRENT_DESKTOP="$XDG_CURRENT_DESKTOP:GTK"'; do
+    $'export XDG_CURRENT_DESKTOP=GNOME\nexport XDG_CURRENT_DESKTOP="$XDG_CURRENT_DESKTOP:GTK"' \
+    "export XDG_CURRENT_DESKTOP=GNOME:\$XDG_CURRENT_DESKTOP"; do
     printf '%s' "$line" >"$template"
     installing_template="$template" needs_gnome_session_type work || { echo "missed $line"; return 1; }
   done
@@ -2525,7 +2526,7 @@ check_gnome_session_import() (
     'NAME=value gnome-session' "NOTE='exec gnome-session'" 'NAME=value PATH=/other exec gnome-session' \
     "NAME=\$value exec gnome-session" "NAME=\"\$value\" exec gnome-session" ' NAME=value exec gnome-session' \
     "exec sway -c 'gnome-session'" $'exec sway \\\n  gnome-session-x' \
-    $'export XDG_CURRENT_DESKTOP="GNOME"\nexport XDG_CURRENT_DESKTOP=sway\nexec sway'; do
+    $'export XDG_CURRENT_DESKTOP="GNOME"\nexport XDG_CURRENT_DESKTOP=sway HOME="$HOME"\nexec sway'; do
     printf '%s\n' "$line" >"$template"
     if installing_template="$template" needs_gnome_session_type work; then echo "matched $line"; return 1; fi
   done

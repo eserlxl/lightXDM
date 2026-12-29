@@ -944,7 +944,7 @@ needs_gnome_session_type() (
   # names a desktop counts; one that only adds to the value, as "$XDG_CURRENT_DESKTOP:GTK" does, names none.
   # printf %q writes $'...' around a later name with a control character, or a non-ASCII one under the C locale.
   if grep -Eq "^[^=]*=(\\\$?['\"])?(GNOME|GNOME-Classic)['\"]?([:[:blank:]].*)?\$" \
-    <<<"$(grep '^export XDG_CURRENT_DESKTOP=' "$template" | grep -v "=.*\\\$[^']" | tail -n 1)"; then
+    <<<"$(grep '^export XDG_CURRENT_DESKTOP=' "$template" | grep -Ev '^[^=]*="?\$\{?XDG_CURRENT_DESKTOP\b' | tail -n 1)"; then
     return 0
   fi
   session_line="$(template_session_exec "$template")" || return 1
