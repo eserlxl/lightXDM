@@ -33,10 +33,12 @@ Or install the [`lightxdm`](https://aur.archlinux.org/packages/lightxdm) AUR pac
 
 ```sh
 yay -S lightxdm    # or: paru -S lightxdm
-lightxdm-install   # same options as install.sh; after a package update, run lightxdm-update
+lightxdm-install   # same options as install.sh
 ```
 
-It asks for your sudo password up front (again only if the package download outlasts sudo's timeout).
+A later package update renews the login files that nobody edited. Its last line names `lightxdm-update` when something is left for you.
+
+The install asks for your sudo password up front (again only if the package download outlasts sudo's timeout).
 
 If your login shell is zsh or fish, also run `bash install.sh --setup-shell auto` (or `lightxdm-install --setup-shell auto`). Without it, the login on TTY1 ends at a shell prompt.
 
@@ -46,7 +48,7 @@ Reboot (log out only works when no display manager was running), log in on TTY1,
 
 > **Upgrading an existing installation**
 >
-> Run `lightxdm-update` from the account that set up lightXDM (in a git clone: `git pull`, then `bash install.sh --update`). An older installation has no record of that account (`/etc/lightxdm/owner-uid`), so the update asks whether it is yours.
+> A package update renews the login files that nobody edited, and its last line tells you when more is needed. Then run `lightxdm-update` from the account that set up lightXDM (in a git clone, every time: `git pull`, then `bash install.sh --update`). An older installation has no record of that account (`/etc/lightxdm/owner-uid`), so the update asks whether it is yours.
 > Until an owner is recorded, `lightxdm-update` refreshes only home files and leaves PAM unchanged. See the [upgrade instructions](docs/installation.md#upgrading-an-existing-installation).
 
 You need Arch Linux (or a derivative) with systemd, and a user with working `sudo` (on Arch usually through the `wheel` group). Without options, the installer detects your desktop (or asks which one to install); for an interactive first-run walkthrough that checks readiness before asking for `sudo`, run `bash install.sh --guided` (or `lightxdm-install --guided`).

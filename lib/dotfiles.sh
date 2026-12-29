@@ -458,7 +458,85 @@ update_dotfile() {
     return 0
   fi
   write_dotfile "$mode" "$source" "$new" || return
+  # The next package update does not offer the same text again.
+  record_dotfile "$new" || log "WARNING: Could not record $new in $(dotfile_record_file)."
   log "$target has your own edits, so --update leaves it alone; the current template is in $new (compare: $(printf 'diff -u %q %q' "$target" "$new"))."
+}
+
+# True when home dotfile $3 is an older copy of the bundled file $2 that nobody changed. A package update asks nobody, so
+# lightXDM must have recorded the copy, shipped its text, and given it mode $1. Sets the caller's package_update_due for
+# such a file, and package_update_left for one that waits for the user: a changed file whose current version was neither
+# installed nor offered yet, or a file that this version adds.
+package_update_renews() {
+  local mode="$1" source="$2" target="$3" sum
+  # The user's own template did not come with the package, and lightXDM never writes behind a linked folder.
+  [[ "$source" == "$SCRIPT_DIR/"* ]] && home_target_parent_is_safe "$target" || return 1
+  if [[ ! -e "$target" && ! -L "$target" ]]; then
+    dotfile_installed_before "$target" || package_update_left=1
+    return 1
+  fi
+  [[ -f "$target" ]] && ! cmp -s -- "$source" "$target" || return 1
+  # The record alone is not enough: it also holds copies of the user's own template, of the script of another desktop that
+  # the user accepted, and of a newer lightXDM. A changed mode, a second name or a waiting update is the user's work too.
+  if [[ ! -L "$target" && ! -e "$target.lightxdm-new" && ! -L "$target.lightxdm-new" &&
+    "$(stat -c '%a %h' -- "$target")" == "$mode 1" && "$(start_script_de "$target")" == "$(start_script_de "$source")" &&
+    "$(dotfile_match_state "$target" "$source")" == matches-recorded ]] &&
+    is_past_lightxdm_template "$target" "$(_home_relpath "$target")"; then
+    package_update_due=1
+    return 0
+  fi
+  sum="$(sha256sum <"$source")"
+  [[ "$(recorded_dotfile_sum "$target")" == "${sum%% *}" || "$(recorded_dotfile_sum "$target.lightxdm-new")" == "${sum%% *}" ]] ||
+    { [[ -f "$target.lightxdm-new" ]] && cmp -s -- "$source" "$target.lightxdm-new"; } || package_update_left=1
+  return 1
+}
+
+# The home part of --update for lib/package-update.sh, run as the account itself: renew only what nobody edited. Ends the
+# shell with 64, plus 1 when it renewed something, plus 2 when something is left for the user's own --update.
+renew_after_package_update() {
+  local UPDATE_RUN=1 package_update_due=0 package_update_left=0 renewed=0 de template record entry=""
+  local state_record="${HOME%/}/.lightxdm-state-home"
+  # The account's environment is not here, so its folders come from the records of the install.
+  if [[ -f "$state_record" && ! -L "$state_record" && -O "$state_record" ]]; then
+    XDG_STATE_HOME="$(<"$state_record")"
+    # A damaged record does not say where the state is.
+    [[ -n "$XDG_STATE_HOME" && "$(install_choices_file)" == "$XDG_STATE_HOME/"* ]] || exit 66
+  fi
+  # Nothing is set up here, or another account that shares this home folder did it.
+  [[ -O "$(install_choices_file)" ]] || exit 64
+  check_home_dir_safe || exit 66
+  record="$(dotfile_record_file)"
+  [[ ! -f "$record" || -L "$record" ]] ||
+    entry="$(sed -n 's|^[0-9a-f]\{64\}  \(.*autostart/lightxdm-gpg-agent-tty\.desktop\)$|\1|p' "$record" | tail -n 1)"
+  if [[ -n "$entry" ]]; then
+    [[ "$entry" == /* ]] || entry="${HOME%/}/$entry"
+    XDG_CONFIG_HOME="${entry%/autostart/*}"
+  fi
+  # An install that stopped halfway is the user's to finish.
+  if [[ -e "$(install_pending_file)" ]] || ! de="$(saved_install_de)" || ! template="$(xinitrc_template "$de")"; then
+    exit 66
+  fi
+
+  _look_for_older_login_files() {
+    package_update_due=0 package_update_left=0
+    copy_dotfiles "$de" 1 || package_update_left=1
+    refresh_managed_shell_hooks_on_update 1
+  }
+  _look_for_older_login_files
+  if [[ $package_update_due -eq 1 ]]; then
+    # As --update does before it writes: the state can take the record, and the new start script can start its desktop.
+    if check_install_choices_path "$(install_choices_file)" && check_template_syntax "$template" &&
+      check_session_commands "$template" && copy_dotfiles "$de" 0; then
+      refresh_managed_shell_hooks_on_update 0
+    fi
+    _look_for_older_login_files
+    if [[ $package_update_due -eq 1 ]]; then
+      package_update_left=1
+    else
+      renewed=1
+    fi
+  fi
+  exit $((64 + renewed + 2 * package_update_left))
 }
 
 # Preview or preserve and install a dotfile, using the same destination and templates.
@@ -466,6 +544,7 @@ copy_dotfile() {
   local preview="$1" mode="$2" source="$3" target="$4"
   shift 4
   if [[ "${UPDATE_RUN:-0}" == 1 ]]; then
+    [[ -z "${package_update_left:-}" ]] || package_update_renews "$mode" "$source" "$target" || return 0
     update_dotfile "$preview" "$mode" "$source" "$target"
     return
   fi

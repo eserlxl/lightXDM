@@ -11,7 +11,7 @@ lightxdm-install   # as your regular user, not root
 
 If your login shell is zsh or fish, run `lightxdm-install --setup-shell auto` before your next TTY1 login.
 
-The [`lightxdm`](https://aur.archlinux.org/packages/lightxdm) package installs only the tool: the scripts and templates in `/usr/share/lightxdm`, the README and the license in `/usr/share/doc/lightxdm` and these guides in `/usr/share/doc/lightxdm/docs`, tab completion scripts for bash (`/usr/share/bash-completion/completions`), zsh (`/usr/share/zsh/site-functions/_lightxdm`), and fish (`/usr/share/fish/vendor_completions.d`), and four commands. It changes no setting by itself; pacman prints a note that tells you to run `lightxdm-install`.
+The [`lightxdm`](https://aur.archlinux.org/packages/lightxdm) package installs only the tool: the scripts and templates in `/usr/share/lightxdm`, the README and the license in `/usr/share/doc/lightxdm` and these guides in `/usr/share/doc/lightxdm/docs`, tab completion scripts for bash (`/usr/share/bash-completion/completions`), zsh (`/usr/share/zsh/site-functions/_lightxdm`), and fish (`/usr/share/fish/vendor_completions.d`), and four commands. Installing it sets nothing up; pacman prints a note that tells you to run `lightxdm-install`.
 
 | Command | Runs |
 |---------|------|
@@ -22,7 +22,25 @@ The [`lightxdm`](https://aur.archlinux.org/packages/lightxdm) package installs o
 
 With `bash-completion` installed (or after sourcing `/usr/share/bash-completion/completions/lightxdm-install` and its sibling loaders), in zsh (via `/usr/share/zsh/site-functions/_lightxdm` with `compinit`), and in fish (via `/usr/share/fish/vendor_completions.d/lightxdm-*.fish`), tab completion covers options and `<a|b|c>` value lists for all four `lightxdm-*` commands from each command's `--help` output (cached once per shell; the scripts run only `--help` and `getent passwd`, never `sudo`), built-in and `~/.config/lightxdm/` custom desktop IDs for `--de`, usernames for `<user>`/`<username>`, and folders and `.desktop` files plus `/usr/share/{xsessions,wayland-sessions}/*.desktop` and `${XDG_DATA_HOME:-~/.local/share}/{xsessions,wayland-sessions}/*.desktop` basenames for `--install-session` and `--from-session`. For username completion, all three shells offer only accounts the command accepts (non-zero UID, and for `lightxdm-autologin <username>` also excluding `*nologin`/`*false` shells and non-portable names). When `getent` itself fails, bash falls back to its own account list and drops only `root` (and, for `<username>`, non-portable names).
 
-A package update replaces the files shipped by lightXDM. Each configured user can run `lightxdm-update` to refresh their home files. The machine login owner also updates PAM. For a [preset user](startx-autologin.md#preset-user-type-only-your-password), the owner's update renews `/etc/lightxdm/tty1-login` with the same picture unless you edited the script. On an older installation without an owner record, the update [asks whether your account set lightXDM up](#upgrading-an-existing-installation), so that the owner's uninstall can restore the shared login settings. Before removing the package with `sudo pacman -R lightxdm`, run `sudo lightxdm-uninstall` from the machine login owner's account to restore shared login settings and remove that account's files, and run `lightxdm-uninstall` (without `sudo`) from any other configured account whose home configuration you want to remove. Removing the package alone leaves the setup in place, and reinstalling it brings `lightxdm-uninstall` back.
+The login files in your home folder are copies, so a package update renews them too. A pacman hook (`/usr/share/libalpm/hooks/zzz-lightxdm-update.hook`) runs after all others. For every account that lightXDM is set up for, and with the rights of that account, it replaces `~/.bash_profile`, `~/.xinitrc` or `~/.wayland-session`, the GPG helper, its autostart entry and the TTY1 start block of zsh or fish when they are older and nobody edited them. For a [preset user](startx-autologin.md#preset-user-type-only-your-password), it renews `/etc/lightxdm/tty1-login` with the same picture. The new files count from the next login on. The last lines of pacman say what happened:
+
+| Last line | What you do |
+|-----------|-------------|
+| none of lightXDM | nothing: no login file was older |
+| `lightXDM: renewed the login files of alice.` | nothing |
+| `lightXDM: some login files of alice stay as they are, ...` | run `lightxdm-update` as that account; `lightxdm-update --dry-run` first lists what it will do with each file. A file whose text you edited stays, and the new text waits beside it as `*.lightxdm-new`. An edited zsh or fish start block is replaced whole, so move your own lines out of it first. The line comes back when a later version changes that file again |
+| `lightXDM: no account is recorded as the machine login owner, ...` or `... has a keyring line of an older lightXDM, ...` | run `lightxdm-update` in a terminal as the account that set lightXDM up. Without a recorded owner it [asks whether your account did](#upgrading-an-existing-installation). The checks at its end name the command for anything that is left |
+
+The hook never changes PAM, installs no package and records no owner. When a release needs that, its notes say so, and the machine login owner runs `lightxdm-update`. The hook leaves these out without a line: a start script from your own template in `~/.config/lightxdm/`, a zsh or fish start file that is a symbolic link (the start block there [is yours](startx-autologin.md#zsh-and-fish-users); the release notes say when the block changes), and a home folder that is not mounted at that moment.
+
+To renew the files only by hand, switch the hook off. Each account then runs `lightxdm-update` after a package update:
+
+```sh
+sudo mkdir -p /etc/pacman.d/hooks
+sudo ln -s /dev/null /etc/pacman.d/hooks/zzz-lightxdm-update.hook
+```
+
+Before removing the package with `sudo pacman -R lightxdm`, run `sudo lightxdm-uninstall` from the machine login owner's account to restore shared login settings and remove that account's files, and run `lightxdm-uninstall` (without `sudo`) from any other configured account whose home configuration you want to remove. Removing the package alone leaves the setup in place, and reinstalling it brings `lightxdm-uninstall` back.
 
 A util-linux update can leave `/etc/pam.d/login.pacnew`. From the machine login owner's account, preview the takeover with `lightxdm-install --pam-only --take-pacnew --dry-run`, then run it again without `--dry-run`. Both runs keep keyring unlock off if it was off, name the command to switch it on, leave the saved choices alone in that case and restore GNOME's session-type block where needed.
 
@@ -34,7 +52,7 @@ Without lightXDM's lines, `/etc/pam.d/login` must match the previously recorded 
 
 From a git clone, run `git pull` in it and then `bash install.sh --update`; use `bash install.sh`, `bash uninstall.sh` and `bash enable-autologin.sh` wherever this section names `lightxdm-install`, `lightxdm-uninstall` and `lightxdm-autologin`.
 
-Installations made before lightXDM tracked ownership still have no `/etc/lightxdm/owner-uid` after a package upgrade. lightXDM never guesses which account set it up because several accounts may use the same machine. Run `lightxdm-update` on a terminal from the account that did: it asks, and a yes records that account as the owner with `sudo` and updates the shared login settings as well. With any other answer it updates only your home files, and the next update asks again.
+Installations made before lightXDM tracked ownership still have no `/etc/lightxdm/owner-uid` after a package upgrade. lightXDM never guesses which account set it up because several accounts may use the same machine. Run `lightxdm-update` on a terminal from the account that did: it asks, and a yes records that account as the owner with `sudo` and updates the shared login settings as well. With any other answer it updates only your home files, and the next update asks again. The end of each package update reminds you until then.
 
 Until an owner is recorded:
 

@@ -1416,13 +1416,10 @@ def run_vm(port_lock):
             with open(PACKAGE, "rb") as f:
                 rc, _, err = ssh("cat > /root/lightxdm.pkg.tar.zst", stdin=f.read())
             check("package copied into the VM", rc == 0, err)
-            rc, out, err = ssh("pacman -U --noconfirm /root/lightxdm.pkg.tar.zst 2>&1", timeout=600)
+            install_package = "pacman -U --noconfirm /root/lightxdm.pkg.tar.zst 2>&1"
+            rc, out, err = ssh(install_package, timeout=600)
             check("pacman -U installs lightxdm and prints the post_install note",
                   rc == 0 and "run: lightxdm-install" in out, out[-400:])
-            rc, out, err = ssh("pacman -U --noconfirm /root/lightxdm.pkg.tar.zst 2>&1", timeout=600)
-            check("reinstalling lightxdm prints the post_upgrade note",
-                  rc == 0 and "The update asks only while there is no owner record" in out
-                  and "--set-owner <user>" in out and "run lightxdm-update" in out, out[-400:])
         else:
             copied, detail = copy_working_tree()
             check("working tree copied into the VM", copied, detail)
@@ -1463,6 +1460,25 @@ def run_vm(port_lock):
             _, out, err = ssh(f"stat -c %a /home/{USER}/{launcher}")
             check(f"lightxdm-install made ~/{launcher} executable from the packaged template",
                   out.strip() == "755", (out + err).strip())
+            hook = "Checking the login files of lightXDM..."
+            rc, out, err = ssh(install_package, timeout=600)
+            check("reinstalling lightxdm ends with the quiet login files hook",
+                  rc == 0 and out.rstrip().endswith(hook) and "lightXDM:" not in out and "lightxdm-update" not in out,
+                  (out + err)[-400:])
+
+            # The profile of v1.2.0 to v1.6.2 is this version's without the wait for a graphics device. Only a text in
+            # template-history.sha256 is renewed, so whoever changes the profile again takes that change out here as well.
+            compare = f"cmp -s /home/{USER}/.bash_profile /usr/share/lightxdm/dotfiles/.bash_profile"
+            seed = ("sed -i '/# The graphics driver can load later/,/^$/d' .bash_profile && "
+                    'sed -i "s|^.*  \\.bash_profile$|$(sha256sum .bash_profile)|" .local/state/lightxdm/installed-dotfiles')
+            old_rc, _, old_err = ssh(f"su - {USER} -s /bin/bash -c {shlex.quote(seed)}")
+            before, _, _ = ssh(compare)
+            rc, out, err = ssh(install_package, timeout=600)
+            after, _, _ = ssh(compare)
+            renewed = f"lightXDM: renewed the login files of {USER}."
+            check(f"reinstalling lightxdm renews an older ~/.bash_profile and names {USER} last",
+                  old_rc == rc == after == 0 and before == 1 and out.rstrip().endswith(f"{hook}\n{renewed}"),
+                  f"setup={old_rc}, pacman={rc}, cmp={before}/{after}, {old_err}{(out + err)[-400:]}")
             # The package's pacman hook speaks up after a util-linux transaction only while login.pacnew waits.
             _, version, _ = ssh("pacman -Q util-linux | cut -d' ' -f2")
             with open(os.path.join(VM_DIR, "pkgcache", f"util-linux-{version.strip()}-x86_64.pkg.tar.zst"), "rb") as f:

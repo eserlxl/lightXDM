@@ -1,0 +1,13 @@
+# lightXDM: after the package was installed or updated, renew the login files that nobody edited, and say last what is
+# left for the user. pacman runs hooks in the order of their file names, so the zzz- puts this one at the end.
+# A link /etc/pacman.d/hooks/zzz-lightxdm-update.hook to /dev/null switches it off.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = lightxdm
+
+[Action]
+Description = Checking the login files of lightXDM...
+When = PostTransaction
+Exec = /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/bin /usr/bin/bash /usr/share/lightxdm/lib/package-update.sh

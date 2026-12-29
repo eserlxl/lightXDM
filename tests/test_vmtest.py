@@ -593,14 +593,16 @@ def _lightdm_guest(answers=None, desktop="xfce"):
 
 
 def _package_guest(desktop, answers=None):
-    """Return the stand-in guest of run_vm() for +package on a Wayland desktop; answers replace single replies.
+    """Return the stand-in guest of run_vm() for +package. Answers replace single replies.
 
     Its state holds the PAM lines in place, whether the package is installed and whether a .pacnew merge is new.
     """
     gnome = desktop == "gnome"
     in_place = {"keyring_lines": "2", "gnome_blocks": "1" if gnome else "0"}
-    state = {"installed": False, "merged": False, **in_place}
-    session, choices = "/home/tester/.wayland-session", "/home/tester/.local/state/lightxdm/install-choices"
+    state = {"installed": False, "older": False, "merged": False, **in_place}
+    launcher = ".wayland-session" if vmtest.DESKTOPS[desktop][0] == "wayland" else ".xinitrc"
+    session, choices = f"/home/tester/{launcher}", "/home/tester/.local/state/lightxdm/install-choices"
+    template = f"/usr/share/lightxdm/dotfiles/{launcher}"
 
     def change(**changes):
         def reply(cmd, stdin):
@@ -612,10 +614,11 @@ def _package_guest(desktop, answers=None):
         if not state["installed"]:
             state["installed"] = True
             return (0, "==> After install, run: lightxdm-install\n", "")
-        return (0, "==> The update asks only while there is no owner record (/etc/lightxdm/owner-uid). "
-                   "Until there is one, it leaves PAM unchanged and sudo lightxdm-uninstall stops. "
-                   "sudo lightxdm-install --set-owner <user> records the owner without an update.\n"
-                   "==> Each configured user can run lightxdm-update to refresh their home files.\n", "")
+        out = ":: Running post-transaction hooks...\n(2/2) Checking the login files of lightXDM...\n"
+        if state["older"]:
+            state["older"] = False
+            out += "lightXDM: renewed the login files of tester.\n"
+        return (0, out, "")
 
     def update(cmd, stdin):
         if state["merged"]:
@@ -626,7 +629,7 @@ def _package_guest(desktop, answers=None):
             return (0, f"/etc/pam.d/login, which has your own edits; pass --pam-only --de {desktop},\n" + (
                 "GNOME session-type block is not in /etc/pam.d/login; pass --pam-only --de gnome --no-keyring\n"
                 if gnome else ""), "")
-        return (0, "~/.wayland-session has your own edits, so --update leaves it alone\n"
+        return (0, f"~/{launcher} has your own edits, so --update leaves it alone\n"
                    "Run sudo systemctl disable lxdm.service to disable it.\n", "")
 
     return _LaneGuest({
@@ -634,6 +637,8 @@ def _package_guest(desktop, answers=None):
         "pacman -U --noconfirm /root/lightxdm.pkg.tar.zst": install_package,
         "'lightxdm-install --de ": (0, "installed\n", ""),
         f"stat -c %a {session}": (0, "755\n", ""),
+        "# The graphics driver can load later": change(older=True),
+        "cmp -s /home/tester/.bash_profile ": lambda cmd, stdin: (int(state["older"]), "", ""),
         "echo '# a line an older util-linux shipped'": change(merged=True),
         "pacman -Q util-linux | cut -d' ' -f2": (0, "2.40.2-1\n", ""),
         "cat > /root/util-linux.pkg.tar.zst": lambda cmd, stdin: (0 if stdin == b"fake-util-linux-pkg" else 1, "", ""),
@@ -645,7 +650,7 @@ def _package_guest(desktop, answers=None):
         f"sha256sum < {session}": (0, "deadbeef  -\n", ""),
         f"sha256sum < {choices}": (0, "c0ffee  -\n", ""),
         "'lightxdm-update'": update,
-        f"cmp -s {session}.lightxdm-new /usr/share/lightxdm/dotfiles/.wayland-session-{desktop}": (0, "", ""),
+        f"cmp -s {session}.lightxdm-new {template}-{desktop}": (0, "", ""),
         "systemctl is-enabled lxdm.service": (0, "enabled\n", ""),
         "systemctl disable lxdm.service": (0, "", ""),
         "sed -i -E": change(keyring_lines="0", gnome_blocks="0"),
@@ -669,8 +674,9 @@ def _package_only_check_names(session, gnome):
     names = [
         "package copied into the VM",
         "pacman -U installs lightxdm and prints the post_install note",
-        "reinstalling lightxdm prints the post_upgrade note",
         f"lightxdm-install made ~/{session} executable from the packaged template",
+        "reinstalling lightxdm ends with the quiet login files hook",
+        "reinstalling lightxdm renews an older ~/.bash_profile and names tester last",
         "util-linux package copied into the VM",
         "reinstalling util-linux runs the lightXDM hook, quiet without login.pacnew",
         "with /etc/pam.d/login.pacnew waiting, the hook reminds to run lightxdm-update",
@@ -3245,7 +3251,9 @@ class MainModeOrchestrationTests(unittest.TestCase):
         session_sum = "sha256sum < /home/tester/.wayland-session"
         choices_sum = "sha256sum < /home/tester/.local/state/lightxdm/install-choices"
         post_install = "pacman -U installs lightxdm and prints the post_install note"
-        post_upgrade = "reinstalling lightxdm prints the post_upgrade note"
+        current = "reinstalling lightxdm ends with the quiet login files hook"
+        renewed = "reinstalling lightxdm renews an older ~/.bash_profile and names tester last"
+        hook = "(2/2) Checking the login files of lightXDM...\n"
         quiet_hook = "reinstalling util-linux runs the lightXDM hook, quiet without login.pacnew"
         reminder = "with /etc/pam.d/login.pacnew waiting, the hook reminds to run lightxdm-update"
         own_edits = "lightxdm-update leaves the edited ~/.wayland-session alone and puts the template beside it"
@@ -3272,10 +3280,18 @@ class MainModeOrchestrationTests(unittest.TestCase):
         for spec, key, change, turns, *names in (
             ("gnome+package", package, failed, [1], post_install),
             ("gnome+package", package, without("run: lightxdm-install"), [1], post_install),
-            ("gnome+package", package, failed, [2], post_upgrade),
-            ("gnome+package", package, without("only while there is no owner record"), [2], post_upgrade),
-            ("gnome+package", package, without("--set-owner <user>"), [2], post_upgrade),
-            ("gnome+package", package, without("run lightxdm-update"), [2], post_upgrade),
+            ("gnome+package", package, failed, [2], current),
+            ("gnome+package", package, without(hook), [2], current),
+            ("gnome+package", package, says(hook + "another hook\n"), [2], current),
+            ("gnome+package", package, says("lightXDM: unexpected renewal\n" + hook), [2], current),
+            ("gnome+package", package, says("==> Run lightxdm-update\n" + hook), [2], current),
+            ("gnome+package", "# The graphics driver can load later", failed, [], renewed),
+            ("gnome+package", package, failed, [3], renewed),
+            ("gnome+package", package, without(hook), [3], renewed),
+            ("gnome+package", package, without("of tester"), [3], renewed),
+            ("gnome+package", package, lambda rc, out, err: (rc, out + "another hook\n", err), [3], renewed),
+            ("gnome+package", "cmp -s /home/tester/.bash_profile ", accepted, [1], renewed),
+            ("gnome+package", "cmp -s /home/tester/.bash_profile ", failed, [2], renewed),
             ("gnome+package", util_linux, failed, [1], quiet_hook),
             ("gnome+package", util_linux, without("(lightXDM)"), [1], quiet_hook),
             ("gnome+package", util_linux, says("(lightXDM)\nlogin.pacnew is waiting; run lightxdm-update\n"), [1], quiet_hook),
@@ -3777,6 +3793,19 @@ class MainModeOrchestrationTests(unittest.TestCase):
         with open(os.path.join(pkgcache, "util-linux-2.40.2-1-x86_64.pkg.tar.zst"), "wb") as f:
             f.write(b"fake-util-linux-pkg")
 
+    def test_package_reinstalls_before_login(self):
+        self._seed_packages()
+        package = "pacman -U --noconfirm /root/lightxdm.pkg.tar.zst"
+        for desktop in ("xfce", "gnome"):
+            with self.subTest(desktop=desktop):
+                steps, fails = self._run_lane(f"{desktop}+package", _package_guest(desktop))
+                self.assertEqual(fails, [])
+                compare = "cmp -s /home/tester/.bash_profile "
+                self._assert_order(steps, [
+                    package, f"lightxdm-install --de {desktop}", package, ".local/state/lightxdm/installed-dotfiles",
+                    compare, package, compare, "login1",
+                ])
+
     def test_main_package_mode_exercises_install_pacnew_update_and_uninstall(self):
         self._seed_packages()
         guest = _package_guest("gnome")
@@ -3786,7 +3815,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(vmtest.RUN, log_name)), log_name)
         with open(vmtest.RESULT, encoding="utf-8") as f:
             lines = f.read().splitlines()
-        self.assertEqual(lines[-1], "DONE pass=37 fail=0", "\n".join(lines))
+        self.assertEqual(lines[-1], "DONE pass=38 fail=0", "\n".join(lines))
         for name in _package_only_check_names(".wayland-session", gnome=True):
             self.assertIn(f"PASS: gnome+package: {name}", lines)
 
@@ -3814,7 +3843,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(vmtest.RUN, "install.log")))
         with open(vmtest.RESULT, encoding="utf-8") as f:
             lines = f.read().splitlines()
-        self.assertEqual(lines[-1], "DONE pass=35 fail=0", "\n".join(lines))
+        self.assertEqual(lines[-1], "DONE pass=36 fail=0", "\n".join(lines))
         for name in _package_only_check_names(".wayland-session", gnome=False):
             self.assertIn(f"PASS: xfce:plasma+package: {name}", lines)
 

@@ -33,6 +33,7 @@ scripts=(
   lib/uninstall-display-managers.sh
   lib/uninstall-preview.sh
   lib/tty1-login.sh
+  lib/package-update.sh
   enable-autologin.sh
   uninstall.sh
   bin/lightxdm-install

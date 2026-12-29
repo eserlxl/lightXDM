@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 from fnmatch import fnmatchcase
 import hashlib
 import os
@@ -40,14 +41,33 @@ MANDATORY_POST_PACKAGE_FILES = set(LAUNCHER_SCRIPTS.values()) | {"README.md", FR
 # aurgen's source filter drops hidden files and docs; package.keep must re-admit these paths.
 # A trailing slash makes aurgen keep a directory prefix, so "docs" alone would keep nothing.
 MANDATORY_KEEP_ENTRIES = ("README.md", "docs/", "dotfiles/")
-ALPM_HOOK_SOURCE = "alpm/lightxdm-login-pacnew.hook"
-ALPM_HOOK_DEST = "/usr/share/libalpm/hooks/lightxdm-login-pacnew.hook"
-ALPM_HOOK_TRIGGER_EXPECTED = {
-    "Operation": "Upgrade",
-    "Type": "Path",
-    "Target": "etc/pam.d/login",
-}
-ALPM_HOOK_ACTION_WHEN = "PostTransaction"
+
+
+@dataclass(frozen=True)
+class AlpmHook:
+    source: str
+    destination: str
+    trigger: dict[str, tuple[str, ...]]
+    when: str
+    script_dir: str
+
+
+ALPM_HOOKS = (
+    AlpmHook(
+        "alpm/lightxdm-login-pacnew.hook",
+        "/usr/share/libalpm/hooks/lightxdm-login-pacnew.hook",
+        {"Operation": ("Upgrade",), "Type": ("Path",), "Target": ("etc/pam.d/login",)},
+        "PostTransaction",
+        "pam",
+    ),
+    AlpmHook(
+        "alpm/zzz-lightxdm-update.hook",
+        "/usr/share/libalpm/hooks/zzz-lightxdm-update.hook",
+        {"Operation": ("Install", "Upgrade"), "Type": ("Package",), "Target": ("lightxdm",)},
+        "PostTransaction",
+        "lib",
+    ),
+)
 ALPM_HOOK_ACTION_KEYS = {"Description", "When", "Exec", "Depends"}
 
 CONDITIONAL_MAPPINGS = {
@@ -86,8 +106,8 @@ CASE_SOURCE_RE = re.compile(r"source[ \t]+(tests/cases/[^\s;]+\.sh)(?=[\s;]|$)")
 MODULE_DOCS_PATH = "docs/development.md"
 # lib/x11-startup.sh renders the bundled X11 launchers rather than holding functions extracted from
 # install.sh, so the "Script modules" text describes it instead of a heading of its own.
-# lib/tty1-login.sh is a program that agetty starts; the "Preset user" section describes it.
-MODULE_DOCS_NO_HEADING = {"x11-startup.sh", "tty1-login.sh"}
+# agetty and pacman run tty1-login.sh and package-update.sh as programs.
+MODULE_DOCS_NO_HEADING = {"x11-startup.sh", "tty1-login.sh", "package-update.sh"}
 STRUCTURE_LIB_LINE_RE = re.compile(r"^\W*lib/\s+#(.*)$")
 MODULE_NAME_RE = re.compile(r"[A-Za-z0-9_.-]+\.sh")
 DOCS_TREE_LINE_RE = re.compile(r"^[│ ]*[├└]── docs/(?:\s+#.*)?$")
@@ -358,12 +378,12 @@ def _package_source_files(root: Path) -> set[Path]:
 
 def check_aurgen_manifest(
     root: Path, errors: list[str]
-) -> tuple[str, str | None, str | None, dict[str, str] | None]:
-    """Validate aur/aurgen.install.yaml sections and return (pkgname, pam_source, pam_dest, installs)."""
+) -> tuple[dict[str, str], dict[str, str] | None]:
+    """Validate aur/aurgen.install.yaml and return the copy destinations and installed files."""
     yaml_path = root / "aur" / "aurgen.install.yaml"
     if not yaml_path.is_file():
         errors.append("Missing packaging manifest: aur/aurgen.install.yaml")
-        return "lightxdm", None, None, None
+        return {}, None
 
     sections, section_lists = parse_aurgen_yaml(yaml_path)
     package_lists = section_lists.get("package", {})
@@ -416,7 +436,7 @@ def check_aurgen_manifest(
         package_files = _package_source_files(root)
     except (OSError, subprocess.CalledProcessError) as exc:
         errors.append(f"Cannot list package source files: {exc}")
-        return pkgname, None, None, None
+        return {}, None
 
     post_sources = _extract_post_package_sources(post_package)
     for req_file in sorted(MANDATORY_POST_PACKAGE_FILES):
@@ -443,10 +463,11 @@ def check_aurgen_manifest(
 
     installs = check_installed_paths(root, pkgname, package_files, copy_rules, post_package, errors)
 
-    pam_fields = next((f for f in copy_sections.values() if f.get("source", "").rstrip("/") == "pam"), None)
-    pam_source = pam_fields["source"].rstrip("/") if pam_fields else None
-    pam_dest = pam_fields["destination"].rstrip("/") if pam_fields else None
-    return pkgname, pam_source, pam_dest, installs
+    destinations = {
+        src: "/" + dest.replace("${pkgname}", pkgname).replace("$pkgname", pkgname).strip("/")
+        for src, (dest, _) in copy_rules.items()
+    }
+    return destinations, installs
 
 
 def _extract_sourced_lib_modules(script_path: Path) -> list[str]:
@@ -594,13 +615,13 @@ def check_installed_paths(
     return installs
 
 
-def _parse_alpm_hook(hook_path: Path, errors: list[str]) -> dict[str, dict[str, list[str]]]:
+def _parse_alpm_hook(root: Path, source: str, errors: list[str]) -> dict[str, dict[str, list[str]]]:
     """Parse an ALPM .hook file into section -> key -> values and record syntax errors."""
     sections: dict[str, dict[str, list[str]]] = {}
     current_section: str | None = None
     active_fields: dict[str, list[str]] | None = None
 
-    for line_no, raw_line in enumerate(hook_path.read_text(encoding="utf-8").splitlines(), start=1):
+    for line_no, raw_line in enumerate((root / source).read_text(encoding="utf-8").splitlines(), start=1):
         stripped = raw_line.strip()
         if not stripped or stripped.startswith("#"):
             continue
@@ -609,10 +630,10 @@ def _parse_alpm_hook(hook_path: Path, errors: list[str]) -> dict[str, dict[str, 
             sec_name = sec_match.group(1)
             current_section = sec_name
             if sec_name not in ("Trigger", "Action"):
-                errors.append(f"{ALPM_HOOK_SOURCE}:{line_no}: unexpected section '[{sec_name}]'")
+                errors.append(f"{source}:{line_no}: unexpected section '[{sec_name}]'")
                 active_fields = {}
             elif sec_name in sections:
-                errors.append(f"{ALPM_HOOK_SOURCE}:{line_no}: duplicate [{sec_name}] section")
+                errors.append(f"{source}:{line_no}: duplicate [{sec_name}] section")
                 active_fields = {}
             else:
                 active_fields = {}
@@ -620,145 +641,157 @@ def _parse_alpm_hook(hook_path: Path, errors: list[str]) -> dict[str, dict[str, 
             continue
 
         if "=" not in stripped:
-            errors.append(f"{ALPM_HOOK_SOURCE}:{line_no}: malformed line: {stripped!r}")
+            errors.append(f"{source}:{line_no}: malformed line: {stripped!r}")
             continue
         key, val = stripped.split("=", 1)
         key = key.strip()
         val = val.strip()
         if not HOOK_KEY_RE.match(key):
-            errors.append(f"{ALPM_HOOK_SOURCE}:{line_no}: malformed key: {stripped!r}")
+            errors.append(f"{source}:{line_no}: malformed key: {stripped!r}")
             continue
         if current_section is None or active_fields is None:
-            errors.append(f"{ALPM_HOOK_SOURCE}:{line_no}: entry '{key}' appears outside any section")
+            errors.append(f"{source}:{line_no}: entry '{key}' appears outside any section")
             continue
         active_fields.setdefault(key, []).append(val)
 
     return sections
 
 
-def _validate_alpm_hook_sections(sections: dict[str, dict[str, list[str]]], errors: list[str]) -> str | None:
+def _validate_alpm_hook_sections(
+    hook: AlpmHook, sections: dict[str, dict[str, list[str]]], errors: list[str]
+) -> str | None:
     """Validate [Trigger] and [Action] fields and return the [Action] Exec= value if present."""
+    source = hook.source
     trigger = sections.get("Trigger")
     if trigger is None:
-        errors.append(f"{ALPM_HOOK_SOURCE} missing [Trigger] section")
+        errors.append(f"{source} missing [Trigger] section")
     else:
-        for key in sorted(set(trigger) - set(ALPM_HOOK_TRIGGER_EXPECTED)):
-            errors.append(f"{ALPM_HOOK_SOURCE} [Trigger] has unexpected key '{key}'")
-        for key, expected in ALPM_HOOK_TRIGGER_EXPECTED.items():
+        for key in sorted(set(trigger) - set(hook.trigger)):
+            errors.append(f"{source} [Trigger] has unexpected key '{key}'")
+        for key, allowed in hook.trigger.items():
             values = trigger.get(key, [])
-            if not values:
-                errors.append(f"{ALPM_HOOK_SOURCE} [Trigger] missing {key} = {expected}")
-                continue
-            if len(values) > 1:
-                errors.append(f"{ALPM_HOOK_SOURCE} [Trigger] has duplicate {key} entries: {values!r}")
+            if len(values) < len(allowed):
+                for missing in sorted(set(allowed) - set(values)):
+                    errors.append(f"{source} [Trigger] missing {key} = {missing}")
+            if len(values) != len(set(values)) or (len(allowed) == 1 and len(values) > 1):
+                errors.append(f"{source} [Trigger] has duplicate {key} entries: {values!r}")
+            expected = " and ".join(map(repr, allowed))
             for value in values:
                 if key == "Target" and value.startswith("/"):
                     errors.append(
-                        f"{ALPM_HOOK_SOURCE} [Trigger] Target must not have a leading slash: "
-                        f"got {value!r}, expected {expected!r}"
+                        f"{source} [Trigger] Target must not have a leading slash: "
+                        f"got {value!r}, expected {expected}"
                     )
-                elif value != expected:
-                    errors.append(
-                        f"{ALPM_HOOK_SOURCE} [Trigger] {key} = {value!r}, expected {expected!r}"
-                    )
+                elif value not in allowed:
+                    errors.append(f"{source} [Trigger] {key} = {value!r}, expected {expected}")
 
     action = sections.get("Action")
     if action is None:
-        errors.append(f"{ALPM_HOOK_SOURCE} missing [Action] section")
+        errors.append(f"{source} missing [Action] section")
         return None
 
     for key in sorted(set(action) - ALPM_HOOK_ACTION_KEYS):
-        errors.append(f"{ALPM_HOOK_SOURCE} [Action] has unexpected key '{key}'")
+        errors.append(f"{source} [Action] has unexpected key '{key}'")
 
     when_values = action.get("When", [])
     if not when_values:
-        errors.append(f"{ALPM_HOOK_SOURCE} [Action] missing When = {ALPM_HOOK_ACTION_WHEN}")
+        errors.append(f"{source} [Action] missing When = {hook.when}")
     else:
         if len(when_values) > 1:
-            errors.append(f"{ALPM_HOOK_SOURCE} [Action] has duplicate When entries: {when_values!r}")
+            errors.append(f"{source} [Action] has duplicate When entries: {when_values!r}")
         for value in when_values:
-            if value != ALPM_HOOK_ACTION_WHEN:
-                errors.append(
-                    f"{ALPM_HOOK_SOURCE} [Action] When = {value!r}, expected {ALPM_HOOK_ACTION_WHEN!r}"
-                )
+            if value != hook.when:
+                errors.append(f"{source} [Action] When = {value!r}, expected {hook.when!r}")
 
     exec_values = action.get("Exec", [])
     if not exec_values:
-        errors.append(f"{ALPM_HOOK_SOURCE} [Action] missing Exec = line")
+        errors.append(f"{source} [Action] missing Exec = line")
         return None
     if len(exec_values) > 1:
-        errors.append(f"{ALPM_HOOK_SOURCE} [Action] has duplicate Exec = lines")
+        errors.append(f"{source} [Action] has duplicate Exec = lines")
     exec_value = exec_values[0]
     if not exec_value:
-        errors.append(f"{ALPM_HOOK_SOURCE} [Action] Exec = is empty")
+        errors.append(f"{source} [Action] Exec = is empty")
         return None
     return exec_value
 
 
 def check_alpm_hook(
     root: Path,
-    pkgname: str,
-    pam_source: str | None,
-    pam_dest: str | None,
+    destinations: dict[str, str],
     installs: dict[str, str] | None,
     errors: list[str],
 ) -> None:
-    """Verify alpm/lightxdm-login-pacnew.hook sections, packaging, and Exec= script target."""
-    hook_path = root / ALPM_HOOK_SOURCE
-    if not hook_path.is_file():
-        errors.append(f"Missing ALPM hook: {ALPM_HOOK_SOURCE}")
-        return
+    """Verify every ALPM hook, its installation path and the script it runs."""
+    known = {hook.source for hook in ALPM_HOOKS}
+    for path in sorted((root / "alpm").rglob("*.hook")):
+        if path.is_file() and path.relative_to(root).as_posix() not in known:
+            errors.append(f"Unknown ALPM hook: {path.relative_to(root)}")
 
-    if installs is not None and installs.get(ALPM_HOOK_DEST) != ALPM_HOOK_SOURCE:
-        errors.append(
-            f"aur/aurgen.install.yaml missing ALPM hook path: {ALPM_HOOK_DEST} (from {ALPM_HOOK_SOURCE})"
-        )
+    for hook in ALPM_HOOKS:
+        if not (root / hook.source).is_file():
+            errors.append(f"Missing ALPM hook: {hook.source}")
+            continue
+        if installs is not None and installs.get(hook.destination) != hook.source:
+            errors.append(
+                f"aur/aurgen.install.yaml missing ALPM hook path: {hook.destination} (from {hook.source})"
+            )
+        sections = _parse_alpm_hook(root, hook.source, errors)
+        exec_value = _validate_alpm_hook_sections(hook, sections, errors)
+        if exec_value:
+            _check_alpm_exec(root, hook, exec_value, destinations.get(hook.script_dir), installs, errors)
 
-    sections = _parse_alpm_hook(hook_path, errors)
-    exec_value = _validate_alpm_hook_sections(sections, errors)
-    if not exec_value:
-        return
 
+def _check_alpm_exec(
+    root: Path,
+    hook: AlpmHook,
+    exec_value: str,
+    destination: str | None,
+    installs: dict[str, str] | None,
+    errors: list[str],
+) -> None:
+    source = hook.source
     try:
         tokens = shlex.split(exec_value)
     except ValueError as exc:
-        errors.append(f"{ALPM_HOOK_SOURCE} Exec = parse failure: {exc}")
+        errors.append(f"{source} Exec = parse failure: {exc}")
         return
     if not tokens:
-        errors.append(f"{ALPM_HOOK_SOURCE} Exec = is empty")
+        errors.append(f"{source} Exec = is empty")
         return
 
     idx = 0
-    if tokens[0] in SHELL_INTERPRETERS:
+    if tokens[0] in ("env", "/usr/bin/env"):
         idx = 1
-    elif tokens[0] in ("env", "/usr/bin/env") and len(tokens) >= 2 and Path(tokens[1]).name in ("sh", "bash"):
-        idx = 2
+        while idx < len(tokens) and (tokens[idx].startswith("-") or "=" in tokens[idx]):
+            idx += 1
+    if idx < len(tokens) and tokens[idx] in SHELL_INTERPRETERS:
+        idx += 1
     while idx < len(tokens) and tokens[idx].startswith("-"):
         idx += 1
 
     if idx >= len(tokens):
-        errors.append(f"{ALPM_HOOK_SOURCE} Exec = missing script path: {exec_value}")
+        errors.append(f"{source} Exec = missing script path: {exec_value}")
         return
 
     script_target = tokens[idx]
     expected_src: str | None = None
-    if pam_source is not None and pam_dest is not None:
-        expanded_pam_dest = pam_dest.replace("${pkgname}", pkgname).replace("$pkgname", pkgname)
-        pam_dest_abs = "/" + expanded_pam_dest.strip("/")
-        prefix = pam_dest_abs + "/"
+    if destination is not None:
+        prefix = destination + "/"
         if not script_target.startswith(prefix):
             errors.append(
-                f"{ALPM_HOOK_SOURCE} Exec = target '{script_target}' does not resolve inside pam destination '{pam_dest_abs}'"
+                f"{source} Exec = target '{script_target}' does not resolve inside "
+                f"{hook.script_dir} destination '{destination}'"
             )
             return
 
         rel_script = script_target[len(prefix):]
-        if not _is_safe_rel_path(rel_script) or not (root / pam_source / rel_script).is_file():
+        if not _is_safe_rel_path(rel_script) or not (root / hook.script_dir / rel_script).is_file():
             errors.append(
-                f"{ALPM_HOOK_SOURCE} Exec = target '{script_target}' missing on disk at '{pam_source}/{rel_script}'"
+                f"{source} Exec = target '{script_target}' missing on disk at '{hook.script_dir}/{rel_script}'"
             )
             return
-        expected_src = PurePosixPath(pam_source, rel_script).as_posix()
+        expected_src = PurePosixPath(hook.script_dir, rel_script).as_posix()
 
     if installs is not None:
         if expected_src is not None:
@@ -2013,8 +2046,8 @@ def check_doc_citations(root: Path, errors: list[str]) -> None:
 def check_repo_integrity(root: Path) -> list[str]:
     """Run all repository integrity checks against root and return a list of error strings."""
     errors: list[str] = []
-    pkgname, pam_source, pam_dest, installs = check_aurgen_manifest(root, errors)
-    check_alpm_hook(root, pkgname, pam_source, pam_dest, installs, errors)
+    destinations, installs = check_aurgen_manifest(root, errors)
+    check_alpm_hook(root, destinations, installs, errors)
     check_frozen_checksums(root, errors)
     check_python_invocations(root, errors)
     check_case_sources(root, errors)
@@ -2032,7 +2065,7 @@ def main(argv: list[str] | None = None) -> int:
     """CLI entry point for repository integrity checks."""
     parser = argparse.ArgumentParser(
         description=(
-            "Verify aurgen manifest, ALPM hook path, frozen SHA-256 checksums, -B Python hygiene, "
+            "Verify aurgen manifest, ALPM hooks, frozen SHA-256 checksums, -B Python hygiene, "
             "and the lib/ module docs and code citations in docs/development.md."
         )
     )

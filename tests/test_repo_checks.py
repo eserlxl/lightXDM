@@ -88,6 +88,19 @@ When = PostTransaction
 Exec = /usr/bin/sh /usr/share/lightxdm/pam/login-pacnew-note.sh
 """
 
+VALID_UPDATE_HOOK = """\
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = lightxdm
+
+[Action]
+Description = Checking the login files of lightXDM...
+When = PostTransaction
+Exec = /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/bin /usr/bin/bash /usr/share/lightxdm/lib/package-update.sh
+"""
+
 # The fixture docs/ tree; every fixture docs/development.md lists it.
 FIXTURE_DOCS_TREE = """\
 ├── docs/
@@ -119,13 +132,13 @@ VALID_MODULE_DOCS = (
 ## Project Structure
 ```
 lightXDM/
-├── lib/                     # modules sourced beside the scripts (common.sh, status.sh) and tty1-login.sh
+├── lib/                     # modules sourced beside the scripts (common.sh, status.sh), tty1-login.sh and package-update.sh
 """
     + FIXTURE_DOCS_TREE
     + """\
 ```
 
-- **Lint entries:** `lib/tty1-login.sh`, `lib/common.sh` and `lib/status.sh` are listed
+- **Lint entries:** `lib/tty1-login.sh`, `lib/package-update.sh`, `lib/common.sh` and `lib/status.sh` are listed
   in `scripts=()` in `lint.sh`; `lint.sh` checks each `lib/*.sh` standalone.
 
 ### `lib/common.sh` (shared helpers)
@@ -251,6 +264,7 @@ def _create_valid_fixture(root: Path) -> None:
     (root / "lib" / "common.sh").write_text(VALID_COMMON_SH, encoding="utf-8")
     (root / "lib" / "status.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
     (root / "lib" / "tty1-login.sh").touch()
+    (root / "lib" / "package-update.sh").touch()
     (root / "install.sh").write_text(
         '#!/usr/bin/env bash\n'
         '. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"\n'
@@ -275,6 +289,7 @@ def _create_valid_fixture(root: Path) -> None:
     )
     (root / "pam" / "login-pacnew-note.sh").write_text("#!/usr/bin/env sh\n", encoding="utf-8")
     (root / "alpm" / "lightxdm-login-pacnew.hook").write_text(VALID_ALPM_HOOK, encoding="utf-8")
+    (root / "alpm" / "zzz-lightxdm-update.hook").write_text(VALID_UPDATE_HOOK, encoding="utf-8")
 
     shutil.copyfile(REPO_ROOT / "polkit" / "49-nopasswd.rules", root / "polkit" / "49-nopasswd.rules")
     shutil.copyfile(REPO_ROOT / "LICENSE", root / "LICENSE")
@@ -376,6 +391,11 @@ class RepoIntegrityTests(unittest.TestCase):
         cases = {
             "aur/aurgen.install.yaml": ("Missing packaging manifest: {}",),
             "alpm/lightxdm-login-pacnew.hook": ("Missing ALPM hook: {}",),
+            "alpm/zzz-lightxdm-update.hook": ("Missing ALPM hook: {}",),
+            "lib/package-update.sh": (
+                "alpm/zzz-lightxdm-update.hook Exec = target '/usr/share/lightxdm/lib/package-update.sh' "
+                "missing on disk at '{}'",
+            ),
             "polkit/49-nopasswd.rules": ("Missing frozen file: {}",),
             "LICENSE": ("Missing frozen file: {}",),
             "lib/common.sh": ("Missing {} for LIGHTXDM_OLD_POLKIT_HASHES verification",),
@@ -1030,9 +1050,9 @@ class RepoIntegrityTests(unittest.TestCase):
                         excluded_hook.stderr,
                     )
 
-            (root / "alpm" / "unused.hook").write_text("# unused\n", encoding="utf-8")
+            (root / "alpm" / "unused.txt").write_text("# unused\n", encoding="utf-8")
             yaml_path.write_text(
-                BASE_YAML.replace(alpm_block, alpm_block + "  exclude: [unused.hook]\n"),
+                BASE_YAML.replace(alpm_block, alpm_block + "  exclude: [unused.txt]\n"),
                 encoding="utf-8",
             )
             alpm_unrelated_ok = _run_integrity(root)
@@ -1103,6 +1123,75 @@ class RepoIntegrityTests(unittest.TestCase):
             )
             unmatched_ok = _run_integrity(root)
             self.assertEqual(unmatched_ok.returncode, 0, unmatched_ok.stderr)
+
+    def test_update_hook_and_script_must_be_packaged(self):
+        cases = (
+            ("usr/share/libalpm/hooks", "zzz-lightxdm-update.hook", "path", "alpm"),
+            ("usr/share/$pkgname/lib", "package-update.sh", "Exec = target", "lib"),
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _create_valid_fixture(root)
+            for dest, name, label, src in cases:
+                with self.subTest(excluded=name):
+                    line = f"  destination: {dest}\n"
+                    yaml = BASE_YAML.replace(line, line + f"  exclude: [{name}]\n")
+                    (root / "aur" / "aurgen.install.yaml").write_text(yaml, encoding="utf-8")
+                    proc = _run_integrity(root)
+                    self.assertEqual(proc.returncode, 1, proc.stderr)
+                    self.assertIn(
+                        f"missing ALPM hook {label}: /{dest.replace('$pkgname', 'lightxdm')}/{name} (from {src}/{name})",
+                        proc.stderr,
+                    )
+
+    def test_unknown_alpm_hook_fails_even_when_excluded(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _create_valid_fixture(root)
+            (root / "alpm" / "extra.hook").write_text(VALID_UPDATE_HOOK, encoding="utf-8")
+            for exclude in ("", "  exclude: [extra.hook]\n"):
+                with self.subTest(exclude=exclude):
+                    line = "  destination: usr/share/libalpm/hooks\n"
+                    (root / "aur" / "aurgen.install.yaml").write_text(
+                        BASE_YAML.replace(line, line + exclude), encoding="utf-8"
+                    )
+                    proc = _run_integrity(root)
+                    self.assertEqual(proc.returncode, 1, proc.stderr)
+                    self.assertIn("Unknown ALPM hook: alpm/extra.hook", proc.stderr)
+
+    def test_update_hook_sections_and_exec(self):
+        cases = (
+            ("Operation = Install\n", "", "[Trigger] missing Operation = Install"),
+            ("Operation = Upgrade\n", "", "[Trigger] missing Operation = Upgrade"),
+            ("Operation = Install", "Operation = Remove", "[Trigger] Operation = 'Remove'"),
+            ("Operation = Upgrade", "Operation = Install", "[Trigger] has duplicate Operation entries"),
+            ("Operation = Install", "Operation = Install\nOperation = Install", "[Trigger] has duplicate Operation entries"),
+            ("Type = Package", "Type = Path", "[Trigger] Type = 'Path', expected 'Package'"),
+            ("Type = Package", "Type = Package\nDepends = bash", "[Trigger] has unexpected key 'Depends'"),
+            ("Target = lightxdm", "Target = other", "[Trigger] Target = 'other', expected 'lightxdm'"),
+            ("Target = lightxdm", "Target = /lightxdm", "[Trigger] Target must not have a leading slash"),
+            ("PostTransaction", "PreTransaction", "[Action] When = 'PreTransaction', expected 'PostTransaction'"),
+            ("lib/package-update.sh", "pam/login-pacnew-note.sh", "does not resolve inside lib destination"),
+            ("lib/package-update.sh", "lib/missing.sh", "missing on disk at 'lib/missing.sh'"),
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _create_valid_fixture(root)
+            hook = root / "alpm" / "zzz-lightxdm-update.hook"
+            for old, new, error in cases:
+                with self.subTest(old=old, new=new):
+                    hook.write_text(VALID_UPDATE_HOOK.replace(old, new), encoding="utf-8")
+                    proc = _run_integrity(root)
+                    self.assertEqual(proc.returncode, 1, proc.stderr)
+                    self.assertIn(f"alpm/{hook.name} ", proc.stderr)
+                    self.assertIn(error, proc.stderr)
+
+            operations = "Operation = Install\nOperation = Upgrade"
+            hook.write_text(
+                VALID_UPDATE_HOOK.replace(operations, "Operation = Upgrade\nOperation = Install"), encoding="utf-8"
+            )
+            proc = _run_integrity(root)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
 
     def test_broken_alpm_hook_exec_fails(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1638,13 +1727,14 @@ class RepoIntegrityTests(unittest.TestCase):
 ## Project Structure
 ```
 lightXDM/
-├── lib/                     # modules sourced beside the scripts (common.sh, status.sh, uninst.sh) and tty1-login.sh
+├── lib/                     # modules sourced (common.sh, status.sh, uninst.sh), tty1-login.sh and package-update.sh
 """
                 + FIXTURE_DOCS_TREE
                 + """\
 ```
 
-- **Lint entries:** `lib/tty1-login.sh`, `lib/common.sh`, `lib/status.sh` and `lib/uninst.sh` are listed
+- **Lint entries:** `lib/tty1-login.sh`, `lib/package-update.sh`, `lib/common.sh`, `lib/status.sh`
+  and `lib/uninst.sh` are listed
   in `scripts=()` in `lint.sh`; `lint.sh` checks each `lib/*.sh` standalone.
 
 ### `lib/common.sh` (shared helpers)

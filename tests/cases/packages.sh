@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2025-2026 Eser KUBALI
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Session prerequisites, multi-user machine login, QEMU wrapper checks, packaged launchers, and package notes.
+# Session prerequisites, multi-user machine login, QEMU wrapper checks, packaged launchers, and pacman hooks.
 # shellcheck shell=bash source-path=SCRIPTDIR/../..
 # shellcheck disable=SC2030,SC2031,SC2034,SC2153,SC2154
 
@@ -3561,13 +3561,329 @@ if [[ -z "$note_report" ]]; then
 else
   fail "login.pacnew hook note:$note_report"
 fi
-# Package post_upgrade guidance names lightxdm-update as the one step, conditions --set-owner on an absent owner record
-# and distinguishes deliberate transfer.
-post_upgrade_notes="$(awk '/^    post_upgrade:/{in_sec=1; next} in_sec && /^    [a-z_]+:/{exit} in_sec{print}' "$REPO_ROOT/aur/aurgen.install.yaml")"
-if [[ "$post_upgrade_notes" != *"before this version"* && "$post_upgrade_notes" == *"accept a wrong password"*"run lightxdm-update in a terminal"*"answer y"* &&
-  "$post_upgrade_notes" == *"no owner record"*"/etc/lightxdm/owner-uid"*"--set-owner <user>"* &&
-  "$post_upgrade_notes" == *"skip --set-owner"*"transfer ownership"* ]]; then
-  pass "aur/aurgen.install.yaml post_upgrade conditions --set-owner on an absent owner record and distinguishes transfer"
+
+update_exec="$(sed -n 's/^Exec = //p' "$REPO_ROOT/alpm/zzz-lightxdm-update.hook")"
+if [[ "$update_exec" == "/usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/bin /usr/bin/bash /usr/share/lightxdm/lib/package-update.sh" ]]; then
+  pass "the package update hook runs lib/package-update.sh with a clean environment"
 else
-  fail "aur/aurgen.install.yaml post_upgrade guidance: $post_upgrade_notes"
+  fail "package update hook Exec: $update_exec"
 fi
+
+package_update_case() (
+  set -e
+  # shellcheck source=tests/docker-arch.sh disable=SC1091
+  source "$REPO_ROOT/tests/docker-arch.sh"
+  local row="$1" dir="$TMP_DIR/package-update-$1" source_tree="$REPO_ROOT"
+  local files="$dir/files" bin="$dir/bin" REPO_ROOT="$dir/package"
+  local etc="$files/etc" amy="$files/amy" bob="$files/bob" templates="$REPO_ROOT/dotfiles"
+  local tty="$etc/lightxdm/tty1-login" dropin="$etc/getty.d/lightxdm-autologin.conf"
+  local desktop=lightxdm-gpg-agent-tty.desktop
+  # The start blocks of v1.2.0 to v1.6.2 are this version's without the wait for a graphics device. Their checksums in
+  # lib/shell-hooks.sh prove these copies, so whoever changes the blocks again takes that change out here as well.
+  local no_wait='/# The graphics driver can load later/,/^$/d'
+  mkdir -p "$bin" "$REPO_ROOT" "$etc/lightxdm" "$etc/getty.d" "$files"/{home,runtime}
+  chmod 700 "$files/runtime"
+  cp -R "$source_tree"/{install.sh,enable-autologin.sh,lib,dotfiles} "$REPO_ROOT/"
+  export PATH="$bin:$STUB_BIN:$PATH" HOME="$files/home" XDG_RUNTIME_DIR="$files/runtime"
+  export XDG_CONFIG_HOME="$HOME/.config" XDG_STATE_HOME="$HOME/.local/state"
+  local -a paths=(
+    LOGIN_FILE="$etc/login" MACHINE_OWNER_FILE="$etc/lightxdm/owner-uid"
+    AUTOLOGIN_DROPIN_DIR="$etc/getty.d" OVERRIDE_DIR="$etc/getty.d" POLKIT_RULE="$etc/polkit.rules"
+    GNOME_SESSION_TYPE_DEST="$etc/lightxdm/gnome-session-type.conf" PAM_KEYRING_STATE="$etc/lightxdm/pam-keyring"
+    PAM_LOGIN_BASE_STATE="$etc/lightxdm/pam-login-base" DM_STATE_FILE="$etc/lightxdm/disabled-display-managers"
+    DISPLAY_MANAGER_LINK="$etc/display-manager.service" SYSTEMD_UNIT_DIRS="$etc/systemd" SYSTEMD_RUN_DIR="$files/run"
+    SDDM_CONF_DIRS="$etc/sddm.conf.d" SDDM_CONF="$etc/sddm.conf" LIGHTDM_CONF_DIRS="$etc/lightdm.conf.d"
+    LIGHTDM_CONF="$etc/lightdm.conf" GDM_CUSTOM_CONF="$etc/custom.conf" LXDM_CONF="$etc/lxdm.conf"
+    LOCALE_CONF="$etc/locale.conf" VCONSOLE_CONF="$etc/vconsole.conf" SESSION_ROOT="$SESSION_ROOT"
+    STUB_LOG="$files/tools.log" TMPDIR="$dir" ZSHENV_FILE="$etc/zshenv" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR"
+  )
+  write_stock_login "$etc/login"
+  echo 2101 >"$etc/lightxdm/owner-uid"
+  printf '%s\n' service:x:999:999::/:/usr/bin/nologin git:x:998:998::/:/usr/bin/git-shell >"$bin/passwd"
+  cat >"$bin/getent" <<'EOF'
+#!/usr/bin/env bash
+[[ "$1" == passwd ]] || exit 2
+# The owner is available by UID even when absent from the list.
+awk -F: -v key="${2-}" 'key == "" ? $3 != 2101 : ($3 == key || $1 == key)' "${0%/*}/passwd"
+EOF
+  # Keep the test paths even after setpriv clears the environment. Some containers deny user namespaces.
+  # shellcheck disable=SC2016  # The stand-in expands its own arguments.
+  {
+    echo '#!/usr/bin/env bash'
+    echo 'IFS=: read -r _ _ uid gid _ home _ < <(getent passwd "$2") || exit 1'
+    echo '[[ "$uid" -gt 1000 && "$4" == "$gid" && " $* " == *" HOME=$home "* ]] || exit 1'
+    if command -p unshare --map-user 2101 --map-group 2101 -- true 2>/dev/null; then
+      printf 'exec %q "${@:1:7}" env ' "$STUB_BIN/setpriv"
+    else
+      echo '[[ "$1 $3 $5 $6 $7" == "--reuid --regid --init-groups --reset-env --" ]] || exit 1'
+      printf 'exec env -i '
+    fi
+    printf '%q ' "${paths[@]}"
+    echo '"${@:8}"'
+  } >"$bin/setpriv"
+  chmod +x "$bin"/{getent,setpriv}
+
+  package_home() (
+    export HOME="$files/$1"
+    export XDG_CONFIG_HOME="$HOME/.config" XDG_STATE_HOME="$HOME/.local/state"
+    mkdir -p "$HOME"
+    printf '%s:x:%s:100::%s:/bin/bash\n' "$1" "$2" "$HOME" >>"$bin/passwd"
+    [[ "$1" != guest ]] || return 0
+    case "$row-$1" in
+      xdg-amy) export XDG_STATE_HOME="$files/state" XDG_CONFIG_HOME="$files/config" ;;
+      xdg-bob) export XDG_CONFIG_HOME="$HOME" ;;
+    esac
+    copy_dotfiles xfce
+    save_install_choices xfce 1 "" 1
+    # These rows see two releases in succession.
+    if [[ "$row" == custom || "$row" == notices ]]; then
+      write_v110_bash_profile "$HOME/.bash_profile"
+      record_dotfile "$HOME/.bash_profile"
+    fi
+  )
+
+  local renewed="lightXDM: renewed the login files of amy."
+  local left="stay as they are, for example because they were edited. Run as that account: lightxdm-update"
+  local pending="lightXDM: some login files of"
+
+  # Start with the entire machine before the hook, then change just the files allowed to differ.
+  expect_hook() {
+    local step="$1" want="$dir/want-$1" rc=0
+    shift
+    cp -a "$files" "$want"
+    case "$step" in
+      accounts | custom | deleted | failure | security | owner)
+        (
+          local HOME="$want/amy" XDG_STATE_HOME="$want/amy/.local/state"
+          cat "$templates/.bash_profile" >"$HOME/.bash_profile"
+          record_dotfile "$HOME/.bash_profile"
+          if [[ "$step" == accounts ]]; then
+            cat "$templates/.gpg-agent-gnome" >"$HOME/.gpg-agent-gnome"
+            record_dotfile "$HOME/.gpg-agent-gnome"
+            cat "$templates/.xinitrc-xfce" >"$HOME/.xinitrc"
+            record_dotfile "$HOME/.xinitrc"
+          fi
+        )
+        ;;
+      xdg)
+        cat "$templates/$desktop" >"$want/config/autostart/$desktop"
+        local sum
+        sum="$(sha256sum <"$templates/$desktop")"
+        sed -i '/  .*\/autostart\//d' "$want/state/lightxdm/installed-dotfiles"
+        printf '%s  %s\n' "${sum%% *}" "$files/config/autostart/$desktop" >>"$want/state/lightxdm/installed-dotfiles"
+        cat "$templates/$desktop" >"$want/bob/autostart/$desktop"
+        HOME="$want/bob" XDG_STATE_HOME="$want/bob/.local/state" record_dotfile "$want/bob/autostart/$desktop"
+        ;;
+      tty)
+        sed 's/^picture=arch$/picture=tux/' "$REPO_ROOT/lib/tty1-login.sh" >"$want/etc/lightxdm/tty1-login"
+        ;;
+    esac
+    if [[ "$step" == accounts || "$step" == zsh ]]; then
+      { echo '# keep'; print_managed_shell_hook zsh; } >"$want/amy/.zprofile"
+      print_managed_shell_hook fish >"$want/amy/.config/fish/config.fish"
+    fi
+    : >"$dir/expected"
+    [[ $# -eq 0 ]] || printf '%s\n' "$@" >"$dir/expected"
+    (cd "$want" && file_state . && find . -type d -printf '%m %p\n' | LC_ALL=C sort) >"$dir/wanted-files"
+    env -i PATH="$PATH" "${paths[@]}" bash "$REPO_ROOT/lib/package-update.sh" >"$dir/output" 2>&1 </dev/null || rc=$?
+    (cd "$files" && file_state . && find . -type d -printf '%m %p\n' | LC_ALL=C sort) >"$dir/actual-files"
+    local report=""
+    diff -u "$dir/expected" "$dir/output" || report+=" output"
+    diff -u "$dir/wanted-files" "$dir/actual-files" || report+=" files"
+    if [[ $rc -ne 0 || -n "$report" ]]; then
+      echo "$step: status=$rc, differences:$report"
+      return 1
+    fi
+  }
+
+  # The installed copies are in the shipped history. Only this temporary package has the newer templates.
+  case "$row" in
+    accounts)
+      package_home amy 2101
+      package_home root 0
+      package_home guest 2103
+      cp "$amy/.bash_profile" "$files/guest/"
+      { echo '# keep'; print_managed_shell_hook zsh | sed "$no_wait"; } >"$amy/.zprofile"
+      chmod 640 "$amy/.zprofile"
+      mkdir "$amy/.config/fish"
+      print_managed_shell_hook fish | sed "$no_wait" >"$amy/.config/fish/config.fish"
+      echo '# next helper' >>"$templates/.gpg-agent-gnome"
+      echo '# next launcher' >>"$templates/.xinitrc-xfce"
+      SCRIPT_DIR="$REPO_ROOT" package_home bob 2102
+      echo '# mine' >>"$bob/.bash_profile"
+      echo '# next profile' >>"$templates/.bash_profile"
+      expect_hook accounts "$renewed" "$pending bob $left"
+      expect_hook again "$pending bob $left"
+      if [[ $EUID -eq 0 ]]; then
+        # The installer refuses root. Exercise the same home step in a root-run container.
+        HOME="$bob" XDG_CONFIG_HOME="$bob/.config" XDG_STATE_HOME="$bob/.local/state" \
+          SCRIPT_DIR="$REPO_ROOT" UPDATE_RUN=1 copy_dotfiles xfce
+      else
+        setpriv --reuid 2102 --regid 100 --init-groups --reset-env -- \
+          env PATH="$PATH" HOME="$bob" USER=bob XDG_CONFIG_HOME="$bob/.config" XDG_STATE_HOME="$bob/.local/state" \
+          bash "$REPO_ROOT/install.sh" --update </dev/null
+      fi
+      cmp "$dir/want-again/bob/.bash_profile" "$bob/.bash_profile"
+      cmp "$templates/.bash_profile" "$bob/.bash_profile.lightxdm-new"
+      expect_hook offered
+      { echo '# keep'; print_managed_shell_hook zsh | sed "$no_wait"; } >"$amy/.zprofile"
+      expect_hook zsh "$renewed"
+      # A dismissed text is not offered again, a newer one is.
+      rm -- "$bob/.bash_profile.lightxdm-new"
+      expect_hook dismissed
+      sed -i '/^amy:/d' "$bin/passwd"
+      echo '# another release' >>"$templates/.bash_profile"
+      expect_hook newer-text "$pending bob $left"
+      ;;
+    changed)
+      # Each account has one thing that shows a user's hand, or a record that proves nothing. An older lightXDM offered
+      # the current text to the account offer already, so nothing is left there.
+      local account uid=2200
+      for account in dangling link locator mode offer record waiting; do
+        package_home "$account" $((++uid))
+      done
+      ln -s nowhere "$files/dangling/.bash_profile.lightxdm-new"
+      ln "$files/link/.bash_profile" "$files/link/second-name"
+      printf '# a note\n/elsewhere\n' >"$files/locator/.lightxdm-state-home"
+      chmod 600 "$files/mode/.bash_profile"
+      sed -i '/  \.bash_profile$/d' "$files/record/.local/state/lightxdm/installed-dotfiles"
+      echo '# merged' >"$files/waiting/.bash_profile.lightxdm-new"
+      echo '# next profile' >>"$templates/.bash_profile"
+      echo '# mine' >>"$files/offer/.bash_profile"
+      cp "$templates/.bash_profile" "$files/offer/.bash_profile.lightxdm-new"
+      for account in block desktop emptied hook; do
+        SCRIPT_DIR="$REPO_ROOT" package_home "$account" $((++uid))
+      done
+      print_managed_shell_hook zsh | sed "$no_wait; 3i# mine" >"$files/block/.zprofile"
+      cat "$templates/.xinitrc-lxqt" >"$files/desktop/.xinitrc"
+      HOME="$files/desktop" XDG_STATE_HOME="$files/desktop/.local/state" record_dotfile "$files/desktop/.xinitrc"
+      mkdir "$files/emptied/.config/fish"
+      printf '%s\n' "$SHELL_HOOK_BEGIN" "$SHELL_HOOK_END" >"$files/emptied/.config/fish/config.fish"
+      print_managed_shell_hook zsh | sed "$no_wait" >"$files/hook/.zprofile"
+      ln "$files/hook/.zprofile" "$files/hook/second-name"
+      expect_hook changed "$pending block, dangling, desktop, emptied, hook, link, locator, mode, record, waiting $left"
+      ;;
+    xdg)
+      package_home amy 2101
+      package_home bob 2102
+      echo '# next entry' >>"$templates/$desktop"
+      expect_hook xdg "lightXDM: renewed the login files of amy, bob."
+      ;;
+    custom)
+      local own="$amy/.config/lightxdm/.xinitrc-xfce"
+      mkdir -p "${own%/*}"
+      printf '# my template\nexec startxfce4\n' >"$own"
+      package_home amy 2101
+      echo '# my change' >>"$own"
+      expect_hook custom "$renewed"
+      rm -- "$own"
+      echo '# another release' >>"$templates/.bash_profile"
+      expect_hook deleted "$renewed" "$pending amy $left"
+      ;;
+    newer)
+      package_home amy 2101
+      echo '# future release' >>"$amy/.bash_profile"
+      HOME="$amy" XDG_STATE_HOME="$amy/.local/state" record_dotfile "$amy/.bash_profile"
+      expect_hook newer "$pending amy $left"
+      ;;
+    unfinished)
+      package_home amy 2101
+      HOME="$amy" XDG_STATE_HOME="$amy/.local/state" write_install_pending xfce
+      mkdir -p "$bob/.config/lightxdm"
+      echo 'exec missing-lightxdm-desktop' >"$bob/.config/lightxdm/.xinitrc-xfce"
+      package_home bob 2102
+      echo '# next profile' >>"$templates/.bash_profile"
+      expect_hook unfinished "$pending amy, bob $left"
+      ;;
+    failed | output)
+      package_home amy 2101
+      echo '# next profile' >>"$templates/.bash_profile"
+      if [[ "$row" == failed ]]; then
+        # A failed rename works even when root can write a read-only folder.
+        printf '#!/bin/bash\nexit 1\n' >"$bin/mv"
+        chmod +x "$bin/mv"
+        expect_hook rename "$pending amy $left"
+        rm -- "$bin/mv"
+        if [[ $EUID -ne 0 ]]; then # root writes into any folder
+          chmod 500 "$amy/.local/state/lightxdm"
+          expect_hook state "$pending amy $left"
+          chmod 700 "$amy/.local/state/lightxdm" "$dir/want-state/amy/.local/state/lightxdm"
+        fi
+        cp "$templates/.xinitrc-xfce" "$dir/"
+        echo 'if true; then' >>"$templates/.xinitrc-xfce"
+        expect_hook syntax "$pending amy $left"
+        cp "$dir/.xinitrc-xfce" "$templates/"
+        printf '#!/bin/bash\nexit 1\n' >"$bin/setpriv"
+        expect_hook setpriv "$pending amy $left"
+      else
+        cat >"$bin/setpriv" <<'EOF'
+#!/usr/bin/env bash
+touch "${0%/*}/called"
+printf '\033[31mhome output\n'
+printf '\033[31mhome error\n' >&2
+exit 64
+EOF
+        expect_hook output
+        [[ -e "$bin/called" ]] || { echo "setpriv was never called"; return 1; }
+      fi
+      ;;
+    tty)
+      local tty_failed="lightXDM: could not renew the TTY1 start script, so TTY1 keeps the older one."
+      tty_failed+=" Run as the machine login owner: lightxdm-update"
+      printf "ExecStart=-/usr/bin/agetty --skip-login --login-program %s -o '-- amy' --noclear\n" "$tty" >"$dropin"
+      sed 's/^picture=arch$/picture=tux/' "$REPO_ROOT/lib/tty1-login.sh" >"$tty"
+      chmod 755 "$tty"
+      sed -i '2i# next release' "$REPO_ROOT/lib/tty1-login.sh"
+      package_home amy 2101
+      echo '# next profile' >>"$templates/.bash_profile"
+      printf '#!/bin/bash\n[[ "$*" != *tty1-login* ]] || exit 1\nexec /usr/bin/mv "$@"\n' >"$bin/mv"
+      chmod +x "$bin/mv"
+      expect_hook failure "$renewed" "$tty_failed"
+      rm -- "$bin/mv"
+      expect_hook tty "lightXDM: renewed the TTY1 start script."
+      expect_hook current
+      echo '# mine' >>"$tty"
+      expect_hook edited
+      ;;
+    notices)
+      rm -- "$etc/lightxdm/owner-uid"
+      expect_hook clean
+      package_home amy 2104
+      echo gnome >"$etc/lightxdm/pam-keyring"
+      local owner="lightXDM: no account is recorded as the machine login owner,"
+      owner+=" so updates leave the shared login settings as they are."
+      owner+=" Run in a terminal as the account that set lightXDM up, and answer y: lightxdm-update"
+      expect_hook owner "$renewed" "$owner"
+      echo 'auth       optional   pam_gnome_keyring.so' >>"$etc/login"
+      echo '# another release' >>"$templates/.bash_profile"
+      local security="lightXDM: $etc/login has a keyring line of an older lightXDM,"
+      security+=" which accepts a wrong password when no other rule decides."
+      security+=" Run in a terminal as the account that set lightXDM up, and answer y if it asks: lightxdm-update"
+      expect_hook security "$renewed" "$security"
+      echo 2104 >"$etc/lightxdm/owner-uid"
+      expect_hook recorded-owner "$security"
+      ;;
+  esac
+)
+for update_row in \
+  "accounts|renews old copies and start blocks, names an edited file until --update offered the text, skips root and other homes" \
+  "changed|leaves a file or start block with a user's change, or without a sound record, alone" \
+  "xdg|uses the recorded state and config folders" \
+  "custom|keeps the user's launcher after the template changes or disappears" \
+  "newer|reports and keeps a recorded file from a newer release" \
+  "unfinished|leaves a pending install and a desktop with a missing command alone" \
+  "failed|reports a failed write, a broken template and a failed setpriv without claiming renewal" \
+  "output|keeps account output off the terminal" \
+  "tty|renews only an older TTY1 script, keeps the picture and reports a failure last" \
+  "notices|stays quiet on a clean machine and puts owner or keyring advice last"; do
+  set +e
+  update_report="$(package_update_case "${update_row%%|*}" 2>&1)"
+  status=$?
+  set -e
+  if [[ $status -eq 0 ]]; then
+    pass "package update ${update_row#*|}"
+  else
+    fail "package update ${update_row%%|*} (status=$status, output=$update_report)"
+  fi
+done
+unset -f package_update_case
