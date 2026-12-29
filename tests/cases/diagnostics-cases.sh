@@ -2085,8 +2085,10 @@ PY
   fi
 
   # 2f. Saved --no-keyring, no-flags built-in, and custom keyring=kwallet (lacking no_packages=1) match saved_install_args in --doctor [--json].
+  # lightXDM 1.1 saved the packages and no keyring choice: a list without a keyring's packages stands for --no-keyring,
+  # unless a later run saved the choice or this computer has a record of the keyring.
   local dip_case="" dip_choices=""
-  for dip_case in "no-keyring" "no-flags" "custom-kwallet"; do
+  for dip_case in "no-keyring" "no-flags" "custom-kwallet" "1.1-no-keyring" "1.1-gnome" "1.1-kwallet" "keyring-later" "keyring-recorded"; do
     case "$dip_case" in
       no-keyring)
         dip_choices=$'de=xfce\nno_packages=1\nno_keyring=1\n'
@@ -2099,6 +2101,27 @@ PY
       custom-kwallet)
         dip_choices=$'de=sway\nkeyring=kwallet\n'
         want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3 $pending_note, or keep de=sway: $CMD_INSTALL --de sway --no-packages --keyring kwallet"
+        ;;
+      1.1-no-keyring)
+        dip_choices=$'de=xfce\nno_packages=0\npackages=xfce4 polkit-gnome\n'
+        want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3 $pending_note, or keep de=xfce: $CMD_INSTALL --de xfce --no-keyring"
+        ;;
+      1.1-gnome)
+        dip_choices=$'de=xfce\nno_packages=0\npackages=xfce4 gnome-keyring\n'
+        want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3 $pending_note, or keep de=xfce: $CMD_INSTALL --de xfce"
+        ;;
+      1.1-kwallet)
+        dip_choices=$'de=plasma\nno_packages=0\npackages=plasma-desktop kwallet-pam\n'
+        want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3 $pending_note, or keep de=plasma: $CMD_INSTALL --de plasma"
+        ;;
+      keyring-later)
+        dip_choices=$'de=xfce\nno_packages=0\npackages=xfce4 polkit-gnome\nkeyring=gnome\nno_keyring=0\n'
+        want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3 $pending_note, or keep de=xfce: $CMD_INSTALL --de xfce"
+        ;;
+      keyring-recorded)
+        dip_choices=$'de=xfce\nno_packages=0\npackages=xfce4 polkit-gnome\n'
+        want_detail="an install for de=i3 did not finish — re-run: $CMD_INSTALL --de i3 $pending_note, or keep de=xfce: $CMD_INSTALL --de xfce"
+        printf 'gnome\n' >"$etc/lightxdm/pam-keyring"
         ;;
     esac
     printf '%s' "$dip_choices" >"$state/lightxdm/install-choices"
@@ -2119,6 +2142,7 @@ PY
       return 1
     fi
   done
+  rm -f -- "$etc/lightxdm/pam-keyring"
   printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
 
   # 3. Healthy xfce install with update=1 pending marker reports Install state FAIL naming the update command.

@@ -407,7 +407,10 @@ saved_install_args() {
     printf '%s\n' --no-packages
   fi
   if [[ "${shared_login:-1}" == 0 ]]; then
-    if [[ "$no_keyring" == 1 ]]; then
+    # lightXDM 1.1 saved the package list but not --no-keyring, which leaves the keyring's packages out of it. A keyring that
+    # was set up on this computer later has its record.
+    if [[ "$no_keyring" == 1 || ( -z "$no_keyring$SAVED_CHOICES_KEYRING" && -n "$recorded_packages" && ! -e "$PAM_KEYRING_STATE" &&
+      " $recorded_packages " != *" gnome-keyring "* && " $recorded_packages " != *" kwallet-pam "* ) ]]; then
       printf '%s\n' --no-keyring
     elif [[ -n "$SAVED_CHOICES_KEYRING" ]] && ! is_builtin_de_id "$de"; then
       printf '%s\n' --keyring "$SAVED_CHOICES_KEYRING"
