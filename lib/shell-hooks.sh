@@ -31,11 +31,15 @@ shell_hook_display_path() {
 # zsh reads .zprofile from ZDOTDIR, which a zshenv file can set without exporting it. True when such a file assigns the
 # variable while the environment lacks it; prints the way on. The value stays unread, because only zsh can expand it.
 unseen_zdotdir_note() {
-  local file
+  local file lines
   [[ -z "${ZDOTDIR:-}" ]] || return 1
   for file in "${HOME:+${HOME%/}/.zshenv}" "${ZSHENV_FILE:-/etc/zsh/zshenv}"; do
     [[ -f "$file" && -r "$file" ]] || continue
-    grep -Eq '^[[:space:]]*((export|typeset|declare)([[:space:]]+-[[:alpha:]]+)*[[:space:]]+)?ZDOTDIR=' "$file" || continue
+    lines="$(grep -E '^[[:space:]]*((export|typeset|declare)([[:space:]]+-[[:alpha:]]+)*[[:space:]]+)?ZDOTDIR=' "$file")" || continue
+    # zsh still reads ~/.zprofile when the value is the home folder itself.
+    # shellcheck disable=SC2016 # the text of the file
+    grep -Evxq '[^=]*=(~/?|\$\{ZDOTDIR:[-=]~\}|"?(\$HOME|\$\{HOME\}|\$\{ZDOTDIR:[-=](\$HOME|\$\{HOME\})\})/?"?)[[:space:]]*(#.*)?' <<<"$lines" ||
+      continue
     printf '%s sets ZDOTDIR, so zsh reads another .zprofile than ~/.zprofile — export ZDOTDIR in that file, log in again, then run: %s --setup-shell zsh\n' \
       "$file" "$(script_cmd install.sh)"
     return 0

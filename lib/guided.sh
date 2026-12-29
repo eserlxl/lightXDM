@@ -365,7 +365,10 @@ run_guided_wizard() {
     zsh | fish) hook_kind="$SHELL_HOOK_STATUS_KIND" ;;
   esac
   if [[ -n "$hook_kind" ]]; then
-    if [[ "$SHELL_HOOK_STATUS_STATE" == "outside-home" ]]; then
+    local zdotdir_note=""
+    if [[ "$hook_kind" == zsh ]] && zdotdir_note="$(unseen_zdotdir_note)"; then
+      printf '\nNote: %s\n' "$zdotdir_note"
+    elif [[ "$SHELL_HOOK_STATUS_STATE" == "outside-home" ]]; then
       printf '\nNote: %s uses an out-of-home config directory; add TTY1 snippet manually with %s --shell-snippet %s\n' \
         "$login_shell" "$(script_cmd install.sh)" "$hook_kind"
     elif [[ "$SHELL_HOOK_STATUS_STATE" == "custom" ]] ||

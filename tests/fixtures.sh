@@ -472,6 +472,8 @@ export LXDM_CONF="$TMP_DIR/nonexistent-lxdm.conf"
 # --preflight and --doctor check /usr/lib/modules/$(uname -r); keep every run off the host's /usr/lib/modules.
 mkdir -p "$TMP_DIR/kernel_modules/$(uname -r)"
 export KERNEL_MODULES_DIR="$TMP_DIR/kernel_modules"
+# The checks of a zsh login file read /etc/zsh/zshenv; keep every run off the host file.
+export ZSHENV_FILE=/nonexistent
 # Keep systemd reload and GPG pinentry defaults off host /run/systemd and /usr/bin/pinentry-*.
 export SYSTEMD_RUN_DIR="$TMP_DIR/run/systemd"
 DEFAULT_PINENTRY_GNOME_BIN="$TMP_DIR/nonexistent-pinentry-gnome3"

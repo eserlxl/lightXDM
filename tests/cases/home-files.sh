@@ -6,8 +6,6 @@
 # shellcheck disable=SC2030,SC2031,SC2034,SC2153,SC2154
 
 # --- install.sh --setup-shell and uninstall.sh hook cleanup ---
-# The host's /etc/zsh/zshenv must not decide a row.
-export ZSHENV_FILE=/nonexistent
 setup_shell_dir="$TMP_DIR/setup_shell_test"
 setup_shell_home="$setup_shell_dir/home"
 setup_shell_state="$setup_shell_dir/state"
@@ -1986,6 +1984,17 @@ if [[ $upd_g_rc -ne 0 || "$upd_g_out" != *"Update older auto-start hook in ~/.zp
   upd_ss_ok=0
   upd_ss_report+=" guided-stale rc=$upd_g_rc out=[$upd_g_out];"
 fi
+
+# A zshenv file that sets ZDOTDIR: the wizard says so and offers no block for a ~/.zprofile that zsh does not read.
+printf 'ZDOTDIR=~/.config/zsh\n' >"$upd_ss_home/.zshenv"
+upd_g_rc=0
+upd_g_out="$(printf '9\n1\n' | FAKE_SHELL=/usr/bin/zsh run_upd_ss_cmd --guided --dry-run 2>&1)" || upd_g_rc=$?
+if [[ $upd_g_rc -ne 0 || "$upd_g_out" != *$'\n'"Note: $upd_ss_home/.zshenv sets ZDOTDIR, so zsh reads another .zprofile than ~/.zprofile — "*"Equivalent command: "* ||
+  "$upd_g_out" == *"auto-start hook in"* ]]; then
+  upd_ss_ok=0
+  upd_ss_report+=" guided-zdotdir rc=$upd_g_rc out=[$upd_g_out];"
+fi
+rm -f -- "$upd_ss_home/.zshenv"
 
 # A start block of the user's own: the wizard names one way on, not the snippet that would stand beside it.
 cp -p -- "$upd_ss_home/.zprofile" "$upd_ss_dir/zprofile.stale"

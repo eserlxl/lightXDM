@@ -1732,6 +1732,9 @@ apply_install() {
       # Asked first, because --setup-shell leaves such a block alone.
       if shell_hint="$(own_start_block_note "$de" "$main_mode")"; then
         shell_profile="$SHELL_HOOK_STATUS_DISPLAY"
+      elif [[ "$main_hook_kind" == zsh ]] && shell_hint="$(unseen_zdotdir_note)"; then
+        shell_profile="\$ZDOTDIR/.zprofile"
+        main_env_outside=1
       elif [[ "$resolved_setup_shell" == "$main_hook_kind" ]]; then
         shell_hook_configured=1
       else

@@ -8,7 +8,6 @@
 # --- install.sh --preflight ---
 init_preflight_fixture
 # The host's /etc/zsh/zshenv must not decide a row.
-export ZSHENV_FILE=/nonexistent
 preflight_env+=(ZSHENV_FILE=/nonexistent)
 preflight_ok=1
 preflight_report=""

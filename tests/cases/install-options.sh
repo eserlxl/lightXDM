@@ -1086,15 +1086,15 @@ fi
 
 # lightXDM leaves a start block of the user's own as it is, also with --setup-shell. When that block never runs what starts the
 # chosen desktop, the end of the install says so and how to get lightXDM's block, and promises no start. It judges no ~/.zprofile
-# where a zshenv file sets ZDOTDIR: zsh reads another one then.
+# where a zshenv file sets ZDOTDIR: zsh reads another one then, and the end of the install says how lightXDM finds it.
 own_block_report=""
-mkdir -p "$TMP_DIR/own_block_zdot"
+mkdir -p "$TMP_DIR/own_block_zdot" "$TMP_DIR/new_block_zdot"
 printf 'exec startx\n' >"$TMP_DIR/own_block_zdot/.zprofile"
-printf 'ZDOTDIR=~/.config/zsh\n' >"$TMP_DIR/own_block_zdot/.zshenv"
+printf 'ZDOTDIR=~/.config/zsh\n' | tee "$TMP_DIR/own_block_zdot/.zshenv" >"$TMP_DIR/new_block_zdot/.zshenv"
 printf 'if status is-login; exec ~/.wayland-session; end\n' >"$fish_hook_home/.config/fish/config.fish"
 for own_block_row in "$zsh_stub_dir|$zsh_hook_home|gnome||~/.wayland-session|zsh" \
   "$zsh_stub_dir|$zsh_hook_home|gnome|--setup-shell zsh|~/.wayland-session|zsh" "$fish_stub_dir|$fish_hook_home|i3||startx|fish" \
-  "$zsh_stub_dir|$TMP_DIR/own_block_zdot|gnome|||zsh"; do
+  "$zsh_stub_dir|$TMP_DIR/own_block_zdot|gnome|||zsh" "$zsh_stub_dir|$TMP_DIR/new_block_zdot|gnome|--setup-shell zsh||zsh"; do
   IFS='|' read -r own_block_stub own_block_home own_block_de own_block_args own_block_runs own_block_shell <<<"$own_block_row"
   read -ra own_block_argv <<<"$own_block_args"
   own_block_rc=0
@@ -1102,7 +1102,10 @@ for own_block_row in "$zsh_stub_dir|$zsh_hook_home|gnome||~/.wayland-session|zsh
     --no-packages --de "$own_block_de" "${own_block_argv[@]}" 2>&1)" || own_block_rc=$?
   own_block_note="(your own start block there never runs $own_block_runs, which starts $own_block_de; remove that block, then run '$CMD_INSTALL --setup-shell $own_block_shell')"
   if [[ -z "$own_block_runs" ]]; then
-    [[ $own_block_rc -eq 0 && "$own_block_out" != *"your own start block there"* ]] || own_block_report+=" [$own_block_row rc=$own_block_rc out=$own_block_out]"
+    own_block_note="$own_block_home/.zshenv sets ZDOTDIR, so zsh reads another .zprofile than ~/.zprofile — export ZDOTDIR in that file, log in again, then run: $CMD_INSTALL --setup-shell zsh"
+    [[ $own_block_rc -eq 0 && "$own_block_out" != *"your own start block there"* && "$own_block_out" != *"will auto-start on TTY1"* &&
+      "$own_block_out" == *"- Add the TTY1 auto-start block to \$ZDOTDIR/.zprofile ($own_block_note), then reboot"* ]] ||
+      own_block_report+=" [$own_block_row rc=$own_block_rc out=$own_block_out]"
     continue
   fi
   [[ $own_block_rc -eq 0 && "$own_block_out" == *"WARNING: Login shell for testuser is "*"$own_block_note."* &&
