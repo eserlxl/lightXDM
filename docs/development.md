@@ -216,8 +216,10 @@ Hand-kept places to check when adding an install option:
   `pam_only` refusal text in `run_install_mode` (`install.sh`); and the "Root and user rules"
   section. The option-coverage blocks in `tests/cases/cli.sh` pin an option's bullet in
   `docs/cli-reference.md` and its name in `docs/installation.md`. `check_docs_tree`
-  (`tests/check_repo_integrity.py`) pins the Project Structure `docs/` tree to the tracked
-  `docs/*.md`. `check_install_option_docs`
+  (`tests/check_repo_integrity.py`) checks each top-level Markdown file and each directory with
+  Markdown under `docs/`. The tree and installed links include new, unignored guides before staging.
+  Add them to the release along with the files that link to them. `doc_path` still requires a tracked
+  top-level guide. `check_install_option_docs`
   (`tests/check_repo_integrity.py`) pins the `--pam-only` list to the refusal message and allowlist
   in `run_install_mode` (`install.sh`), and the `--dry-run` paired-mode list to the
   `only_options_seen` calls that take `--dry-run` plus its table of other `--dry-run` modes.
@@ -297,6 +299,7 @@ lightXDM/
 │   ├── gpg-agent.md
 │   ├── installation.md
 │   ├── kwallet-autounlock.md
+│   ├── measurements/      # method and results of the login comparison
 │   ├── polkit-support.md
 │   └── startx-autologin.md
 ├── tests/
@@ -308,10 +311,13 @@ lightXDM/
 │   ├── qemu-arch.sh       # real TTY1 logins in QEMU VMs (needs Docker and KVM)
 │   ├── qemu/
 │   │   ├── build-image.sh  # builds the VM image in a privileged Arch container
+│   │   ├── measure.py      # prepares the four Xfce logins, runs the comparison and reports the samples
+│   │   ├── measure_guest.py  # records Enter, program starts, the X11 windows and memory inside the guest
 │   │   └── vmtest.py       # boots one VM, installs, types the TTY1 login, checks the session
 │   ├── render-xinitrc.sh  # renders a bundled X11 launcher from lib/x11-startup.sh
 │   ├── run.sh             # behavior suite entry point and Python unit tests (--strict fails on skipped checks; --help)
 │   ├── template-history.sh  # prints or --check-verifies dotfiles/template-history.sha256 from git history
+│   ├── test_measure.py    # unit tests for the Xfce login comparison, without a VM
 │   ├── test_repo_checks.py  # unit tests for check_repo_integrity.py (run by tests/run.sh, or python3 -B -m unittest discover -s tests)
 │   └── test_vmtest.py     # host-side unit tests for qemu/vmtest.py and the functions of docker-arch.sh (run by tests/run.sh, or python3 -B -m unittest discover -s tests)
 └── LICENSE
@@ -2163,6 +2169,20 @@ bash tests/qemu-arch.sh --strict i3:xfce+loginmode xfce+lightdm plasma+relogin p
 ```
 
 Each of the last two builds one image with the packages of all its lanes and can be split over several runs, each with its own `LIGHTXDM_VM_DIR`. `+package` also needs `aurgen` and `makepkg`. A run of `tests/qemu-arch.sh` without arguments covers only `plasma xfce`.
+
+### Measuring Xfce logins
+
+The Xfce login comparison uses an image built with `bash tests/qemu-arch.sh --strict xfce`.
+Keep that image and its keys while the overlays refer to it. See
+[the measurement guide](measurements/README.md) for the method and the commands in order.
+`tests/qemu/measure.py` imports the VM driver for boot, SSH and QMP. It prepares the overlays, validates each
+login with three screenshots, runs the shuffled rounds and prints Markdown from the CSV.
+`tests/qemu/measure_guest.py` runs in the guest. An XDG autostart entry starts its X11 client in each session.
+
+Run `python3 -B tests/qemu/measure.py --help` for the four commands. The tests in `tests/test_measure.py`
+use sample traces and run without a VM. Run them with
+`python3 -B -m unittest discover -s tests -p test_measure.py`. The Python discovery step in `tests/run.sh`
+also runs them.
 
 ## Release
 

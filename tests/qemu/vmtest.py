@@ -246,18 +246,18 @@ def ssh(cmd, timeout=600, stdin=None):
     return p.returncode, p.stdout.decode(errors="replace"), p.stderr.decode(errors="replace")
 
 
-def copy_working_tree():
+def copy_working_tree(exclude=None):
     """Stream tracked files and unignored untracked files into the guest."""
     files = subprocess.run(["git", "-C", REPO, "ls-files", "-z", "-co", "--exclude-standard"],
                            capture_output=True, check=True).stdout
     # A VM dir inside the checkout holds the image and keys. A VM dir outside matches no Git path.
-    vm_rel = os.fsencode(os.path.relpath(VM_DIR, REPO))
+    omitted = [os.fsencode(os.path.relpath(directory, REPO)) for directory in (VM_DIR, exclude) if directory]
     dest = f"/home/{USER}/lightXDM"
     unpack = f"mkdir -p {dest} && tar -xf - -C {dest} && chown -R {USER}: {dest}"
     with tempfile.TemporaryFile() as names:
         # A tracked file deleted but not staged is still listed, and tar cannot read it.
         for path in files.split(b"\0"):
-            if (path and path != vm_rel and not path.startswith(vm_rel + b"/")
+            if (path and not any(path == name or path.startswith(name + b"/") for name in omitted)
                     and os.path.lexists(os.path.join(os.fsencode(REPO), path))):
                 names.write(path + b"\0")
         names.seek(0)
@@ -334,19 +334,27 @@ class Qmp:
             time.sleep(0.08)
 
 
-def boot(port_lock):
+def boot(port_lock, machine=None):
     if os.path.exists(QMP_SOCK):
         os.remove(QMP_SOCK)
-    args = ["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-m", "4096", "-smp", "4",
+    # Only the measurement driver supplies a qcow2 overlay. Always protect the original raw image.
+    machine = machine or {}
+    disk = machine.get("overlay")
+    drive = (f"file={disk},if=virtio,format=qcow2" if disk else
+             f"file={os.path.join(VM_DIR, 'root.img')},if=virtio,format=raw")
+    args = ["qemu-system-x86_64", "-enable-kvm", "-cpu", "host",
+            "-m", str(machine.get("memory_mib", 4096)), "-smp", str(machine.get("vcpus", 4)),
             "-kernel", os.path.join(VM_DIR, "vmlinuz"), "-initrd", os.path.join(VM_DIR, "initramfs.img"),
             "-append", "root=/dev/vda rw console=ttyS0",
             # -snapshot keeps guest writes in a temp file under TMPDIR, so root.img stays unchanged.
-            "-drive", f"file={os.path.join(VM_DIR, 'root.img')},if=virtio,format=raw", "-snapshot",
+            "-drive", drive, *(["-snapshot"] if not disk or machine.get("snapshot", True) else []),
             # Standard VGA: the guest's bochs DRM driver gives KMS for Xorg and Wayland compositors.
-            "-device", "VGA,vgamem_mb=64", "-display", "none",
+            "-device", machine.get("display", "VGA,vgamem_mb=64"), "-display", "none",
             "-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{PORT}-:22", "-device", "virtio-net-pci,netdev=n0",
             "-qmp", f"unix:{QMP_SOCK},server=on,wait=off",
             "-serial", f"file:{os.path.join(RUN, 'serial.log')}"]
+    if machine.get("cpus"):
+        args = ["taskset", "-c", machine["cpus"], *args]
     with open(os.path.join(RUN, "qemu.log"), "w") as out:
         # QEMU keeps its reservation even if the driver exits during startup or leaves it running for debugging.
         return subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,

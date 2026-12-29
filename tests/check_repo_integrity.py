@@ -1619,10 +1619,10 @@ def check_module_docs(root: Path, errors: list[str]) -> None:
 
 
 def check_docs_tree(root: Path, errors: list[str]) -> None:
-    """Check the Project Structure docs/ tree and the doc_path calls against the tracked docs/*.md.
+    """Check the Project Structure docs/ tree and the doc_path calls.
 
-    The docs/development.md tree must list exactly these guides, and each guide name an entry script or
-    lib/*.sh gives doc_path must be one of them.
+    The tree lists each top-level guide and each subdirectory containing Markdown.
+    Each name an entry script or lib/*.sh gives doc_path must be a tracked top-level guide.
     """
     doc_path = root / MODULE_DOCS_PATH
     if not doc_path.is_file():
@@ -1673,9 +1673,14 @@ def check_docs_tree(root: Path, errors: list[str]) -> None:
     if listed is None:
         errors.append(f"{MODULE_DOCS_PATH} Project Structure has no docs/ tree")
         return
-    for name in sorted(tracked - listed):
+    # The tree shows subdirectories once. Installed links still check individual files inside them.
+    expected = set()
+    for path in package_files:
+        if path.parts[0] == "docs" and path.suffix == ".md":
+            expected.add(path.name if len(path.parts) == 2 else path.parts[1] + "/")
+    for name in sorted(expected - listed):
         errors.append(f"{MODULE_DOCS_PATH} Project Structure docs/ tree does not list docs/{name}")
-    for name in sorted(listed - tracked):
+    for name in sorted(listed - expected):
         errors.append(f"{MODULE_DOCS_PATH} Project Structure docs/ tree names docs/{name}, which is not a tracked doc")
 
 

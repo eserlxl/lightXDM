@@ -2072,6 +2072,29 @@ lightXDM/
                     self.assertNotEqual(proc.returncode, 0)
                     self.assertIn(f"docs/development.md Project Structure {expected}", proc.stderr)
 
+    def test_docs_tree_lists_directories_with_markdown(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _create_valid_fixture(root)
+            folder = root / "docs" / "measurements"
+            folder.mkdir()
+            guide = folder / "README.md"
+            guide.write_text("# Measurements\n", encoding="utf-8")
+            unlisted = _run_integrity(root)
+            self.assertNotEqual(unlisted.returncode, 0)
+            self.assertIn("docs/ tree does not list docs/measurements/", unlisted.stderr)
+
+            doc = root / "docs" / "development.md"
+            entry = "│   └── development.md\n"
+            doc.write_text(VALID_MODULE_DOCS.replace(entry, "│   ├── measurements/\n" + entry), encoding="utf-8")
+            listed = _run_integrity(root)
+            self.assertEqual(listed.returncode, 0, listed.stderr)
+
+            guide.unlink()
+            missing = _run_integrity(root)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("docs/ tree names docs/measurements/, which is not a tracked doc", missing.stderr)
+
     def test_doc_path_calls_name_a_tracked_doc(self):
         call = 'printf "see %s\\n" "$(doc_path {})"\n'
         cases = {
