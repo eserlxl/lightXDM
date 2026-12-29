@@ -28,14 +28,14 @@ LIGHTXDM_VM_DIR="$vm" bash tests/qemu-arch.sh --strict xfce
 Use a new or empty work directory. Keep both directories in place. Rebuilding the image would replace the backing file of the overlays.
 
 ```bash
-python3 -B tests/qemu/measure.py prepare "$vm" "$work" --rounds 10 --seed 37
+python3 -B tests/qemu/measure.py prepare "$vm" "$work" --rounds 10 --seed 220
 python3 -B tests/qemu/measure.py validate "$work"
 ```
 
 Preparation ends with `Prepared four images`. Both `validate` and `run` stop if the QEMU version differs from `environment.json`. Validation clears the old PNGs in `validation/` and runs each configuration once. Check the launcher, screen size, percentage of equal pixels and time from the client's first look to ready. Inspect the prompt, the desktop when the event reaches the host and the desktop 3 seconds later. Check that Xfce is selected and both desktop images show the wallpaper and both panels. These runs stay out of `runs.csv`.
 
 ```bash
-python3 -B tests/qemu/measure.py run "$work" --rounds 10 --seed 37
+python3 -B tests/qemu/measure.py run "$work" --rounds 10 --seed 220
 python3 -B tests/qemu/measure.py summarize "$work/runs.csv"
 ```
 
@@ -83,11 +83,11 @@ All timestamps use the guest's `CLOCK_MONOTONIC`. The recorder sets `EVIOCSCLOCK
 | `password_ms` | Enter after the password. Includes authentication. Blank for `tty1` because the user still has to type `startx` |
 | `xfce_ms` | First execution of `/usr/bin/startxfce4` after the last Enter. Ly uses `/usr/sbin/startxfce4` because Arch links `/usr/sbin` to `/usr/bin` |
 
-Launcher times describe each login but cannot rank them because the clock starts at different stages. `startx` still has to write the X authority file and start the X server. Ly has already run `xauth` and SDDM already has an X server for its greeter. The clock leaves out what lightXDM's login file does before `startx`. Only `xfce_ms` covers the same stage in all four. The run fails if the trace lacks the launcher or `startxfce4` between the last Enter and ready.
+Launcher times describe each login but cannot rank them because the clock starts at different stages. `startx` still has to write the X authority file and start the X server. Ly has already run `xauth` and SDDM already has an X server for its greeter. The clock leaves out what lightXDM's login file does before `startx`. Only `xfce_ms` covers the same stage in all four. lightXDM's `~/.xinitrc` starts `gpg-agent` and the Polkit agent just before `startxfce4`, so part of their work falls into this stage. In the other three only Xfce starts them. The run fails if the trace lacks the launcher or `startxfce4` between the last Enter and ready.
 
 The client checks every 10 ms. **Ready** is the first check that finds the windows viewable, confirms the window manager and matches at least 98% of the sampled pixels at the reference screen size. The client reads each row with `XGetImage` once and reuses its buffer with `XGetSubImage` on later checks. It expects 24-bit colour in little-endian 32-bit pixels. All three colour channels must match. The padding byte does not count.
 
-Xfce can start the client after the windows appear. If the very first check already meets every condition, the run is `failed`. The client missed the event. Scheduling and X11 requests can delay a check.
+Xfce can start the client after the windows appear. If the very first check already meets every condition, the desktop was ready at that moment or earlier. The run counts, its reason says that its times are upper limits, and the summary gives the number of such runs. Repeating them instead would remove the fastest logins. Scheduling and X11 requests can delay a check.
 
 The 98% threshold allows the panel clock to differ. Small icons and text may appear later. Changes between sampled rows can go undetected. The event says nothing about when the desktop responds to input or when other startup work ends.
 
@@ -106,9 +106,11 @@ The process count and proportional set size (PSS) totals exclude everything unde
 
 The Bash login shell stays running when the user types `startx`. lightXDM replaces it with `startx`.
 
+SDDM's greeter also has its own user manager and D-Bus broker. These four processes count in the totals but not in the subtotal, because other sessions use the same names.
+
 ## Order, repeats and output
 
-Each round shuffles the four configurations from the seed. Before each run the host waits for its one-minute load to fall below `--max-load` (default 2.0). After `--max-wait` minutes (default 30) it stops. Repeat the same `run` command to continue at the next position.
+Each round shuffles the four configurations from the seed. With seed 220 and ten rounds, each configuration takes each of the four positions two or three times. Before each run the host waits for its one-minute load to fall below `--max-load` (default 2.0). After `--max-wait` minutes (default 30) it stops. Repeat the same `run` command to continue at the next position.
 
 Each configuration runs until it completes `--rounds` logins (default 10) or uses twice that many attempts. Before each attempt the driver writes a `failed` row with reason `interrupted` to `runs.csv`. It replaces that row after saving the raw JSON.
 

@@ -77,8 +77,6 @@ def timings(config, raw, settings):
         raise ValueError(f"expected {ENTERS[config]} Enter presses, saw {len(enters)}")
     password = enters[1 if config in ("tty1", "lightxdm") else 0]["ns"]
     begin, ready = enters[-1], raw["ready"]
-    if ready["first_ns"] == ready["ns"]:
-        raise ValueError("desktop already ready at the first look (the event happened before the client could see it)")
     interval = ready["ns"] - begin["ns"]
     ticks = ready["steal_ticks"] - begin["steal_ticks"]
     if not 0 < interval <= settings["limit_s"] * 10**9 or ticks < 0:
@@ -95,7 +93,9 @@ def timings(config, raw, settings):
     raw["launcher"] = first("launcher", settings["launchers"][config])
     # Ly uses Arch's /usr/sbin link to /usr/bin.
     xfce = first("startxfce4", ["/usr/bin/startxfce4", "/usr/sbin/startxfce4"])
-    return dict(state="ok", steal_ms=ticks * 1000 / raw["hz"],
+    # Dropping a desktop that was ready before the client could look would remove the fastest logins.
+    early = "ready at the first look, times are upper limits" if ready["first_ns"] == ready["ns"] else ""
+    return dict(state="ok", reason=early, steal_ms=ticks * 1000 / raw["hz"],
                 start_ms=(ready["ns"] - raw["launcher"]["ns"]) / 10**6,
                 password_ms=None if config == "tty1" else interval / 10**6,
                 xfce_ms=(ready["ns"] - xfce["ns"]) / 10**6)
@@ -388,7 +388,7 @@ def attempt(work, settings, row, shots=None):
     try:
         with machine(work, settings, config, snapshot=True) as qmp:
             login(qmp, config, settings, raw, shots)
-        row.update(timings(config, raw, settings), reason="")
+        row.update(timings(config, raw, settings))
     except Exception as exc:
         row.update(state="failed", reason=" ".join(str(exc).split()) or type(exc).__name__)
         print(f"{name} failed: {row['reason']}", file=sys.stderr)
@@ -493,7 +493,9 @@ def summarize(rows, plan=None):
     for config in CONFIGS:
         group = [r for r in rows if r["configuration"] == config]
         ok = [r for r in group if r["state"] == "ok"]
-        lines += [f"## `{config}`", "", f"{len(group)} runs ({len(ok)} ok, {len(group) - len(ok)} failed).", "",
+        early = sum(bool(r["reason"]) for r in ok)
+        limits = f" Ready at the first look: {early}. Their times are upper limits." if early else ""
+        lines += [f"## `{config}`", "", f"{len(group)} runs ({len(ok)} ok, {len(group) - len(ok)} failed).{limits}", "",
                   "| Measure | n | Min | Q1 | Median | Q3 | Max | Median − tty1 |",
                   "|---|---:|---:|---:|---:|---:|---:|---:|"]
         for key in VALUES:

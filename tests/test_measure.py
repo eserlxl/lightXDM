@@ -255,7 +255,7 @@ class RunTests(unittest.TestCase):
                 guest.observe(screen, 10, 120)
         self.assertEqual(reference.read_text(), original)
 
-    def test_first_look_fails(self):
+    def test_first_look_is_an_upper_limit(self):
         (self.work / "raw").mkdir()
         reference = self.work / "reference.json"
         reference.write_text(json.dumps(dict(screen=[100, 800], pixels=bytes(4000).hex())))
@@ -271,13 +271,14 @@ class RunTests(unittest.TestCase):
         result = row((1, 1, "tty1"))
 
         def login(qmp, config, settings, raw, shots):
-            raw.update(sample(config, TRACE), ready=ready)
+            raw.update(sample(config, TRACE + XFCE), ready=ready)
 
         with mock.patch.object(m, "machine"), mock.patch.object(m, "login", side_effect=login), \
                 mock.patch.object(m.os, "getloadavg", return_value=(1.0,)), mock.patch("sys.stderr", io.StringIO()):
             m.attempt(self.work, self.settings, result)
-        self.assertEqual(result["state"], "failed")
-        self.assertIn("before the client could see it", result["reason"])
+        self.assertEqual((result["state"], result["xfce_ms"]), ("ok", 400))
+        self.assertIn("upper limits", result["reason"])
+        self.assertIn("(1 ok, 0 failed). Ready at the first look: 1.", m.summarize([result]))
         self.assertEqual(json.loads((self.work / "raw/1-1-tty1.json").read_text())["ready"], ready)
 
     def test_prepare_shares_one_reference_and_rechecks_ly(self):
@@ -543,21 +544,24 @@ class ReportTests(unittest.TestCase):
             raw["ready"]["ns"] += i * 10**6
             result = row((1, i, config), value=float(i))
             result.update(m.timings(config, raw, SETTINGS), desktop_processes=i)
+            self.assertEqual(result["reason"], "")
             rows.append(result)
         lines = m.summarize(rows).split("## `lightxdm`")[1].splitlines()
         for key, diff in (("start_ms", "—"), ("password_ms", "—"), ("xfce_ms", "1.000"),
-                          ("prompt_pss_mib", "1.000"), ("desktop_processes", "1"), ("steal_ms", "—")):
+                          ("prompt_pss_mib", "1.000"), ("desktop_processes", "1"), ("steal_ms", "—"),
+                          ("load_before", "—"), ("load_after", "—")):
             line = next(line for line in lines if line.startswith(f"| {key} |"))
             self.assertTrue(line.endswith(f"| {diff} |"), line)
 
     def test_markdown(self):
         rows = [row((1, 1, "tty1"), value=2.0), row((1, 2, "ly"), value=5.0),
                 row((2, 3, "ly"), value=9.0), row((3, 4, "ly"), "failed", 77.0)]
+        rows[-1]["reason"] = "ready timed out"
         for result in rows:
             value = result["start_ms"]
             result.update(xfce_ms=value, steal_ms=value, load_after=value)
         report = m.summarize(rows)
-        self.assertIn("3 runs (2 ok, 1 failed)", report)
+        self.assertIn("3 runs (2 ok, 1 failed).\n", report)
         for key in ("start_ms", "password_ms", "xfce_ms", "prompt_pss_mib", "steal_ms", "load_after"):
             self.assertIn(f"| {key} | 2 | 5.000 | 6.000 | 7.000 | 8.000 | 9.000 |", report)
         self.assertIn("| 2 | 3 | ok | 9.000 | 9.000 | 9.000 | 9.000 | 1.250 | 9.000 |", report)
