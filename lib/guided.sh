@@ -7,6 +7,7 @@
 run_guided_wizard() {
   local dry_run="${1:-0}"
   resolve_desktop_user || return 1
+  # shellcheck disable=SC2034  # filled by run_preflight_checks, read by list_desktop_choices in lib/desktops.sh
   local detected_des=()
   local _CUSTOM_SESSION_ENTRIES=() _CUSTOM_SESSION_TYPES=() _CUSTOM_SESSION_NAMES=() _CUSTOM_SESSION_LABELS=()
   local _PREFLIGHT_DM_AUTOLOGIN_DM="" _PREFLIGHT_DM_AUTOLOGIN_USER=""
@@ -29,18 +30,7 @@ run_guided_wizard() {
     pending_de="$INSTALL_PENDING_DE"
   fi
 
-  local -a builtin_ids=(plasma gnome budgie xfce lxqt lxde mate cinnamon i3)
-  local -a builtin_descs=(
-    "plasma (Wayland)"
-    "gnome (Wayland — note: cannot lock screen without GDM)"
-    "budgie (Wayland)"
-    "xfce (X11)"
-    "lxqt (X11)"
-    "lxde (X11)"
-    "mate (X11)"
-    "cinnamon (X11)"
-    "i3 (X11)"
-  )
+  local -a builtin_ids=() builtin_descs=()
 
   printf '\n--- lightXDM Guided Onboarding ---\n'
   if [[ -n "$pending_de" ]]; then
@@ -59,68 +49,11 @@ run_guided_wizard() {
 
   local chosen_kind="" chosen_de="" chosen_entry="" chosen_type=""
   local -a menu_kinds=() menu_values=() menu_types=() menu_labels=()
-  local idx=0 cand
-
-  for cand in "${detected_des[@]}"; do
-    menu_kinds+=(builtin)
-    menu_values+=("$cand")
-    menu_types+=("")
-    if [[ "$cand" == gnome ]]; then
-      menu_labels+=("$cand (detected built-in desktop; note: cannot lock screen without GDM)")
-    else
-      menu_labels+=("$cand (detected built-in desktop)")
-    fi
-  done
-
-  for ((idx = 0; idx < ${#_CUSTOM_SESSION_ENTRIES[@]}; idx++)); do
-    menu_kinds+=(custom)
-    menu_values+=("${_CUSTOM_SESSION_ENTRIES[$idx]}")
-    menu_types+=("${_CUSTOM_SESSION_TYPES[$idx]}")
-    menu_labels+=("${_CUSTOM_SESSION_NAMES[$idx]} (${_CUSTOM_SESSION_ENTRIES[$idx]} — ready custom ${_CUSTOM_SESSION_TYPES[$idx]} session)")
-  done
-
-  if [[ -n "$_PREFLIGHT_DM_SESSION_DM" ]]; then
-    local dm_idx=-1
-    if [[ -n "$_PREFLIGHT_DM_SESSION_ENTRY" ]]; then
-      for ((idx = 0; idx < ${#menu_kinds[@]}; idx++)); do
-        if [[ "${menu_kinds[$idx]}" == custom && "${menu_values[$idx]}" == "$_PREFLIGHT_DM_SESSION_ENTRY" ]]; then
-          dm_idx=$idx
-          break
-        fi
-      done
-    elif [[ -n "$_PREFLIGHT_DM_SESSION_ID" ]]; then
-      for ((idx = 0; idx < ${#menu_kinds[@]}; idx++)); do
-        if [[ "${menu_kinds[$idx]}" == builtin && "${menu_values[$idx]}" == "$_PREFLIGHT_DM_SESSION_ID" ]]; then
-          dm_idx=$idx
-          break
-        fi
-      done
-    fi
-    if [[ $dm_idx -ge 0 ]]; then
-      local dm_kind="${menu_kinds[$dm_idx]}" dm_val="${menu_values[$dm_idx]}" dm_type="${menu_types[$dm_idx]}"
-      local dm_label="${menu_labels[$dm_idx]} (your current $_PREFLIGHT_DM_SESSION_DM session)"
-      menu_kinds=("$dm_kind" "${menu_kinds[@]:0:$dm_idx}" "${menu_kinds[@]:$((dm_idx + 1))}")
-      menu_values=("$dm_val" "${menu_values[@]:0:$dm_idx}" "${menu_values[@]:$((dm_idx + 1))}")
-      menu_types=("$dm_type" "${menu_types[@]:0:$dm_idx}" "${menu_types[@]:$((dm_idx + 1))}")
-      menu_labels=("$dm_label" "${menu_labels[@]:0:$dm_idx}" "${menu_labels[@]:$((dm_idx + 1))}")
-    fi
-  fi
+  local idx=0
+  list_desktop_choices
 
   local has_discovered=0
-  if [[ ${#menu_kinds[@]} -gt 0 ]]; then
-    has_discovered=1
-    menu_kinds+=(choose-builtin)
-    menu_values+=("")
-    menu_types+=("")
-    menu_labels+=("Choose another built-in desktop to install packages for")
-  else
-    for ((idx = 0; idx < ${#builtin_ids[@]}; idx++)); do
-      menu_kinds+=(builtin)
-      menu_values+=("${builtin_ids[$idx]}")
-      menu_types+=("")
-      menu_labels+=("${builtin_descs[$idx]}")
-    done
-  fi
+  [[ "${menu_kinds[-1]}" != choose-builtin ]] || has_discovered=1
 
   local reply="" pick_idx=0 gnome_confirm=""
   while true; do

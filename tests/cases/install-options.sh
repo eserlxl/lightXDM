@@ -98,7 +98,7 @@ for missing_startup_command in startx startxfce4; do
       expected_startup_log+=$'\ninstall_packages xfce'
       expected_startup_done="install_packages"
       expected_preview_status=0
-      expected_preview_text=$'\n'"$expected_startup_package"$'\n'
+      expected_preview_text=" $expected_startup_package "
     fi
     : >"$STUB_LOG"
     status=0
@@ -434,11 +434,13 @@ else
   fi
 fi
 
-# Case 43a: custom session templates work with --no-packages in either option order
-for custom_order in packages-first de-first; do
+# Case 43a: custom session templates work with --no-packages in either option order, and without it
+for custom_order in packages-first de-first implied; do
   custom_args=(--no-packages --de dwm)
   if [[ "$custom_order" == "de-first" ]]; then
     custom_args=(--de dwm --no-packages)
+  elif [[ "$custom_order" == "implied" ]]; then
+    custom_args=(--de dwm)
   fi
   : >"$STUB_LOG"
   set +e
@@ -459,12 +461,11 @@ for custom_order in packages-first de-first; do
   fi
 done
 
-# Case 43b: custom ids require --no-packages, a template, and the allowed characters
+# Case 43b: custom ids require a template and the allowed characters
 cp "$custom_template_dir/dotfiles/.xinitrc-dwm" "$custom_template_dir/dotfiles/.xinitrc-Dwm"
-for custom_rejection in packages missing-template invalid-id empty-id; do
+for custom_rejection in missing-template invalid-id empty-id; do
   custom_args=(--no-packages --de dwm)
   case "$custom_rejection" in
-    packages) custom_args=(--de dwm) ;;
     missing-template) rm "$custom_template_dir/dotfiles/.xinitrc-dwm" ;;
     invalid-id) custom_args=(--no-packages --de Dwm) ;;
     empty-id) custom_args=(--no-packages --de "") ;;
@@ -502,14 +503,15 @@ fi
 
 : >"$STUB_LOG"
 set +e
-output="$(HOME="$custom_wayland_home" run_main_with_stubs "$sudo_pw_dir" --de sway 2>&1)"
+output="$(HOME="$custom_wayland_home" run_main_with_stubs "$custom_wayland_bin:$sudo_pw_dir" --dry-run --de sway 2>&1)"
 status=$?
 set -e
-if [[ $status -eq 1 && "$output" == *"Custom sessions need --no-packages"* &&
-  ! -s "$STUB_LOG" && ! -e "$custom_wayland_home/.bash_profile" && ! -e "$custom_wayland_home/.wayland-session" ]]; then
-  pass "custom Wayland sessions require --no-packages before any installation step"
+if [[ $status -eq 0 && "$output" == *"Packages: skipped (--no-packages)"* &&
+  "$(cat "$STUB_LOG")" != *install_packages* && "$(cat "$STUB_LOG")" != *sudo* &&
+  ! -e "$custom_wayland_home/.bash_profile" && ! -e "$custom_wayland_home/.wayland-session" ]]; then
+  pass "a preview of a custom Wayland session implies --no-packages"
 else
-  fail "custom Wayland without --no-packages (status=$status, log=$(cat "$STUB_LOG"), output=$output)"
+  fail "custom Wayland preview without --no-packages (status=$status, log=$(cat "$STUB_LOG"), output=$output)"
 fi
 
 : >"$STUB_LOG"

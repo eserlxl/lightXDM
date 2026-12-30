@@ -16,7 +16,7 @@ You lose the session chooser and Switch User. [Other differences](installation.m
 
 ### Multi-Desktop Environment Support
 
-The installer [detects desktops](installation.md#what-the-installer-does) or asks which to install. Select one with `--de <id>`. Only the [machine login owner](installation.md#shared-login-settings) can install packages, set the login mode or configure PAM through lightXDM. Other accounts choose installed desktops. Automatic unlock requires a matching PAM backend.
+The installer [detects desktops](installation.md#what-the-installer-does) or asks which to install, with ready sessions such as Sway in the list. Select one with `--de <id>`. Only the [machine login owner](installation.md#shared-login-settings) can install packages, set the login mode or configure PAM through lightXDM. Other accounts choose installed desktops. Automatic unlock requires a matching PAM backend.
 
 Wayland runs `~/.wayland-session`. X11 uses `startx` and `~/.xinitrc`. **X11 setup [removes](installation.md#session-files-and-backups) `~/.wayland-session`.**
 

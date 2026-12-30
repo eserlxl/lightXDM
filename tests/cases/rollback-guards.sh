@@ -310,12 +310,11 @@ EOF
     "--pam-only --de i3 --session-journal on|--pam-only changes only $etc/pam.d/login and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session." \
     "--init-template --de i3 --session-journal on|--init-template takes only" \
     "--list-packages --de i3 --session-journal on|--list-packages cannot be combined with --session-journal." \
-    "--list-packages --session-journal on|Standalone --session-journal takes only" \
+    "--list-packages --session-journal on|Standalone --autostart-delay, --crash-window and --session-journal take only" \
     "--set-owner testuser --session-journal on|--set-owner takes only" \
-    "--no-packages --session-journal on|Standalone --session-journal takes only" \
+    "--no-packages --session-journal on|Standalone --autostart-delay, --crash-window and --session-journal take only" \
     "--setup-shell zsh --session-journal on|Standalone --setup-shell takes only" \
     "--setup-gpg auto --session-journal on|Standalone --setup-gpg takes only" \
-    "--autostart-delay 5 --session-journal on|Standalone --autostart-delay takes only" \
     "--json --session-journal on|--json requires" \
     "--status --session-journal off|--status cannot be combined"; do
     combo="${row%%|*}"

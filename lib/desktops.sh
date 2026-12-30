@@ -38,70 +38,137 @@ detect_de() {
   fi
 }
 
-# Map a desktop id to its menu label
-de_label() {
-  case "$1" in
-    plasma) echo "KDE Plasma" ;;
-    gnome) echo "GNOME" ;;
-    budgie) echo "Budgie" ;;
-    xfce) echo "XFCE" ;;
-    lxqt) echo "LXQt" ;;
-    lxde) echo "LXDE" ;;
-    mate) echo "MATE" ;;
-    cinnamon) echo "Cinnamon" ;;
-    i3) echo "i3" ;;
-    *) echo "$1" ;;
-  esac
+# Build the list of the guided setup and of the menu below in the caller's menu_kinds, menu_values, menu_types and
+# menu_labels: its detected_des, the sessions of collect_ready_custom_sessions and a line that leads to the built-in
+# desktops, or those desktops when nothing was found. Fills the caller's builtin_ids and builtin_descs as well.
+# shellcheck disable=SC2034  # menu_types is read by the callers
+list_desktop_choices() {
+  local idx=0 cand
+  builtin_ids=(plasma gnome budgie xfce lxqt lxde mate cinnamon i3)
+  builtin_descs=(
+    "plasma (Wayland)"
+    "gnome (Wayland — note: cannot lock screen without GDM)"
+    "budgie (Wayland)"
+    "xfce (X11)"
+    "lxqt (X11)"
+    "lxde (X11)"
+    "mate (X11)"
+    "cinnamon (X11)"
+    "i3 (X11)"
+  )
+
+  for cand in "${detected_des[@]}"; do
+    menu_kinds+=(builtin)
+    menu_values+=("$cand")
+    menu_types+=("")
+    if [[ "$cand" == gnome ]]; then
+      menu_labels+=("$cand (detected built-in desktop; note: cannot lock screen without GDM)")
+    else
+      menu_labels+=("$cand (detected built-in desktop)")
+    fi
+  done
+
+  for ((idx = 0; idx < ${#_CUSTOM_SESSION_ENTRIES[@]}; idx++)); do
+    menu_kinds+=(custom)
+    menu_values+=("${_CUSTOM_SESSION_ENTRIES[$idx]}")
+    menu_types+=("${_CUSTOM_SESSION_TYPES[$idx]}")
+    menu_labels+=("${_CUSTOM_SESSION_NAMES[$idx]} (${_CUSTOM_SESSION_ENTRIES[$idx]} — ready custom ${_CUSTOM_SESSION_TYPES[$idx]} session)")
+  done
+
+  if [[ -n "${_PREFLIGHT_DM_SESSION_DM:-}" ]]; then
+    local dm_idx=-1
+    if [[ -n "$_PREFLIGHT_DM_SESSION_ENTRY" ]]; then
+      for ((idx = 0; idx < ${#menu_kinds[@]}; idx++)); do
+        if [[ "${menu_kinds[$idx]}" == custom && "${menu_values[$idx]}" == "$_PREFLIGHT_DM_SESSION_ENTRY" ]]; then
+          dm_idx=$idx
+          break
+        fi
+      done
+    elif [[ -n "$_PREFLIGHT_DM_SESSION_ID" ]]; then
+      for ((idx = 0; idx < ${#menu_kinds[@]}; idx++)); do
+        if [[ "${menu_kinds[$idx]}" == builtin && "${menu_values[$idx]}" == "$_PREFLIGHT_DM_SESSION_ID" ]]; then
+          dm_idx=$idx
+          break
+        fi
+      done
+    fi
+    if [[ $dm_idx -ge 0 ]]; then
+      local dm_kind="${menu_kinds[$dm_idx]}" dm_val="${menu_values[$dm_idx]}" dm_type="${menu_types[$dm_idx]}"
+      local dm_label="${menu_labels[$dm_idx]} (your current $_PREFLIGHT_DM_SESSION_DM session)"
+      menu_kinds=("$dm_kind" "${menu_kinds[@]:0:$dm_idx}" "${menu_kinds[@]:$((dm_idx + 1))}")
+      menu_values=("$dm_val" "${menu_values[@]:0:$dm_idx}" "${menu_values[@]:$((dm_idx + 1))}")
+      menu_types=("$dm_type" "${menu_types[@]:0:$dm_idx}" "${menu_types[@]:$((dm_idx + 1))}")
+      menu_labels=("$dm_label" "${menu_labels[@]:0:$dm_idx}" "${menu_labels[@]:$((dm_idx + 1))}")
+    fi
+  fi
+
+  if [[ ${#menu_kinds[@]} -gt 0 ]]; then
+    menu_kinds+=(choose-builtin)
+    menu_values+=("")
+    menu_types+=("")
+    menu_labels+=("Choose another built-in desktop to install packages for")
+  else
+    menu_kinds=("${builtin_ids[@]/*/builtin}")
+    menu_values=("${builtin_ids[@]}")
+    menu_types=("${builtin_ids[@]/*/}")
+    menu_labels=("${builtin_descs[@]}")
+  fi
 }
 
-# Run an interactive select menu for the given desktop ids
+# Ask with a select menu for one of the desktops in "$@" or a ready custom session. Print the id of a desktop, or the
+# --install-session options of a session, one per line.
 select_de_from_menu() {
-  local prompt="$1"
+  local PS3="$1" opt i
   shift
-  local ids=("$@")
-  local options=() id label PS3 opt i
-  for id in "${ids[@]}"; do
-    label="$(de_label "$id")"
-    options+=("$label")
-  done
-  options+=("Quit")
+  local detected_des=("$@") builtin_ids=() builtin_descs=()
+  local menu_kinds=() menu_values=() menu_types=() menu_labels=()
+  local _CUSTOM_SESSION_ENTRIES=() _CUSTOM_SESSION_TYPES=() _CUSTOM_SESSION_NAMES=() _CUSTOM_SESSION_LABELS=()
+  local _CUSTOM_SESSION_NO_STARTX=""
+  collect_ready_custom_sessions
+  list_desktop_choices
 
-  PS3="$prompt"
-  select opt in "${options[@]}"; do
-    case "$opt" in
-      "Quit")
-        return 2
-        ;;
-      "")
-        log "Invalid option $REPLY"
-        ;;
-      *)
-        # Map the chosen label, not REPLY: select also accepts " 1" or "+1".
-        for i in "${!ids[@]}"; do
-          if [[ "${options[i]}" == "$opt" ]]; then
-            echo "${ids[i]}"
-            return 0
-          fi
-        done
-        return 1
-        ;;
-    esac
+  while true; do
+    select opt in "${menu_labels[@]}" "Quit"; do
+      case "$REPLY" in
+        q | Q | quit | QUIT) return 2 ;;
+      esac
+      case "$opt" in
+        "Quit")
+          return 2
+          ;;
+        "")
+          log "Invalid option $REPLY"
+          ;;
+        *)
+          # Map the chosen label, not REPLY: select also accepts " 1" or "+1".
+          for i in "${!menu_labels[@]}"; do
+            [[ "${menu_labels[i]}" != "$opt" ]] || break
+          done
+          case "${menu_kinds[i]}" in
+            choose-builtin)
+              menu_kinds=("${builtin_ids[@]/*/builtin}")
+              menu_values=("${builtin_ids[@]}")
+              menu_labels=("${builtin_descs[@]}")
+              continue 2
+              ;;
+            custom)
+              printf '%s\n' --install-session "${menu_values[i]}"
+              [[ "${menu_types[i]}" != wayland ]] || echo --wayland
+              ;;
+            *) echo "${menu_values[i]}" ;;
+          esac
+          return 0
+          ;;
+      esac
+    done
+    return 1
   done
-  return 1
 }
 
 # Prompt user to select a DE
 prompt_de_selection() {
-  local _CUSTOM_SESSION_ENTRIES=() _CUSTOM_SESSION_TYPES=() _CUSTOM_SESSION_NAMES=() _CUSTOM_SESSION_LABELS=()
-  local _CUSTOM_SESSION_NO_STARTX="" ready=""
   log "No supported desktop environment detected."
-  collect_ready_custom_sessions
-  if [[ ${#_CUSTOM_SESSION_LABELS[@]} -gt 0 ]]; then
-    printf -v ready '%s, ' "${_CUSTOM_SESSION_LABELS[@]}"
-    log "Ready custom session(s) found: ${ready%, }. To set one up instead, choose Quit and run: $(script_cmd install.sh) --guided (or --list-sessions)."
-  fi
-  select_de_from_menu "Please select a desktop environment to install: " \
-    xfce lxqt lxde mate cinnamon i3 plasma gnome budgie
+  select_de_from_menu "Please select a desktop environment to install: "
 }
 
 # Prompt user to select among multiple detected DEs
@@ -190,6 +257,22 @@ pacman_sync_db_stale() {
   return 1
 }
 
+# Set the caller's array $1 to those of the other arguments that are not installed. Fails when pacman cannot tell.
+missing_packages() {
+  local -n unsatisfied="$1"
+  local deptest_out deptest_status=0
+  shift
+  deptest_out="$(check_package_dependencies "$@")" || deptest_status=$?
+  case $deptest_status in
+    0) unsatisfied=() ;;
+    127)
+      [[ -n "$deptest_out" ]] || return 1  # there is no pacman
+      mapfile -t unsatisfied <<<"$deptest_out"
+      ;;
+    *) return 1 ;;
+  esac
+}
+
 # Expand unsatisfied targets in the caller's array. A group can include members satisfied by an
 # installed provider (i3lock-color for i3lock). Keep the original targets if either query fails.
 resolve_package_groups() {
@@ -226,6 +309,33 @@ keep_x_server() {
   fi
 }
 
+# Print what install_packages would install, for a preview
+preview_packages() {
+  local pkg_output pkg pkgs=() todo=() listed=() group=() installed
+  pkg_output="$(list_packages "$@")" || return 1
+  mapfile -t pkgs <<<"$pkg_output"
+  if ! missing_packages todo "${pkgs[@]}"; then
+    printf 'Packages: pacman cannot tell which are installed; would install the missing ones of these %s: %s\n' "${#pkgs[@]}" "${pkgs[*]}"
+    return 0
+  fi
+  installed=$((${#pkgs[@]} - ${#todo[@]}))
+  listed=("${todo[@]}")
+  resolve_package_groups todo
+  # pacman calls a group missing even when all its members are there.
+  for pkg in "${listed[@]}"; do
+    if [[ " ${todo[*]} " != *" $pkg "* ]]; then
+      group=("$pkg")
+      resolve_package_groups group
+      [[ ${#group[@]} -gt 0 ]] || installed=$((installed + 1))
+    fi
+  done
+  if [[ ${#todo[@]} -eq 0 ]]; then
+    printf 'Packages: all %s are installed already\n' "${#pkgs[@]}"
+  else
+    printf 'Packages: %s of %s are installed already; would install: %s\n' "$installed" "${#pkgs[@]}" "${todo[*]}"
+  fi
+}
+
 # Install required packages
 install_packages() {
   local de="${1:-}" pkg_output pkgs=()
@@ -241,13 +351,8 @@ install_packages() {
   # --needed skips only same-name packages; one an installed provider satisfies (budgie-desktop-git
   # for budgie-desktop) would make the --noconfirm transaction fail on the conflict. A failed
   # deptest falls back to the full list.
-  local todo=() deptest_out deptest_status=0
-  deptest_out="$(check_package_dependencies "${pkgs[@]}")" || deptest_status=$?
-  case $deptest_status in
-    0) ;;
-    127) mapfile -t todo <<<"$deptest_out" ;;
-    *) todo=("${pkgs[@]}") ;;
-  esac
+  local todo=()
+  missing_packages todo "${pkgs[@]}" || todo=("${pkgs[@]}")
   resolve_package_groups todo
   if [[ ${#todo[@]} -gt 0 ]]; then
     sudo pacman -S --needed --noconfirm "${todo[@]}" || {

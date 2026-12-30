@@ -246,8 +246,7 @@ preview_install() {
       esac
     done <<<"$update_plan"
   else
-    printf 'Packages:\n'
-    list_packages "$de" "$no_keyring" || return 1
+    preview_packages "$de" "$no_keyring" || return 1
   fi
   if [[ $no_packages -eq 0 ]]; then
     keep_x_server "$(list_packages "$de")" 1
@@ -799,6 +798,20 @@ apply_session_journal() {
   return 0
 }
 
+# Check the settings given in install_main's autostart_delay, crash_window and session_journal before the first is written.
+check_home_settings() {
+  [[ -z "$autostart_delay" ]] || check_autostart_delay_path "$autostart_delay" "$1" || return 1
+  [[ -z "$crash_window" ]] || check_crash_window_path "$crash_window" "$1" || return 1
+  [[ -z "$session_journal" ]] || check_session_journal_path "$session_journal" "$1" || return 1
+}
+
+# Write them, or with $1=1 print what would be written.
+apply_home_settings() {
+  [[ -z "$autostart_delay" ]] || apply_autostart_delay "$autostart_delay" "$1" || return 1
+  [[ -z "$crash_window" ]] || apply_crash_window "$crash_window" "$1" || return 1
+  [[ -z "$session_journal" ]] || apply_session_journal "$session_journal" "$1" || return 1
+}
+
 # --- Main ---
 
 main() {
@@ -855,8 +868,9 @@ parse_install_args() {
         cat <<'EOF'
 
 Sets up a desktop from a TTY1 login instead of a display manager: X11 desktops start with startx and Plasma, GNOME and Budgie start on Wayland.
-A default run, as your regular user, asks for your sudo password up front (again only if the package download outlasts sudo's timeout):
-  - installs the packages for the desktop (detected, chosen from a menu, or --de)
+A default run, as your regular user, finds the desktop first (detected, chosen from a menu, or --de) and then asks for your sudo
+password (again only if the package download outlasts sudo's timeout):
+  - installs the packages for the desktop
   - copies ~/.bash_profile and ~/.xinitrc (or ~/.wayland-session for Wayland sessions), saving your own versions first
   - adds the TTY1 start block to the login file of a zsh or fish login shell that has none (see --setup-shell)
   - appends keyring unlock lines to /etc/pam.d/login (backup at /etc/pam.d/login.lightxdm.bak)
@@ -868,9 +882,10 @@ Options:
                     Use it to adopt an older install or transfer ownership before the new owner's install.
   --de <id>         configure this desktop: plasma gnome xfce lxqt lxde mate cinnamon budgie i3, or a custom
                     id with a ~/.config/lightxdm/.xinitrc-<id> or .wayland-session-<id> template
-                    (requires --no-packages; defaults to GNOME Keyring; refuses if both templates exist)
+                    (--no-packages implied; defaults to GNOME Keyring; refuses if both templates exist)
   --list-packages   print the packages for --de <id> and exit; changes nothing
-  --dry-run         preview the resolved install for --de <id> and exit; no sudo or file changes
+  --dry-run         preview the resolved install and exit; no sudo or file changes. Without --de <id> it detects the
+                    desktop, and stops with the ids to choose from when it finds none or more than one
   --non-interactive fail instead of prompting for sudo credentials (an install then requires --de or --install-session)
   --init-template   create ~/.config/lightxdm/.xinitrc-<id> (or .wayland-session-<id> for Plasma, GNOME and Budgie) for --de <id> to edit, and exit
                     (a custom id uses the shared X11 startup unless --wayland is used)
@@ -887,8 +902,8 @@ Options:
   --uwsm            with --init-template (--wayland or a wayland-sessions entry) or --install-session <path> for a Wayland entry, start the
                     compositor through uwsm (exec uwsm start -- <command>) so graphical-session.target user services follow it
   --no-packages     skip package installation
-  --keyring <gnome|kwallet> choose the PAM keyring backend for a custom id (an install requires --no-packages;
-                    cannot combine with --no-keyring or --init-template)
+  --keyring <gnome|kwallet> choose the PAM keyring backend for a custom id
+                    (cannot combine with --no-keyring or --init-template)
   --check-keyring <gnome|kwallet|auto> report the existing collection's state from your desktop session and exit
                     (use alone or with --json, without sudo; no service activation or prompts; 0=unlocked, 1=locked, 2=unavailable;
                     auto picks the backend as --setup-gpg auto does and names it on stderr)
@@ -966,14 +981,14 @@ Options:
   --gpg-replace-pinentry with --setup-gpg <gnome|kwallet|auto>, comment out existing unmanaged pinentry-program lines under
                     '# lightXDM replaced: ' and write the managed block (restored by --setup-gpg remove when safe)
   --autostart-delay <seconds|off> set (1-30) or remove (off) ~/.config/lightxdm/autostart-delay for the TTY1
-                    "press any key for a shell" escape window without sudo (standalone with optional --dry-run,
-                    or combined with install / --install-session)
+                    "press any key for a shell" escape window without sudo (alone or with --crash-window,
+                    --session-journal and --dry-run, or combined with install / --install-session)
   --crash-window <seconds|default> set (30-300) or remove (default, 30 s) ~/.config/lightxdm/crash-window for the TTY1
-                    crash-loop pause window (3 starts within the window) without sudo (standalone with optional
-                    --dry-run, or combined with install / --install-session)
+                    crash-loop pause window (3 starts within the window) without sudo
+                    (combines like --autostart-delay)
   --session-journal <on|off> create (on) or remove (off) ~/.config/lightxdm/session-journal to send TTY1
                     desktop launcher output to the systemd journal (journalctl -b -t lightxdm) without sudo
-                    (standalone with optional --dry-run, or combined with install / --install-session)
+                    (combines like --autostart-delay)
   --preflight       check user/sudo, the home directory (an unset, missing or non-directory $HOME, or a symlinked one
                     root alone does not control, is a blocker, as the installer refuses it),
                     pacman/systemctl, pacman lock and sync database freshness, getty@tty1.service, display managers,
@@ -1299,61 +1314,43 @@ EOF
   done
 }
 
-# Detect or prompt for the target desktop into install_main's local de through dynamic scope.
-# Declares only scratch locals; exits 0 on menu Quit and 1 on EOF/error.
+# Detect or prompt for the target desktop into install_main's local de through dynamic scope: an id, or the
+# --install-session options of a chosen ready session. found_de keeps an id that was taken without a question.
+# Declares only scratch locals; exits 0 on menu Quit and 1 on EOF/error, or in a preview that would have to ask.
 resolve_install_desktop() {
-  if [[ -z "$de" ]]; then
-    local detected_output detected_des=()
-    detected_output="$(detect_de)"
-    if [[ -n "$detected_output" ]]; then
-      mapfile -t detected_des <<<"$detected_output"
-    fi
+  local detected_output candidate supported_des=() menu_rc=0
+  local found="No supported desktop environment" ids="plasma, gnome, budgie, xfce, lxqt, lxde, mate, cinnamon, i3"
+  detected_output="$(detect_de)"
+  while read -r candidate; do
+    case "$candidate" in
+      unknown | "") ;;
+      *) supported_des+=("$candidate") ;;
+    esac
+  done <<<"$detected_output"
 
-    if [[ ${#detected_des[@]} -le 1 ]]; then
-      de="${detected_des[0]:-unknown}"
-      if [[ "$de" == "unknown" ]]; then
-        de=$(prompt_de_selection) || {
-          local menu_rc=$?
-          if [[ $menu_rc -eq 2 ]]; then
-            exit 0
-          fi
-          log "No desktop environment was chosen. Pass --de <id> to select one (plasma, gnome, budgie, xfce, lxqt, lxde, mate, cinnamon, i3). Exiting."
-          exit 1
-        }
-      else
-        log "Detected desktop environment: $de"
-      fi
-    else
-      local candidate supported_des=()
-      for candidate in "${detected_des[@]}"; do
-        case "$candidate" in
-          unknown | "") ;;
-          *)
-            supported_des+=("$candidate")
-            ;;
-        esac
-      done
-
-      if [[ ${#supported_des[@]} -eq 0 ]]; then
-        de="${detected_des[0]}"
-        log "Detected desktop environment: $de"
-      else
-        if [[ ${#supported_des[@]} -eq 1 ]]; then
-          de="${supported_des[0]}"
-          log "Detected desktop environment: $de"
-        else
-          de=$(prompt_detected_de_selection "${supported_des[@]}") || {
-            local menu_rc=$?
-            if [[ $menu_rc -eq 2 ]]; then
-              exit 0
-            fi
-            log "No desktop environment was chosen. Pass --de <id> to select one (detected: ${supported_des[*]}). Exiting."
-            exit 1
-          }
-        fi
-      fi
-    fi
+  if [[ ${#supported_des[@]} -eq 1 ]]; then
+    de="${supported_des[0]}"
+    found_de="$de"
+    log "Detected desktop environment: $de"
+    return 0
   fi
+  if [[ ${#supported_des[@]} -gt 0 ]]; then
+    found="More than one desktop environment"
+    ids="detected: ${supported_des[*]}"
+  fi
+  if [[ $dry_run -eq 1 ]]; then
+    log "$found detected, and a preview does not ask. Add --de <id> ($ids), or --install-session <path> for a session that $(script_cmd install.sh) --list-sessions shows."
+    exit 1
+  fi
+  if [[ ${#supported_des[@]} -eq 0 ]]; then
+    de="$(prompt_de_selection)" || menu_rc=$?
+  else
+    de="$(prompt_detected_de_selection "${supported_des[@]}")" || menu_rc=$?
+  fi
+  [[ $menu_rc -ne 0 ]] || return 0
+  [[ $menu_rc -ne 2 ]] || exit 0
+  log "No desktop environment was chosen. Pass --de <id> to select one ($ids). Exiting."
+  exit 1
 }
 
 # Warn when nothing locks the screen of the desktop in the caller's de once it starts without a display manager.
@@ -2076,7 +2073,7 @@ run_install_mode() {
         pam_only_saved=1
       fi
     fi
-    # A PAM-only run installs no packages (custom ids need --no-packages anyway).
+    # A PAM-only run installs no packages (a custom id never does).
     no_packages=1
   fi
 
@@ -2187,42 +2184,17 @@ run_install_mode() {
     return 0
   fi
 
-  if [[ -n "$autostart_delay" && $de_specified -eq 0 ]]; then
-    if ! only_options_seen --autostart-delay --dry-run; then
-      refuse_options "Standalone --autostart-delay takes only optional --dry-run (or combine with --de <id> / --install-session)."
+  if [[ -n "$autostart_delay$crash_window$session_journal" && $de_specified -eq 0 ]]; then
+    if ! only_options_seen --autostart-delay --crash-window --session-journal --dry-run; then
+      refuse_options "Standalone --autostart-delay, --crash-window and --session-journal take only each other and optional --dry-run (or combine with --de <id> / --install-session)."
     fi
     if [[ $EUID -eq 0 && $dry_run -eq 0 ]]; then
-      log "Do not run --autostart-delay standalone as root or with sudo; run it as the user who logs in."
+      log "Do not run --autostart-delay, --crash-window or --session-journal standalone as root or with sudo; run it as the user who logs in."
       exit 1
     fi
     check_home_dir_safe || exit 1
-    apply_autostart_delay "$autostart_delay" "$dry_run" || mode_rc=$?
-    return 0
-  fi
-
-  if [[ -n "$crash_window" && $de_specified -eq 0 ]]; then
-    if ! only_options_seen --crash-window --dry-run; then
-      refuse_options "Standalone --crash-window takes only optional --dry-run (or combine with --de <id> / --install-session)."
-    fi
-    if [[ $EUID -eq 0 && $dry_run -eq 0 ]]; then
-      log "Do not run --crash-window standalone as root or with sudo; run it as the user who logs in."
-      exit 1
-    fi
-    check_home_dir_safe || exit 1
-    apply_crash_window "$crash_window" "$dry_run" || mode_rc=$?
-    return 0
-  fi
-
-  if [[ -n "$session_journal" && $de_specified -eq 0 ]]; then
-    if ! only_options_seen --session-journal --dry-run; then
-      refuse_options "Standalone --session-journal takes only optional --dry-run (or combine with --de <id> / --install-session)."
-    fi
-    if [[ $EUID -eq 0 && $dry_run -eq 0 ]]; then
-      log "Do not run --session-journal standalone as root or with sudo; run it as the user who logs in."
-      exit 1
-    fi
-    check_home_dir_safe || exit 1
-    apply_session_journal "$session_journal" "$dry_run" || mode_rc=$?
+    check_home_settings "$dry_run" || { mode_rc=1; return 0; }
+    apply_home_settings "$dry_run" || mode_rc=1
     return 0
   fi
 
@@ -2235,13 +2207,8 @@ run_install_mode() {
     fi
   fi
 
-  if [[ $dry_run -eq 1 ]]; then
-    if [[ $de_specified -eq 0 ]]; then
-      refuse_options "--dry-run requires --de <id>"
-    fi
-    if [[ $list_only -eq 1 ]]; then
-      refuse_options "Use either --dry-run or --list-packages."
-    fi
+  if [[ $dry_run -eq 1 && $list_only -eq 1 ]]; then
+    refuse_options "Use either --dry-run or --list-packages."
   fi
 
   if [[ $list_only -eq 1 ]]; then
@@ -2338,7 +2305,7 @@ install_main() {
   local login_mode="" picture=""
   local dotfile_updates=""
   local usage
-  usage="Usage: $(packaged_cmd install.sh || printf 'bash %s' "$0") [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|none|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--gpg-replace-pinentry] [--dry-run]] [--autostart-delay <seconds|off> [--dry-run]] [--crash-window <seconds|default> [--dry-run]] [--session-journal <on|off> [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--resume-autostart [--dry-run]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|preset-user|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring] [--picture <tux|arch>]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json] | --verify-session --sync-env [--dry-run]] [--session-log] [--no-keyring] [--autologin|--password-login [--picture <tux|arch>]] [--update [--dry-run] [--non-interactive] [--dotfile-updates <diff|accept|dismiss|interactive>]] [--pam-only [--take-pacnew]] [--set-owner <user> [--dry-run]]"
+  usage="Usage: $(packaged_cmd install.sh || printf 'bash %s' "$0") [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|none|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--gpg-replace-pinentry] [--dry-run]] [[--autostart-delay <seconds|off>] [--crash-window <seconds|default>] [--session-journal <on|off>] [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--resume-autostart [--dry-run]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|preset-user|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring] [--picture <tux|arch>]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json] | --verify-session --sync-env [--dry-run]] [--session-log] [--no-keyring] [--autologin|--password-login [--picture <tux|arch>]] [--update [--dry-run] [--non-interactive] [--dotfile-updates <diff|accept|dismiss|interactive>]] [--pam-only [--take-pacnew]] [--set-owner <user> [--dry-run]]"
   local login_shell="" shell_profile="" shell_hint=""
   local SHELL_HOOK_STATUS_PATH="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
   local mode_rc=0 mode_dispatch=0 saved_args=() update_dotfile_action=""
@@ -2458,17 +2425,15 @@ install_main() {
     if is_valid_de_id "$de"; then
       custom_template="$(xinitrc_template "$de")" || exit 1
     fi
-    if [[ $no_packages -ne 1 ]] || ! is_valid_de_id "$de" || [[ ! -f "$custom_template" ]]; then
+    if [[ ! -f "$custom_template" ]]; then
       log "Unsupported desktop environment: $de (valid ids: $(builtin_de_ids))"
       if is_valid_de_id "$de"; then
-        if [[ ! -f "$custom_template" ]]; then
-          log "For a custom session, create its template first: $(init_template_command "$(script_cmd install.sh)" "$de" "$custom_template")"
-        else
-          log "Custom sessions need --no-packages (install their packages yourself): $(script_cmd install.sh) --no-packages --de $de"
-        fi
+        log "For a custom session, create its template first: $(init_template_command "$(script_cmd install.sh)" "$de" "$custom_template")"
       fi
       exit 1
     fi
+    # lightXDM has no package list for it.
+    no_packages=1
   fi
 
   # The packaged file has none of lightXDM's lines, so a takeover would switch keyring unlock that is off back on.
@@ -2492,14 +2457,18 @@ install_main() {
   if [[ -n "$setup_gpg" ]]; then
     validate_setup_gpg gpg_edit "$setup_gpg" "$dry_run" "$gpg_ssh" "$de" "$keyring" "$gpg_replace_pinentry" || return 1
   fi
-  if [[ -n "$autostart_delay" ]]; then
-    check_autostart_delay_path "$autostart_delay" "$dry_run" || return 1
-  fi
-  if [[ -n "$crash_window" ]]; then
-    check_crash_window_path "$crash_window" "$dry_run" || return 1
-  fi
-  if [[ -n "$session_journal" ]]; then
-    check_session_journal_path "$session_journal" "$dry_run" || return 1
+  check_home_settings "$dry_run" || return 1
+  # Before the lock and sudo, so that a person who quits has typed no password. Nothing here decides about files.
+  local found_de=""
+  if [[ $de_specified -eq 0 ]]; then
+    [[ $EUID -ne 0 || $dry_run -eq 1 ]] || check_root
+    resolve_install_desktop
+    if [[ "$de" == --install-session* ]]; then
+      local -a session_args=()
+      mapfile -t session_args <<<"$de"
+      install_main "$@" "${session_args[@]}"
+      return
+    fi
   fi
   plan_install_owner "$((pam_only == 0))" "$dry_run" || return 1
   local real_user="$DESKTOP_USER"
@@ -2572,15 +2541,7 @@ install_main() {
     if [[ -n "$setup_gpg" ]]; then
       apply_gpg_setup gpg_edit 1 || return $?
     fi
-    if [[ -n "$autostart_delay" ]]; then
-      apply_autostart_delay "$autostart_delay" 1 || return $?
-    fi
-    if [[ -n "$crash_window" ]]; then
-      apply_crash_window "$crash_window" 1 || return $?
-    fi
-    if [[ -n "$session_journal" ]]; then
-      apply_session_journal "$session_journal" 1 || return $?
-    fi
+    apply_home_settings 1 || return $?
     # The preview of an update has named the block that it renews.
     if [[ "${UPDATE_RUN:-0}" != 1 ]]; then
       [[ -n "$preview_template" ]] || preview_template="$(xinitrc_template "$de")" || return 1
@@ -2618,7 +2579,11 @@ install_main() {
     authenticate_sudo "$non_interactive" "$real_user"
   fi
 
-  resolve_install_desktop
+  # Another run may have installed or removed a desktop before this one held the lock.
+  if [[ -n "$found_de" && "$(detect_de)" != "$found_de" ]]; then
+    log "The installed desktops changed after $found_de was detected; run this command again. Exiting."
+    exit 1
+  fi
 
   installing_template="$install_session_dest"
   if [[ $pam_only -eq 0 && -z "$installing_template" ]]; then

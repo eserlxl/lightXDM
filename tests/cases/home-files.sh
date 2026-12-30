@@ -7686,7 +7686,7 @@ EOF
     reset_ad_fixture
     rc=0
     out="$(env -u SUDO_USER -u SUDO_UID HOME="$home" PATH="$bin:/usr/bin:/bin" unshare -r bash "$REPO_ROOT/install.sh" --autostart-delay 5 2>&1)" || rc=$?
-    if [[ $rc -ne 1 || -e "$delay_file" || "$out" != *"Do not run --autostart-delay standalone as root"* ]]; then
+    if [[ $rc -ne 1 || -e "$delay_file" || "$out" != *"Do not run --autostart-delay, --crash-window or --session-journal standalone as root"* ]]; then
       echo "root standalone set failed: rc=$rc out=[$out]"
       return 1
     fi
@@ -7694,7 +7694,7 @@ EOF
     printf '5\n' >"$delay_file"
     rc=0
     out="$(env -u SUDO_USER -u SUDO_UID HOME="$home" PATH="$bin:/usr/bin:/bin" unshare -r bash "$REPO_ROOT/install.sh" --autostart-delay off 2>&1)" || rc=$?
-    if [[ $rc -ne 1 || ! -f "$delay_file" || "$out" != *"Do not run --autostart-delay standalone as root"* ]]; then
+    if [[ $rc -ne 1 || ! -f "$delay_file" || "$out" != *"Do not run --autostart-delay, --crash-window or --session-journal standalone as root"* ]]; then
       echo "root standalone off failed: rc=$rc out=[$out]"
       return 1
     fi
@@ -7715,7 +7715,7 @@ EOF
     "--pam-only --de i3 --autostart-delay 5|--pam-only changes only $etc/pam.d/login and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session." \
     "--init-template --de i3 --autostart-delay 5|--init-template takes only" \
     "--list-packages --de i3 --autostart-delay 5|--list-packages cannot be combined with --autostart-delay." \
-    "--no-packages --autostart-delay 5|Standalone --autostart-delay takes only" \
+    "--no-packages --autostart-delay 5|Standalone --autostart-delay, --crash-window and --session-journal take only" \
     "--setup-shell zsh --autostart-delay 5|Standalone --setup-shell takes only" \
     "--setup-gpg auto --autostart-delay 5|Standalone --setup-gpg takes only"; do
     bad_combo="${bad_row%%|*}"
@@ -7730,6 +7730,51 @@ EOF
       return 1
     fi
   done
+
+  # 7b. The three settings go together: a preview shows all, a wrong value or an unsafe path of one writes none.
+  local window_file="$home/.config/lightxdm/crash-window" journal_file="$home/.config/lightxdm/session-journal"
+  local combo_row="" combo_words="" combo_want=""
+  for combo_row in "--autostart-delay 3 --crash-window 40|3 40 -" "--session-journal on --crash-window 41|- 41 on" \
+    "--session-journal on --autostart-delay 4|4 - on" "--crash-window 42 --session-journal on --autostart-delay 5|5 42 on"; do
+    IFS='|' read -r combo_words combo_want <<<"$combo_row"
+    local -a combo_args=()
+    read -r -a combo_args <<<"$combo_words"
+    reset_ad_fixture
+    rc=0
+    out="$(run_ad "${combo_args[@]}" --dry-run 2>&1)" || rc=$?
+    if [[ $rc -ne 0 || -s "$sudo_log" || -e "$home/.config" ||
+      ( "$combo_want" != "- "* && "$out" != *"Auto-start delay: would set ${combo_want%% *} s"* ) ||
+      ( "$combo_want" != *" - "* && "$out" != *"Crash window: would set 4"* ) ||
+      ( "$combo_want" == *" on" && "$out" != *"Session journal: would create"* ) ]]; then
+      echo "settings together ($combo_words --dry-run) failed: rc=$rc out=[$out]"
+      return 1
+    fi
+    rc=0
+    out="$(run_ad "${combo_args[@]}" 2>&1)" || rc=$?
+    if [[ $rc -ne 0 || -s "$sudo_log" ||
+      "$(cat "$delay_file" 2>/dev/null || echo -) $(cat "$window_file" 2>/dev/null || echo -) $([[ -f "$journal_file" ]] && echo on || echo -)" != "$combo_want" ]]; then
+      echo "settings together ($combo_words) failed: rc=$rc files=[$(ls "$home/.config/lightxdm")] out=[$out]"
+      return 1
+    fi
+  done
+  for combo_words in "--autostart-delay 3 --crash-window 400" "--autostart-delay 3 --session-journal maybe" \
+    "--autostart-delay 3 --crash-window 40 --session-journal maybe" "--autostart-delay 3 --crash-window 40 --no-packages" \
+    "unsafe --autostart-delay 3 --crash-window 40 --session-journal on"; do
+    reset_ad_fixture
+    combo_want=""
+    if [[ "$combo_words" == unsafe* ]]; then
+      mkdir -p "$journal_file"
+      combo_want="session-journal"
+    fi
+    read -r -a combo_args <<<"${combo_words#unsafe }"
+    rc=0
+    out="$(run_ad "${combo_args[@]}" 2>&1)" || rc=$?
+    if [[ $rc -ne 1 || -s "$sudo_log" || "$(ls "$home/.config/lightxdm" 2>/dev/null || true)" != "$combo_want" ]]; then
+      echo "one wrong setting ($combo_words) wrote another: rc=$rc files=[$(ls "$home/.config/lightxdm")] out=[$out]"
+      return 1
+    fi
+  done
+  reset_ad_fixture
 
   # 8. Combined install and --install-session (dry-run, live, summary wording, and pre-sudo symlink refusal).
   reset_ad_fixture
@@ -7817,7 +7862,7 @@ EOF
   fi
 )
 if output="$(autostart_delay_cli_case 2>&1)"; then
-  pass "install.sh --autostart-delay writes/overwrites/removes atomically with mode 0644, refuses unsafe dirs/values/root, and combines with install and --install-session"
+  pass "install.sh --autostart-delay writes/overwrites/removes atomically with mode 0644, refuses unsafe dirs/values/root, and combines with --crash-window, --session-journal, install and --install-session"
 else
   fail "install.sh --autostart-delay (output=$output)"
 fi

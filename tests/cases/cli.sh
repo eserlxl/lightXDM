@@ -1957,7 +1957,7 @@ EOF
     reset_sj_fixture
     rc=0
     out="$(env -u SUDO_USER -u SUDO_UID HOME="$home" PATH="$bin:/usr/bin:/bin" unshare -r bash "$REPO_ROOT/install.sh" --session-journal on 2>&1)" || rc=$?
-    if [[ $rc -ne 1 || -e "$journal_file" || "$out" != *"Do not run --session-journal standalone as root"* ]]; then
+    if [[ $rc -ne 1 || -e "$journal_file" || "$out" != *"Do not run --autostart-delay, --crash-window or --session-journal standalone as root"* ]]; then
       echo "root standalone on failed: rc=$rc out=[$out]"
       return 1
     fi
@@ -1965,7 +1965,7 @@ EOF
     : >"$journal_file"
     rc=0
     out="$(env -u SUDO_USER -u SUDO_UID HOME="$home" PATH="$bin:/usr/bin:/bin" unshare -r bash "$REPO_ROOT/install.sh" --session-journal off 2>&1)" || rc=$?
-    if [[ $rc -ne 1 || ! -f "$journal_file" || "$out" != *"Do not run --session-journal standalone as root"* ]]; then
+    if [[ $rc -ne 1 || ! -f "$journal_file" || "$out" != *"Do not run --autostart-delay, --crash-window or --session-journal standalone as root"* ]]; then
       echo "root standalone off failed: rc=$rc out=[$out]"
       return 1
     fi
@@ -2333,7 +2333,7 @@ EOF
     reset_cw_fixture
     rc=0
     out="$(env -u SUDO_USER -u SUDO_UID HOME="$home" PATH="$bin:/usr/bin:/bin" unshare -r bash "$REPO_ROOT/install.sh" --crash-window 60 2>&1)" || rc=$?
-    if [[ $rc -ne 1 || -e "$window_file" || "$out" != *"Do not run --crash-window standalone as root"* ]]; then
+    if [[ $rc -ne 1 || -e "$window_file" || "$out" != *"Do not run --autostart-delay, --crash-window or --session-journal standalone as root"* ]]; then
       echo "root standalone 60 failed: rc=$rc out=[$out]"
       return 1
     fi
@@ -2341,7 +2341,7 @@ EOF
     printf '60\n' >"$window_file"
     rc=0
     out="$(env -u SUDO_USER -u SUDO_UID HOME="$home" PATH="$bin:/usr/bin:/bin" unshare -r bash "$REPO_ROOT/install.sh" --crash-window default 2>&1)" || rc=$?
-    if [[ $rc -ne 1 || ! -f "$window_file" || "$out" != *"Do not run --crash-window standalone as root"* ]]; then
+    if [[ $rc -ne 1 || ! -f "$window_file" || "$out" != *"Do not run --autostart-delay, --crash-window or --session-journal standalone as root"* ]]; then
       echo "root standalone default failed: rc=$rc out=[$out]"
       return 1
     fi
@@ -2653,6 +2653,8 @@ mapfile -t guarded_mode_flags < <(
         sub(/^.*only_options_seen[[:space:]]+/, "", s)
         sub(/[[:space:]|&;)]$/, "", s)
         if (!seen[s]++) print s
+        # These share the block of --autostart-delay.
+        if (s == "--autostart-delay") print "--crash-window\n--session-journal"
       }
     }
   ' "$REPO_ROOT/install.sh"

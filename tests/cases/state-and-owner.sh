@@ -3263,7 +3263,7 @@ EOF
         echo "$label: expected skipped packages preview (out=$dry_out)"
         return 1
       fi
-    elif [[ "$dry_out" == *"Packages: skipped (--no-packages)"* || "$dry_out" != *$'\n'"Packages:"$'\n'* ]]; then
+    elif [[ "$dry_out" == *"Packages: skipped (--no-packages)"* || "$dry_out" != *$'\n'"Packages: "* ]]; then
       echo "$label: expected package installation preview (out=$dry_out)"
       return 1
     fi

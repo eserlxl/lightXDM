@@ -48,6 +48,8 @@ cd lightXDM
 bash install.sh
 ```
 
+The installer takes the desktop it finds or lets you choose one, then asks for your password. Add `--dry-run` to see first what it would do.
+
 For **zsh or fish**, remove conflicting start commands first. The installer adds a start block to your login file. If that file or a parent directory is linked, [add the snippet manually](docs/startx-autologin.md#zsh-and-fish-users).
 
 Restart and log in on TTY1. In a desktop terminal run `lightxdm-install --verify-session` or `bash install.sh --verify-session` in the folder of your Git clone. Look for `ok` on TTY, session type and any expected keyring unlock. `skip` means unverified.

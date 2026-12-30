@@ -3877,8 +3877,8 @@ output="$(
 )"
 status=$?
 set -e
-if [[ $status -eq 1 && "$output" == *"Unsupported desktop environment: dwm"* && "$output" == *"need --no-packages"* && ! -s "$STUB_LOG" ]]; then
-  pass "main --no-keyring --de dwm still requires --no-packages for custom sessions"
+if [[ $status -eq 0 && "$(<"$STUB_LOG")" == *"copy_dotfiles dwm"* && "$(<"$STUB_LOG")" != *"install_packages"* ]]; then
+  pass "main --no-keyring --de dwm implies --no-packages for custom sessions"
 else
   fail "main --no-keyring --de dwm without --no-packages (status=$status, log=$(cat "$STUB_LOG"), output=$output)"
 fi
@@ -4039,8 +4039,9 @@ output="$(
 )"
 status=$?
 set -e
-if [[ $status -eq 1 && "$output" == *"Unsupported desktop environment: dwm"* && ! -s "$STUB_LOG" ]]; then
-  pass "main --no-polkit-rule --de dwm still requires --no-packages for custom sessions"
+if [[ $status -eq 0 && "$(cat "$STUB_LOG")" == *$'\ncopy_dotfiles dwm\n'* &&
+  "$(cat "$STUB_LOG")" != *install_packages* ]]; then
+  pass "main --no-polkit-rule --de dwm implies --no-packages for custom sessions"
 else
   fail "main --no-polkit-rule --de dwm without --no-packages (status=$status, log=$(cat "$STUB_LOG"), output=$output)"
 fi
@@ -4882,7 +4883,7 @@ fi
 
 # Case 70: desktop menu options 1-9, invalid-then-valid retry, and end-to-end selection through main
 menu_out="$TMP_DIR/menu_out"
-menu_ids=(xfce lxqt lxde mate cinnamon i3 plasma gnome budgie)
+menu_ids=(plasma gnome budgie xfce lxqt lxde mate cinnamon i3)
 for menu_idx in "${!menu_ids[@]}"; do
   menu_choice=$((menu_idx + 1))
   expected_menu_id="${menu_ids[menu_idx]}"
@@ -4904,52 +4905,95 @@ prompt_de_selection <<<$'99\n2\n' >"$menu_out" 2>/dev/null
 status=$?
 set -e
 output="$(cat "$menu_out")"
-if [[ $status -eq 0 && "$output" == "lxqt" &&
-  "$(sha256sum < "$menu_out")" == "$(printf 'lxqt\n' | sha256sum)" ]]; then
-  pass "prompt_de_selection retries after invalid option 99 and outputs lxqt"
+if [[ $status -eq 0 && "$output" == "gnome" &&
+  "$(sha256sum < "$menu_out")" == "$(printf 'gnome\n' | sha256sum)" ]]; then
+  pass "prompt_de_selection retries after invalid option 99 and outputs gnome"
 else
   fail "prompt_de_selection retry 99->2 (status=$status, output=$output)"
 fi
 
-# A ready custom session is named on stderr before the menu, stdout stays the chosen id; without one stderr is the
-# sentence and the menu alone. The scan leaves no _CUSTOM_SESSION_* name behind.
+# The menu of the typed install lists the ready sessions of other window managers, as the guided setup does, behind the
+# detected desktops and before the built-in ones. The scan leaves no _CUSTOM_SESSION_* name behind.
 menu_ready_root="$TMP_DIR/menu_ready_root"
-menu_ready_entry="$menu_ready_root/usr/share/wayland-sessions/menu-wm.desktop"
-mkdir -p "$menu_ready_root/usr/bin" "${menu_ready_entry%/*}" "$TMP_DIR/menu_empty_root" "$TMP_DIR/menu_ready_home"
-printf '#!/bin/sh\nexit 0\n' >"$menu_ready_root/usr/bin/menu-wm"
-chmod +x "$menu_ready_root/usr/bin/menu-wm"
-printf '[Desktop Entry]\nName=Menu WM\nExec=/usr/bin/menu-wm\n' >"$menu_ready_entry"
+menu_ready_home="$TMP_DIR/menu_ready_home"
+mkdir -p "$menu_ready_root/usr/bin" "$menu_ready_root/usr/share/wayland-sessions" "$menu_ready_root/usr/share/xsessions" "$menu_ready_home"
+for menu_cmd in sway startx X dwm; do
+  cp "$STUB_BIN/chown" "$menu_ready_root/usr/bin/$menu_cmd"
+done
+menu_sway="$menu_ready_root/usr/share/wayland-sessions/sway.desktop"
+menu_dwm="$menu_ready_root/usr/share/xsessions/dwm.desktop"
+printf '[Desktop Entry]\nName=Sway\nExec=/usr/bin/sway\n' >"$menu_sway"
+printf '[Desktop Entry]\nName=dwm\nExec=/usr/bin/dwm\n' >"$menu_dwm"
 menu_ready_report=""
-for menu_ready_case in empty ready; do
-  {
-    log "No supported desktop environment detected."
-    [[ "$menu_ready_case" == empty ]] || log "Ready custom session(s) found: Menu WM ($menu_ready_entry). To set one up instead, choose Quit and run: $(script_cmd install.sh) --guided (or --list-sessions)."
-    select_de_from_menu "Please select a desktop environment to install: " "${menu_ids[@]}" <<<1 >/dev/null
-  } 2>"$menu_out.want"
+for menu_ready_row in "2|--install-session $menu_sway --wayland" "1|--install-session $menu_dwm" "3 9|i3" "3 10|2" "4|2" \
+  "i3 xfce:1|i3" "i3 xfce:4|--install-session $menu_sway --wayland" "i3 xfce:5 1|plasma"; do
+  menu_answers="${menu_ready_row%%|*}" menu_want="${menu_ready_row#*|}" menu_found=()
+  if [[ "$menu_answers" == *:* ]]; then
+    read -r -a menu_found <<<"${menu_answers%%:*}"
+    menu_answers="${menu_answers#*:}"
+  fi
   status=0
   (
     unset "${!_CUSTOM_SESSION_@}"
-    HOME="$TMP_DIR/menu_ready_home" SESSION_ROOT="$TMP_DIR/menu_${menu_ready_case}_root" \
-      prompt_de_selection <<<1 >"$menu_out" 2>"$menu_out.err" || exit
+    export HOME="$menu_ready_home" SESSION_ROOT="$menu_ready_root"
+    if [[ ${#menu_found[@]} -gt 0 ]]; then
+      prompt_detected_de_selection "${menu_found[@]}"
+    else
+      prompt_de_selection
+    fi <<<"${menu_answers// /$'\n'}" >"$menu_out" 2>"$menu_out.err" || exit
     [[ -z "${!_CUSTOM_SESSION_@}" ]] || exit 9
   ) || status=$?
-  if [[ $status -ne 0 || "$(<"$menu_out")" != xfce ]] || ! cmp -s "$menu_out.err" "$menu_out.want"; then
-    menu_ready_report+=" $menu_ready_case: status=$status stdout=$(<"$menu_out") stderr=$(<"$menu_out.err");"
+  output="$(paste -sd ' ' "$menu_out")"
+  if [[ "$menu_want" == 2 && ( $status -ne 2 || -n "$output" ) ]] ||
+    [[ "$menu_want" != 2 && ( $status -ne 0 || "$output" != "$menu_want" ) ]] ||
+    [[ "$(<"$menu_out.err")" != *"Sway ($menu_sway — ready custom wayland session)"* ]]; then
+    menu_ready_report+=" [$menu_ready_row: status=$status stdout=$output stderr=$(<"$menu_out.err")]"
   fi
 done
 if [[ -z "$menu_ready_report" ]]; then
-  pass "prompt_de_selection names a ready custom session and --guided on stderr only, and nothing new without one"
+  pass "the desktop menu lists ready custom sessions and prints their --install-session options"
 else
-  fail "prompt_de_selection ready custom session:$menu_ready_report"
+  fail "the desktop menu with ready custom sessions:$menu_ready_report"
+fi
+
+# A session chosen there is installed like --install-session <path>, with the other options of the command.
+menu_sway_log=""
+for menu_way in menu option; do
+  menu_way_home="$TMP_DIR/menu_sway_$menu_way"
+  mkdir -p "$menu_way_home"
+  menu_way_args=(--no-keyring --autologin)
+  [[ "$menu_way" == menu ]] || menu_way_args+=(--install-session "$menu_sway" --wayland)
+  : >"$STUB_LOG"
+  set +e
+  output="$(HOME="$menu_way_home" SESSION_ROOT="$menu_ready_root" STUB_DETECTED_DE=unknown STUB_REAL_PROMPT=1 \
+    run_main_with_stubs "$sudo_pw_dir" "${menu_way_args[@]}" <<<2 2>&1)"
+  status=$?
+  set -e
+  if [[ $status -ne 0 || ! -f "$menu_way_home/.config/lightxdm/.wayland-session-sway" || "$output" != *"- sway "* ]] ||
+    ! grep -qx 'de=sway' "$menu_way_home/.local/state/lightxdm/install-choices" ||
+    ! grep -qx 'no_packages=1' "$menu_way_home/.local/state/lightxdm/install-choices" ||
+    ! grep -q '^enable_autologin' "$STUB_LOG"; then
+    menu_ready_report+=" [$menu_way: status=$status, log=$(<"$STUB_LOG"), output=$output]"
+  fi
+  if [[ "$menu_way" == menu ]]; then
+    menu_sway_log="$(<"$STUB_LOG")"
+  elif [[ "$menu_sway_log" != $'detect_de\n'"$(<"$STUB_LOG")" ]]; then
+    menu_ready_report+=" [steps differ: menu=$menu_sway_log, option=$(<"$STUB_LOG")]"
+  fi
+done
+if [[ -z "$menu_ready_report" ]]; then
+  pass "Sway chosen in the desktop menu is installed like --install-session with the options of the command"
+else
+  fail "Sway chosen in the desktop menu:$menu_ready_report"
 fi
 
 : >"$STUB_LOG"
 set +e
-output="$(STUB_DETECTED_DE=unknown STUB_REAL_PROMPT=1 run_main_with_stubs "$sudo_pw_dir" <<<"2" 2>&1)"
+output="$(STUB_DETECTED_DE=unknown STUB_REAL_PROMPT=1 run_main_with_stubs "$sudo_pw_dir" <<<"5" 2>&1)"
 status=$?
 set -e
 log_content="$(cat "$STUB_LOG")"
-expected_menu_main_log=$'sudo -v\ndetect_de\ninstall_packages lxqt\ncopy_dotfiles lxqt\nconfigure_pam lxqt\ndisable_display_managers'
+expected_menu_main_log=$'detect_de\nsudo -v\ninstall_packages lxqt\ncopy_dotfiles lxqt\nconfigure_pam lxqt\ndisable_display_managers'
 if [[ $status -eq 0 && "$log_content" == "$expected_menu_main_log" &&
   "$output" == *"No supported desktop environment detected."* &&
   "$output" == *"lightXDM install complete!"* && "$output" == *"- lxqt "* ]]; then

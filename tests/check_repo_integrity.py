@@ -165,6 +165,8 @@ DRY_RUN_ANCHORED_MODES = {
     "--verify-session --sync-env": "$((1 + json_output + sync_env + dry_run))",
     "--install-session": 'elif [[ -n "$install_session" ]]; then',
 }
+# Modes that share one only_options_seen call, because they go together in one command.
+JOINT_MODES = {"--autostart-delay", "--crash-window", "--session-journal"}
 CLI_DOC_PATH = "docs/cli-reference.md"
 FEATURES_DOC_PATH = "docs/features.md"
 # Options every --guided text must name; the install.sh help entry may leave out GUIDED_HELP_EXEMPT.
@@ -172,7 +174,7 @@ GUIDED_KEY_OPTIONS = ("--preflight", "--uwsm", "--setup-shell", "--setup-gpg", "
 GUIDED_HELP_EXEMPT = "--setup-shell"
 ROOT_RULES_HEADING = "## Root and user rules"
 ROOT_CLAUSE_SPLIT_RE = re.compile(r";|, while ")
-ROOT_GUARD_LOG_RE = re.compile(r'^log "Do not run (--[A-Za-z0-9][A-Za-z0-9-]*)')
+ROOT_GUARD_LOG_RE = re.compile(r'^log "Do not run (--[A-Za-z0-9][A-Za-z0-9-]*(?:(?:, | or )--[A-Za-z0-9][A-Za-z0-9-]*)*)')
 ROOT_REQUIRED, ROOT_EXEMPT, ROOT_REFUSING = "root-required", "root-exempt", "root-refusing"
 # Per root rule: the doc forms (class, variant) it requires and the ones it forbids; variant "" is the
 # plain mode, None forbids every variant.
@@ -192,7 +194,7 @@ ROOT_RULE_KINDS: dict[str, tuple[set[tuple[str, str]], set[tuple[str, str | None
     "no-check": ({(ROOT_EXEMPT, "")}, {(ROOT_REQUIRED, None), (ROOT_REFUSING, None)}),
     "doctor": (set(), {(ROOT_REQUIRED, None)}),
 }
-# run_install_mode guards whose next line is `log "Do not run --<mode>`, and the rule each sets for <mode>.
+# run_install_mode guards whose next line is `log "Do not run --<mode>[, --<mode>][ or --<mode>]`, and the rule each sets.
 ROOT_GUARD_PATTERNS = {
     "if [[ $EUID -eq 0 && $dry_run -eq 0 ]]; then": "regular-user",
     "if [[ $EUID -eq 0 ]]; then": "root-refused",
@@ -1700,7 +1702,7 @@ def check_install_option_docs(root: Path, errors: list[str]) -> None:
     The --pam-only bullet must name exactly the options of install.sh's --pam-only refusal message,
     and that message must name no option its only_options_seen --pam-only call accepts. The --dry-run
     bullet must pair --dry-run with exactly the modes install.sh accepts it with: the first option of
-    each only_options_seen call that allows --dry-run, plus DRY_RUN_ANCHORED_MODES.
+    each only_options_seen call that allows --dry-run (each of JOINT_MODES in theirs), plus DRY_RUN_ANCHORED_MODES.
     """
     doc_path = root / CLI_DOC_PATH
     script_path = root / "install.sh"
@@ -1763,7 +1765,10 @@ def check_install_option_docs(root: Path, errors: list[str]) -> None:
                 )
 
     # (b) --dry-run: the bullet's paired modes == the modes install.sh accepts with --dry-run.
-    paired = {opts[0] for _, opts in calls if "--dry-run" in opts[1:]}
+    paired = set()
+    for _, opts in calls:
+        if "--dry-run" in opts[1:]:
+            paired |= JOINT_MODES & set(opts) if opts[0] in JOINT_MODES else {opts[0]}
     for mode, anchor in DRY_RUN_ANCHORED_MODES.items():
         if anchor not in script:
             errors.append(f"install.sh has no `{anchor}` line for the {mode} --dry-run row")
@@ -1932,7 +1937,7 @@ def check_root_rules_doc(root: Path, errors: list[str]) -> None:
                 continue
             log_match = ROOT_GUARD_LOG_RE.match(lines[idx + 1].strip()) if idx + 1 < len(lines) else None
             if text in ROOT_GUARD_PATTERNS and log_match:
-                rules[log_match.group(1)] = ROOT_GUARD_PATTERNS[text]
+                rules.update(dict.fromkeys(LONG_OPTION_RE.findall(log_match.group(1)), ROOT_GUARD_PATTERNS[text]))
             elif text not in anchored:
                 errors.append(f"{rel} run_install_mode has a $EUID -eq 0 guard that matches no root rule: {text}")
     for func, guard, modes in ROOT_RULE_ANCHORS:

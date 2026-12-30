@@ -38,7 +38,7 @@ while IFS='|' read -r tty1_state tty1_rc tty1_problem tty1_advice; do
   status=0
   output="$(env -u SHELLOPTS -u SUDO_USER "${tty1_env[@]}" bash "$REPO_ROOT/install.sh" --dry-run --de i3 2>&1)" || status=$?
   if [[ "$(cat "$TMP_DIR/tty1-check.log")" == 'is-enabled getty@tty1.service' ]] &&
-    ! grep -Eq '^(sudo |pacman -[^Q]|systemctl (disable|enable|daemon-reload))' "$STUB_LOG" &&
+    ! grep -Eq '^(sudo |pacman -[^QT]|systemctl (disable|enable|daemon-reload))' "$STUB_LOG" &&
     { [[ -n "$tty1_problem" && $status -eq 1 && ! -s "$STUB_LOG" && "$output" == *"$tty1_problem"* &&
          "$output" == *"$tty1_advice"* && "$output" != *'Desktop:'* ]] ||
       [[ -z "$tty1_problem" && $status -eq 0 && "$output" == *'Desktop: i3'* ]]; }; then
@@ -344,7 +344,7 @@ status=$?
 set -e
 log_content="$(cat "$STUB_LOG")"
 if [[ $status -eq 1 && "$output" == *"ERROR: Failed to authenticate with sudo. Exiting."* &&
-  "$output" == *"uncomment %wheel ALL=(ALL:ALL) ALL"* && -z "$log_content" &&
+  "$output" == *"uncomment %wheel ALL=(ALL:ALL) ALL"* && "$log_content" == detect_de &&
   "$output" != *"Install stopped during"* && "$output" != *"'wheel' group"* ]]; then
   pass "main exits 1 when sudo -v fails, with no wheel hint for a wheel member"
 else
@@ -365,10 +365,57 @@ output="$(
 status=$?
 set -e
 log_content="$(cat "$STUB_LOG")"
-if [[ $status -eq 1 && "$output" == *"No desktop environment was chosen. Pass --de <id> to select one (plasma, gnome, budgie, xfce, lxqt, lxde, mate, cinnamon, i3). Exiting."* && "$log_content" == "sudo -v" ]]; then
-  pass "main exits 1 with a message on desktop menu EOF"
+if [[ $status -eq 1 && "$output" == *"No desktop environment was chosen. Pass --de <id> to select one (plasma, gnome, budgie, xfce, lxqt, lxde, mate, cinnamon, i3). Exiting."* && -z "$log_content" ]]; then
+  pass "main exits 1 with a message on desktop menu EOF, before sudo"
 else
   fail "main desktop menu EOF (status=$status, output=$output, log=$log_content)"
+fi
+
+# Case 10a2: the answer in the desktop menu comes before the lock and the password: q leaves neither behind.
+quit_owner="$TMP_DIR/quit_owner/owner-uid"
+mkdir -p "${quit_owner%/*}"
+cp "$MACHINE_OWNER_FILE" "$quit_owner"
+quit_report=""
+for quit_row in "q||0" "quit||0" "10||0" $'99\nq||0' "4|sudo -v|0"; do
+  IFS='|' read -r -d '' quit_answer quit_sudo quit_rc <<<"$quit_row" || true
+  : >"$STUB_LOG"
+  rm -f "${quit_owner%/*}/lock"
+  set +e
+  output="$(MACHINE_OWNER_FILE="$quit_owner" STUB_DETECTED_DE=unknown STUB_REAL_PROMPT=1 \
+    run_main_with_stubs "$sudo_pw_dir" <<<"$quit_answer" 2>&1)"
+  status=$?
+  set -e
+  if [[ $status -ne ${quit_rc%$'\n'} || "$(grep -Fx 'sudo -v' "$STUB_LOG" || true)" != "$quit_sudo" ||
+    ( -z "$quit_sudo" && ( -e "${quit_owner%/*}/lock" || "$(<"$STUB_LOG")" != detect_de ) ) ||
+    ( -n "$quit_sudo" && ! -e "${quit_owner%/*}/lock" ) ]]; then
+    quit_report+=" [$quit_answer: status=$status, lock=$(ls "${quit_owner%/*}"), log=$(<"$STUB_LOG"), output=$output]"
+  fi
+done
+if [[ -z "$quit_report" ]]; then
+  pass "main asks for the desktop first: q ends before the lock file and the password, an id goes on to both"
+else
+  fail "main desktop menu before the lock and the password:$quit_report"
+fi
+
+# Case 10a3: a desktop that was taken without a question is detected again under the lock
+: >"$STUB_LOG"
+set +e
+output="$(
+  exec 2>&1
+  export PATH="$sudo_pw_dir:$PATH"
+  export USER="${USER:-testuser}"
+  # shellcheck disable=SC2317,SC2329  # overrides are called indirectly through main
+  detect_de() { if grep -qx 'sudo -v' "$STUB_LOG"; then echo xfce; else echo i3; fi; }
+  # shellcheck disable=SC2317,SC2329  # overrides are called indirectly through main
+  check_tty1_getty() { echo "the install went on"; exit 9; }
+  main
+)"
+status=$?
+set -e
+if [[ $status -eq 1 && "$output" == *"The installed desktops changed after i3 was detected"* ]]; then
+  pass "main stops when the detected desktop changed before the lock"
+else
+  fail "main with a changed desktop (status=$status, log=$(<"$STUB_LOG"), output=$output)"
 fi
 
 # Case 10b: a missing session template stops main before any installation step
@@ -403,7 +450,7 @@ cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$HOME/.bash_profile"
 for wayland_de in gnome budgie; do
   for wayland_mode in detected explicit skip-options; do
     wayland_args=()
-    expected_wayland_log=$'sudo -v\ndetect_de'
+    expected_wayland_log=$'detect_de\nsudo -v\ndetect_de'
     if [[ "$wayland_mode" != "detected" ]]; then
       wayland_args=(--de "$wayland_de")
       expected_wayland_log="sudo -v"
@@ -2936,7 +2983,7 @@ output="$(
   exec 2>&1
   export PATH="$no_sudo_path"
   export USER="${USER:-testuser}"
-  main
+  main --de i3
 )"
 status=$?
 set -e
@@ -2992,7 +3039,7 @@ output="$(
   export PATH="$id_user_check_dir:$sudo_fail_dir:$STUB_BIN:$PATH"
   export USER="wheeluser"
   export SUDO_USER="wheeluser"
-  main
+  main --de i3
 )"
 status=$?
 set -e
@@ -3063,7 +3110,7 @@ else
 fi
 
 # Zero-padded menu numbers are read as decimal, not octal
-for padded in "05:cinnamon" "06:i3"; do
+for padded in "05:lxqt" "08:cinnamon"; do
   set +e
   output="$(prompt_de_selection <<<"${padded%%:*}" 2>/dev/null)"
   status=$?
@@ -3818,8 +3865,8 @@ for spaced in " 1" "+1"; do
   output="$(prompt_de_selection <<<"$spaced" 2>/dev/null)"
   status=$?
   set -e
-  if [[ $status -eq 0 && "$output" == "xfce" ]]; then
-    pass "prompt_de_selection maps '$spaced' to xfce"
+  if [[ $status -eq 0 && "$output" == "plasma" ]]; then
+    pass "prompt_de_selection maps '$spaced' to plasma"
   else
     fail "prompt_de_selection '$spaced' (status=$status, output=$output)"
   fi

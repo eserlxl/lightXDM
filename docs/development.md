@@ -120,8 +120,8 @@ For an option that manages a file under `~/.config/lightxdm`, define a `check_*_
 pair in `install.sh` over `_check_lightxdm_config_file_path` and `_write_lightxdm_config_file`
 (with `lightxdm_config_file_path`), following `check_autostart_delay_path` /
 `apply_autostart_delay`, `check_crash_window_path` / `apply_crash_window`, and
-`check_session_journal_path` / `apply_session_journal`. Call `check_*_path` in `install_main`
-before `plan_install_owner`, `dry_run` preview, and `sudo` on combined installs, and pass it as
+`check_session_journal_path` / `apply_session_journal`. Call `check_*_path` in `check_home_settings`,
+which runs before the first setting is written and before `plan_install_owner`, and pass it as
 the re-check callback to `_write_lightxdm_config_file` inside `apply_*`.
 
 Hand-kept places to check when adding an install option:
@@ -153,15 +153,16 @@ Hand-kept places to check when adding an install option:
   by `autostart_delay_cli_case` (`tests/cases/home-files.sh`), `crash_window_cli_case`
   (`tests/cases/cli.sh`), and `session_journal_cli_case` (`tests/cases/cli.sh`).
 - **Dry-run previews** — `dry_run` branch after `preview_install` in `install_main` (`install.sh`):
-  call the option's `apply_*` helper in preview mode (`1`, alongside `apply_shell_hook`,
-  `apply_gpg_setup`, `apply_autostart_delay`, `apply_crash_window`, and `apply_session_journal`),
+  call the option's `apply_*` helper in preview mode (`1`, alongside `apply_shell_hook` and
+  `apply_gpg_setup`; a file under `~/.config/lightxdm` belongs in `apply_home_settings`),
   after validating its path via `check_*_path` ahead of `plan_install_owner`. Pinned by
   `autostart_delay_cli_case` (`tests/cases/home-files.sh`), `crash_window_cli_case`
   (`tests/cases/cli.sh`), and `session_journal_cli_case` (`tests/cases/cli.sh`).
 - **Standalone mode blocks** — `de_specified` standalone blocks in `run_install_mode` (`install.sh`):
   for an option that runs without `--de`, add a block guarded by `only_options_seen`, a non-root
   `EUID` check when `dry_run` is `0`, and `check_home_dir_safe` before calling its `apply_*`
-  helper (as with `apply_autostart_delay`, `apply_crash_window`, and `apply_session_journal`).
+  helper. `--autostart-delay`, `--crash-window` and `--session-journal` share one block, so they go
+  together; another file under `~/.config/lightxdm` joins it.
   Pinned by `exclusive_mode_verdicts_case` (`tests/cases/cli.sh`), `autostart_delay_cli_case`
   (`tests/cases/home-files.sh`), `crash_window_cli_case` (`tests/cases/cli.sh`),
   `session_journal_cli_case` (`tests/cases/cli.sh`), and `session_journal_exclusive_refusal_case`
@@ -506,7 +507,7 @@ the bundled X11 launchers (`dotfiles/.xinitrc-*`), has no section of its own.
 | `json_string_array` | `print_json_string_array`, `print_json_string_array` override (`install.sh`), `status_print_json` (`lib/status.sh`) | None (calls `json_str`) |
 | `print_json_string_array` | `preview_uninstall` (`lib/uninstall-preview.sh`), `show_status` (`enable-autologin.sh`) (`install.sh` overrides it with a keyed property printer) | None (calls `json_string_array`) |
 | `packaged_cmd` | `script_cmd`, `install_main` (`install.sh`), `main` (`uninstall.sh`), `show_help` (`enable-autologin.sh`), `status_print_prose` (`lib/status.sh`) | Reads `SCRIPT_DIR`; prints the command in `/usr/bin` that the package installs for a script, and fails for a checkout, for which these callers print a shorter text than `script_cmd` |
-| `script_cmd` | `inspect_machine_owner`, `lock_machine_owner`, `option_error` (`lib/common.sh`), `preview_pam_only`, `login_file_lacks_setting`, `warn_gnome_needs_owner`, `print_install_summary`, `note_login_shell_start`, `run_install_mode`, `install_main` and `take_pacnew_exit` (`install.sh`), `run_verify_session` (`lib/verify-session.sh`), `note_fresh_machine_login`, `ask_update_owner` and `set_machine_owner` (`lib/owner.sh`), `update_dotfile` (`lib/dotfiles.sh`), `unseen_zdotdir_note` (`lib/shell-hooks.sh`), `apply_gpg_setup` (`lib/gpg.sh`), `warn_old_gnome_auth_line`, `configure_pam`, `check_active_autologin_dropin`, `configure_gnome_session_type` and `skip_keyring_pam` (`lib/pam.sh`), `record_and_disable_unit` (`lib/display-managers.sh`), `saved_install_de` and `saved_install_args` (`lib/choices.sh`), `gnome_pam_transfer_steps`, `inspect_gnome_pam_status`, `shell_hook_link_remedy`, `own_start_block_note` and `status_print_prose` (`lib/status.sh`), `run_session_log`, `doctor_check_boot`, `keyring_off_remedy`, `run_doctor` and `check_after_update` (`lib/doctor.sh`), `validate_repair_target_de`, `run_recover`, `run_resume_autostart`, `fix_inspect_home_paths` and `fix_print_plan` (`lib/repair.sh`), `list_desktop_sessions` and `init_xinitrc_template` (`lib/sessions.sh`), `check_xauthority` (`lib/checks.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`), `prompt_de_selection` (`lib/desktops.sh`), `_login_mode_print_keyring_only_preview` and `run_login_mode` (`lib/login-mode.sh`), `main` (`uninstall.sh`), `preview_shared_uninstall` (`lib/uninstall-preview.sh`), `inspect_login_keyring`, `show_status` and `refresh_tty1_login` (`enable-autologin.sh`) | Reads `SCRIPT_DIR`; calls `packaged_cmd`. Every printed command goes through it: `script_cmd install.sh --update` is `lightxdm-update` in the package |
+| `script_cmd` | `inspect_machine_owner`, `lock_machine_owner`, `option_error` (`lib/common.sh`), `preview_pam_only`, `login_file_lacks_setting`, `warn_gnome_needs_owner`, `print_install_summary`, `note_login_shell_start`, `run_install_mode`, `resolve_install_desktop`, `install_main` and `take_pacnew_exit` (`install.sh`), `run_verify_session` (`lib/verify-session.sh`), `note_fresh_machine_login`, `ask_update_owner` and `set_machine_owner` (`lib/owner.sh`), `update_dotfile` (`lib/dotfiles.sh`), `unseen_zdotdir_note` (`lib/shell-hooks.sh`), `apply_gpg_setup` (`lib/gpg.sh`), `warn_old_gnome_auth_line`, `configure_pam`, `check_active_autologin_dropin`, `configure_gnome_session_type` and `skip_keyring_pam` (`lib/pam.sh`), `record_and_disable_unit` (`lib/display-managers.sh`), `saved_install_de` and `saved_install_args` (`lib/choices.sh`), `gnome_pam_transfer_steps`, `inspect_gnome_pam_status`, `shell_hook_link_remedy`, `own_start_block_note` and `status_print_prose` (`lib/status.sh`), `run_session_log`, `doctor_check_boot`, `keyring_off_remedy`, `run_doctor` and `check_after_update` (`lib/doctor.sh`), `validate_repair_target_de`, `run_recover`, `run_resume_autostart`, `fix_inspect_home_paths` and `fix_print_plan` (`lib/repair.sh`), `list_desktop_sessions` and `init_xinitrc_template` (`lib/sessions.sh`), `check_xauthority` (`lib/checks.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`), `_login_mode_print_keyring_only_preview` and `run_login_mode` (`lib/login-mode.sh`), `main` (`uninstall.sh`), `preview_shared_uninstall` (`lib/uninstall-preview.sh`), `inspect_login_keyring`, `show_status` and `refresh_tty1_login` (`enable-autologin.sh`) | Reads `SCRIPT_DIR`; calls `packaged_cmd`. Every printed command goes through it: `script_cmd install.sh --update` is `lightxdm-update` in the package |
 | `option_error` | `refuse_options` (`install.sh`), `main` (`uninstall.sh`), `main` and `change_autologin` (`enable-autologin.sh`) | None (calls `log`, `script_cmd`); prints the error and `See <command> --help` on one line and exits `1` |
 | `doc_path` | `run_verify_session` and `_verify_session_check_gpg` (`lib/verify-session.sh`), `warn_screen_lock` and `note_login_shell_start` (`install.sh`), `doctor_check_login_hooks` (`lib/doctor.sh`), `light_locker_note` (`lib/checks.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`), `_gpg_setup_done` (`lib/gpg.sh`) | Reads `SCRIPT_DIR` |
 | `check_root` | `ask_update_owner` and `claim_install_owner` (`lib/owner.sh`), `run_install_mode` and `install_main` (`install.sh`), `run_fix` (`lib/repair.sh`), `run_login_mode` (`lib/login-mode.sh`) | Reads `EUID`; calls `log` |
@@ -1162,7 +1163,7 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
 | `template_session_exec` | `check_session_commands`, `needs_gnome_session_type` (`lib/pam.sh`), `session_log_source` (`lib/doctor.sh`) | None |
 | `check_session_command_present` | `check_session_commands`, `preview_install` and `install_main` (`install.sh`) | None (checks a readable script for a command and calls `log` if absent) |
 | `check_session_commands` | `check_reused_session_template`, `preview_install`, `apply_install` (`install.sh`), `run_dotfile_updates` (`lib/dotfiles.sh`, via `_adopt_dotfile_update`), `doctor_check_session` (`lib/doctor.sh`), `validate_repair_target_de` and `active_launcher_fails` (`lib/repair.sh`), `tests/cases/templates-and-keyring.sh`, `tests/cases/uninstall.sh`, `tests/cases/home-files.sh`, `tests/cases/login.sh`, `renew_after_package_update` (`lib/dotfiles.sh`) | Uses the destination name in `$2` for a waiting launcher, otherwise the basename of `$1`. Scopes `_UWSM_WRAPPED_*` local |
-| `collect_ready_custom_sessions` | `run_preflight_checks` (`lib/preflight.sh`; arrays scoped in `run_preflight` in `lib/preflight.sh` and `run_guided_wizard` in `lib/guided.sh`), `prompt_de_selection` (`lib/desktops.sh`) | Reads `HOME`; scopes `_SESSION_*`, `SESSION_ENTRY_*` local; writes caller-local `_CUSTOM_SESSION_ENTRIES`, `_CUSTOM_SESSION_TYPES`, `_CUSTOM_SESSION_NAMES`, `_CUSTOM_SESSION_LABELS` and the string `_CUSTOM_SESSION_NO_STARTX` |
+| `collect_ready_custom_sessions` | `run_preflight_checks` (`lib/preflight.sh`; arrays scoped in `run_preflight` in `lib/preflight.sh` and `run_guided_wizard` in `lib/guided.sh`), `select_de_from_menu` (`lib/desktops.sh`) | Reads `HOME`; scopes `_SESSION_*`, `SESSION_ENTRY_*` local; writes caller-local `_CUSTOM_SESSION_ENTRIES`, `_CUSTOM_SESSION_TYPES`, `_CUSTOM_SESSION_NAMES`, `_CUSTOM_SESSION_LABELS` and the string `_CUSTOM_SESSION_NO_STARTX` |
 
 ### `lib/checks.sh` (environment, desktop-target and Xauthority checks)
 
@@ -1279,7 +1280,8 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
   `PINENTRY_QT_BIN` and `PINENTRY_GNOME_BIN` (for Step 4 GPG pinentry inspection). Scopes
   `detected_des`, `_CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}`,
   `_PREFLIGHT_DM_AUTOLOGIN_{DM,USER}` and `_PREFLIGHT_DM_SESSION_{DM,ID,ENTRY}`
-  local so `run_preflight_checks` (`lib/preflight.sh`) populates them for the Step 1 menu
+  local so `run_preflight_checks` (`lib/preflight.sh`) populates them for the Step 1 menu, which
+  `list_desktop_choices` (`lib/desktops.sh`) builds
   (promoting a matched current display-manager session to option 1 and labeling it with its display
   manager) and Step 2 autologin note,
   and scopes `SAVED_CHOICES_*`, `SESSION_ENTRY_*`, `shared_login`/`claim_owner`/`claim_pending`/
@@ -1319,7 +1321,7 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
 
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
-| `run_guided_wizard` | `install_main` (`--guided [--dry-run]`) | Reads `HOME`, `DESKTOP_USER`, `GNUPGHOME`, `GPG_CONF_BEGIN`, `GPG_CONF_END`, `PINENTRY_QT_BIN`, `PINENTRY_GNOME_BIN`; scopes `detected_des`, `_CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}`, `_PREFLIGHT_DM_AUTOLOGIN_{DM,USER}`, `_PREFLIGHT_DM_SESSION_{DM,ID,ENTRY}`, `SAVED_CHOICES_*` (four unread, `SC2034` standalone), `INSTALL_PENDING_*` (`STARTED` unread, `SC2034` standalone), `SESSION_ENTRY_*` (seven unread, `SC2034` standalone), `shared_login`, `claim_owner`, `claim_pending`, `install_uid`, `OWNER_NOTE` (three unread, `SC2034` standalone), and `SHELL_HOOK_STATUS_*` (`TEXT` unread, `SC2034` standalone) local; calls `run_preflight_checks` (`lib/preflight.sh`), `light_locker_target`, `light_locker_note` (`lib/checks.sh`), `session_command_exists`, `suggest_custom_session_id`, `parse_desktop_session_entry` (`lib/sessions.sh`), `inspect_shell_hook_status`, `managed_shell_hook_is_current` (`lib/status.sh`), `validate_setup_shell`, `unseen_zdotdir_note` (`lib/shell-hooks.sh`), `builtin_de_keyring_backend` (`lib/pam.sh`), `validate_setup_gpg` (`lib/gpg.sh`), `log`, `doc_path`, `script_cmd` (`lib/common.sh`), `read_install_choices`, `read_install_pending`, `install_de_command`, `saved_install_command` (`lib/choices.sh`), `resolve_desktop_user`, `plan_install_owner` (`lib/owner.sh`), and `main` (`install.sh`) |
+| `run_guided_wizard` | `install_main` (`--guided [--dry-run]`) | Reads `HOME`, `DESKTOP_USER`, `GNUPGHOME`, `GPG_CONF_BEGIN`, `GPG_CONF_END`, `PINENTRY_QT_BIN`, `PINENTRY_GNOME_BIN`; scopes `detected_des`, `_CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}`, `_PREFLIGHT_DM_AUTOLOGIN_{DM,USER}`, `_PREFLIGHT_DM_SESSION_{DM,ID,ENTRY}`, `SAVED_CHOICES_*` (four unread, `SC2034` standalone), `INSTALL_PENDING_*` (`STARTED` unread, `SC2034` standalone), `SESSION_ENTRY_*` (seven unread, `SC2034` standalone), `shared_login`, `claim_owner`, `claim_pending`, `install_uid`, `OWNER_NOTE` (three unread, `SC2034` standalone), and `SHELL_HOOK_STATUS_*` (`TEXT` unread, `SC2034` standalone) local; calls `run_preflight_checks` (`lib/preflight.sh`), `list_desktop_choices` (`lib/desktops.sh`), `light_locker_target`, `light_locker_note` (`lib/checks.sh`), `session_command_exists`, `suggest_custom_session_id`, `parse_desktop_session_entry` (`lib/sessions.sh`), `inspect_shell_hook_status`, `managed_shell_hook_is_current` (`lib/status.sh`), `validate_setup_shell`, `unseen_zdotdir_note` (`lib/shell-hooks.sh`), `builtin_de_keyring_backend` (`lib/pam.sh`), `validate_setup_gpg` (`lib/gpg.sh`), `log`, `doc_path`, `script_cmd` (`lib/common.sh`), `read_install_choices`, `read_install_pending`, `install_de_command`, `saved_install_command` (`lib/choices.sh`), `resolve_desktop_user`, `plan_install_owner` (`lib/owner.sh`), and `main` (`install.sh`) |
 
 ### `lib/login-mode.sh` (login-mode switching and privileged system path checks)
 
@@ -1391,24 +1393,30 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
   `update_packages` fill it, and `update_packages` keeps recorded keyring packages in it on a
   `--no-keyring` update.
 - `resolve_package_groups` rewrites the caller's array named in `$1` through the nameref `targets`
-  (callers pass `todo` and `added`).
+  (callers pass `todo`, `group` and `added`). pacman counts a group as missing even when
+  all its members are installed, so `preview_packages` asks for each such group once more.
 - **Privileges:** only `install_packages` and `update_packages` (`sudo pacman -S --needed --noconfirm`)
   and `keep_x_server` (`sudo pacman -D --asexplicit`) run `sudo`, on live runs after `install_main`
   authenticated. All other functions are read-only. The menus return 2 on Quit and 1 on EOF or error.
+- **One list of desktops:** `list_desktop_choices` builds the Step 1 menu of `run_guided_wizard` and the
+  menu of the typed install. `select_de_from_menu` prints a desktop id, or for a ready session the
+  options `--install-session <path>` and `--wayland`, one per line, which `install_main` runs itself with.
 
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
-| `check_package_dependencies` | `detect_de`, `resolve_package_groups`, `install_packages`, `update_package_plan` | None |
-| `detect_de` | `resolve_install_desktop` (`install.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `run_preflight_checks` (`lib/preflight.sh`), `tests/cases/sessions.sh`, `tests/cases/templates-and-keyring.sh`, `tests/cases/uninstall.sh` (`tests/run.sh`, `tests/cases/{sessions,uninstall}.sh` also override after sourcing `install.sh`) | None (calls `check_package_dependencies`) |
-| `de_label` | `select_de_from_menu`, `tests/cases/templates-and-keyring.sh` | None |
-| `select_de_from_menu` | `prompt_de_selection`, `prompt_detected_de_selection` | None (scopes `PS3` local; reads `REPLY`; calls `de_label` and `log` in `lib/common.sh`) |
-| `prompt_de_selection` | `resolve_install_desktop` (`install.sh`), `tests/run.sh`, `tests/cases/sessions.sh`, `tests/cases/templates-and-keyring.sh`, `tests/cases/uninstall.sh` (`tests/run.sh` also overrides in `run_main_with_stubs`) | None (scopes `_CUSTOM_SESSION_*` local; calls `select_de_from_menu`, `collect_ready_custom_sessions` (`lib/sessions.sh`), and `log` and `script_cmd` in `lib/common.sh`) |
-| `prompt_detected_de_selection` | `resolve_install_desktop` (`install.sh`), `tests/cases/templates-and-keyring.sh` (`tests/run.sh` overrides in `run_main_with_stubs`) | None (calls `select_de_from_menu` and `log` in `lib/common.sh`) |
-| `list_packages` | `install_packages`, `update_packages` (`lib/desktops.sh`), `preview_install` and `run_install_mode` (`install.sh`, `--list-packages`), `tests/run.sh`, `tests/qemu-arch.sh`, `tests/cases/cli.sh`, `tests/cases/sessions.sh`, `tests/cases/templates-and-keyring.sh`, `tests/cases/update-and-pam-only.sh`, `tests/cases/state-and-owner.sh` | None (calls `log` in `lib/common.sh`) |
+| `check_package_dependencies` | `detect_de`, `missing_packages`, `resolve_package_groups`, `update_package_plan` | None |
+| `detect_de` | `resolve_install_desktop` and `install_main` (`install.sh`), `resolve_setup_gpg` (`lib/gpg.sh`), `run_preflight_checks` (`lib/preflight.sh`), `tests/cases/sessions.sh`, `tests/cases/templates-and-keyring.sh`, `tests/cases/uninstall.sh` (`tests/run.sh`, `tests/cases/{sessions,uninstall}.sh` also override after sourcing `install.sh`) | None (calls `check_package_dependencies`) |
+| `list_desktop_choices` | `select_de_from_menu`, `run_guided_wizard` (`lib/guided.sh`) | Reads caller-local `detected_des`, `_CUSTOM_SESSION_{ENTRIES,TYPES,NAMES}` and, in the guided setup, `_PREFLIGHT_DM_SESSION_{DM,ID,ENTRY}`; writes caller-local `builtin_ids`, `builtin_descs`, `menu_kinds`, `menu_values`, `menu_types`, `menu_labels` |
+| `select_de_from_menu` | `prompt_de_selection`, `prompt_detected_de_selection` | None (scopes `PS3`, `_CUSTOM_SESSION_*` and the variables of `list_desktop_choices` local; reads `REPLY`; calls `list_desktop_choices`, `collect_ready_custom_sessions` (`lib/sessions.sh`) and `log` in `lib/common.sh`) |
+| `prompt_de_selection` | `resolve_install_desktop` (`install.sh`), `tests/run.sh`, `tests/cases/sessions.sh`, `tests/cases/templates-and-keyring.sh`, `tests/cases/uninstall.sh` (`tests/run.sh` also overrides in `run_main_with_stubs`) | None (calls `select_de_from_menu` and `log` in `lib/common.sh`) |
+| `prompt_detected_de_selection` | `resolve_install_desktop` (`install.sh`), `tests/cases/sessions.sh`, `tests/cases/templates-and-keyring.sh` (`tests/run.sh` overrides in `run_main_with_stubs`) | None (calls `select_de_from_menu` and `log` in `lib/common.sh`) |
+| `list_packages` | `install_packages`, `preview_packages`, `update_packages` (`lib/desktops.sh`), `preview_install` and `run_install_mode` (`install.sh`, `--list-packages`), `tests/run.sh`, `tests/qemu-arch.sh`, `tests/cases/cli.sh`, `tests/cases/sessions.sh`, `tests/cases/templates-and-keyring.sh`, `tests/cases/update-and-pam-only.sh`, `tests/cases/state-and-owner.sh` | None (calls `log` in `lib/common.sh`) |
 | `pacman_sync_db_stale` | `install_packages`, `update_packages`, `run_preflight_checks` (`lib/preflight.sh`) | Reads `PACMAN_DB_DIR` |
-| `resolve_package_groups` | `install_packages`, `update_package_plan` | Reads and writes caller array via nameref `targets` (`$1`); calls `check_package_dependencies` |
+| `missing_packages` | `install_packages`, `preview_packages` | Writes caller array via nameref `unsatisfied` (`$1`); calls `check_package_dependencies` |
+| `resolve_package_groups` | `install_packages`, `preview_packages`, `update_package_plan` | Reads and writes caller array via nameref `targets` (`$1`); calls `check_package_dependencies` |
 | `keep_x_server` | `install_packages`, `preview_install` (`install.sh`, preview) | None (calls `log` in `lib/common.sh`) |
-| `install_packages` | `apply_install` (`install.sh`), `tests/run.sh`, `tests/docker-arch.sh`, `tests/cases/sessions.sh`, `tests/cases/templates-and-keyring.sh`, `tests/cases/update-and-pam-only.sh`, `tests/cases/uninstall.sh` (`tests/run.sh`, `tests/cases/{login,sessions,uninstall}.sh` also override after sourcing `install.sh`) | Reads `UPDATE_RUN`; writes `RECORDED_PACKAGES`; calls `list_packages`, `keep_x_server`, `update_packages`, `check_package_dependencies`, `resolve_package_groups`, `pacman_sync_db_stale`, `log` (`lib/common.sh`) |
+| `preview_packages` | `preview_install` (`install.sh`) | None (calls `list_packages`, `missing_packages`, `resolve_package_groups`) |
+| `install_packages` | `apply_install` (`install.sh`), `tests/run.sh`, `tests/docker-arch.sh`, `tests/cases/sessions.sh`, `tests/cases/templates-and-keyring.sh`, `tests/cases/update-and-pam-only.sh`, `tests/cases/uninstall.sh` (`tests/run.sh`, `tests/cases/{login,sessions,uninstall}.sh` also override after sourcing `install.sh`) | Reads `UPDATE_RUN`; writes `RECORDED_PACKAGES`; calls `list_packages`, `keep_x_server`, `update_packages`, `missing_packages`, `resolve_package_groups`, `pacman_sync_db_stale`, `log` (`lib/common.sh`) |
 | `update_package_plan` | `update_packages` (`lib/desktops.sh`), `preview_install` (`install.sh`), `tests/cases/state-and-owner.sh` | None directly (reads `HOME`/`XDG_STATE_HOME` via `install_choices_file`; calls `install_choices_file` and `install_choices_readable` in `lib/choices.sh`, `check_package_dependencies`, `resolve_package_groups`) |
 | `update_packages` | `install_packages` | Reads and writes `RECORDED_PACKAGES`; calls `update_package_plan`, `list_packages`, `pacman_sync_db_stale`, `install_choices_file` and `install_choices_readable` (`lib/choices.sh`), `log` (`lib/common.sh`) |
 
@@ -1794,7 +1802,7 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
   line in `install_main`.
 - **Same shell:** `parse_install_args` is not called in a subshell, so its `exit 0` (`--help`) and
   `exit 1` (errors) end the script. `shift` works on its own copy of the arguments; after the parse
-  `install_main` reads no positional parameter.
+  `install_main` uses them only to run itself again with a ready session chosen in the menu.
 - **Checks after the parse stay in `install_main`:** the `--set-owner` argument count and the `--json`,
   `--gpg-ssh` and `--gpg-replace-pinentry` pairings mix `return` and `exit`, and the first one reads
   `argument_count`.
@@ -1872,8 +1880,10 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
 - **`authenticate_sudo`** exits 1 when its first `log` line fails. `run_fix` (`lib/repair.sh`) and
   `run_login_mode` (`lib/login-mode.sh`) call it with `set -e` off and would otherwise reach `sudo -v`
   after a failed stderr write (`auth_sudo_write_error_case` in `tests/cases/cli.sh`).
-- **`resolve_install_desktop`** exits `0` when the user quits the menu (`menu_rc` 2) and `1` on EOF or an
-  error. It is called bare under `set -e`.
+- **`resolve_install_desktop`** exits `0` when the user quits the menu (`menu_rc` 2) and `1` on EOF, an
+  error or in a preview that would have to ask. It is called bare under `set -e`, before
+  `plan_install_owner` takes the lock and before `sudo`. A desktop that it took without a question is in
+  `found_de`; `install_main` detects again under the lock and stops if the answer is another one.
 - **`apply_install`, then `print_install_summary`,** are called bare under `set -e`, so a failing step
   aborts with its own status. `apply_install` arms the `EXIT` trap and disarms it after
   `save_install_choices`.
@@ -1924,13 +1934,14 @@ already take the markers as arguments.
 | `lightxdm_config_file_path` | Prints the trimmed `~/.config/lightxdm/<name>` path under `HOME` (callers: `_check_lightxdm_config_file_path`, `_write_lightxdm_config_file`, `apply_autostart_delay`, `apply_crash_window`, `apply_session_journal`) |
 | `_check_lightxdm_config_file_path` | Shared `~/.config/lightxdm` path guard for `check_autostart_delay_path`, `check_crash_window_path`, `check_session_journal_path` and `_write_lightxdm_config_file` |
 | `_write_lightxdm_config_file` | Creates `~/.config/lightxdm`, re-checks path safety via the caller's check function, and atomically writes `<name>` with mode `0644` (callers: `apply_autostart_delay`, `apply_crash_window`, `apply_session_journal`) |
-| `check_autostart_delay_path` | Validates `--autostart-delay` values (`1-30` or `off`) and path safety (callers: `apply_autostart_delay`, `_write_lightxdm_config_file` indirect, `install_main`) |
-| `check_crash_window_path` | Validates `--crash-window` values (`30-300` or `default`) and path safety (callers: `apply_crash_window`, `_write_lightxdm_config_file` indirect, `install_main`) |
-| `check_session_journal_path` | Validates `--session-journal` values (`on` or `off`) and path safety (callers: `apply_session_journal`, `_write_lightxdm_config_file` indirect, `install_main`) |
+| `check_autostart_delay_path` | Validates `--autostart-delay` values (`1-30` or `off`) and path safety (callers: `apply_autostart_delay`, `_write_lightxdm_config_file` indirect, `check_home_settings`) |
+| `check_crash_window_path` | Validates `--crash-window` values (`30-300` or `default`) and path safety (callers: `apply_crash_window`, `_write_lightxdm_config_file` indirect, `check_home_settings`) |
+| `check_session_journal_path` | Validates `--session-journal` values (`on` or `off`) and path safety (callers: `apply_session_journal`, `_write_lightxdm_config_file` indirect, `check_home_settings`) |
 | `login_file_lacks_setting` | Succeeds and logs one note when the login file of bash, zsh or fish (one from v1.1.0, the zsh or fish block of its guide, or the user's own start) never names the given `~/.config/lightxdm/<name>` setting; a zsh or fish file that starts nothing gets none, and neither does a `~/.bash_profile` in a preview (callers: `apply_autostart_delay`, `apply_crash_window`, `apply_session_journal`, `print_install_summary`) |
-| `apply_autostart_delay` | Atomically writes or removes `~/.config/lightxdm/autostart-delay` without `sudo` (callers: `run_install_mode`, `install_main`, `apply_install`) |
-| `apply_crash_window` | Atomically writes or removes `~/.config/lightxdm/crash-window` without `sudo` (callers: `run_install_mode`, `install_main`, `apply_install`) |
-| `apply_session_journal` | Atomically creates or removes `~/.config/lightxdm/session-journal` without `sudo` (callers: `run_install_mode`, `install_main`, `apply_install`) |
+| `apply_autostart_delay` | Atomically writes or removes `~/.config/lightxdm/autostart-delay` without `sudo` (callers: `apply_home_settings`, `apply_install`) |
+| `apply_crash_window` | Atomically writes or removes `~/.config/lightxdm/crash-window` without `sudo` (callers: `apply_home_settings`, `apply_install`) |
+| `apply_session_journal` | Atomically creates or removes `~/.config/lightxdm/session-journal` without `sudo` (callers: `apply_home_settings`, `apply_install`) |
+| `check_home_settings` / `apply_home_settings` | Check, and write or preview, the settings given with `--autostart-delay`, `--crash-window` and `--session-journal`; read `install_main`'s locals of these names through dynamic scope (callers: `run_install_mode`, `install_main`) |
 | `main` | Entry point; scopes the owner and lock locals the modules write through dynamic scope |
 | `record_seen_opt` / `only_options_seen` | Dynamic-scope option-recording and allowlist helpers for `install_main`'s `seen_opts` array; kept beside `parse_install_args` with zero `$EUID` checks or new ShellCheck suppressions |
 | `refuse_options` | Ends every refusal of the command line through `option_error` (`lib/common.sh`); reads `install_main`'s `help_cmd`, which names `lightxdm-update` when `--update` comes first |

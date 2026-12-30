@@ -1281,8 +1281,8 @@ EOF
   printf 'de=xfce\nno_packages=0\n' >"$c/home/.local/state/lightxdm/install-choices"
   ln -s "$dr_bin/systemctl" "$root/bin/systemctl"
   rc=0
-  out="$(run_case "$c" "" "$c/units" "" --de xfce --dry-run 2>&1)" || rc=$?
-  if [[ $rc -ne 0 || "$out" != *"would assign testuser (UID $EUID)"* || "$out" != *$'\nxorg-xinit\n'* ||
+  out="$(STUB_PACMAN_MISSING=xorg-xinit run_case "$c" "" "$c/units" "" --de xfce --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"would assign testuser (UID $EUID)"* || "$out" != *"; would install: xorg-xinit"$'\n'* ||
     "$out" != *"Display manager: sddm.service"* || -s "$sudo_log" || -e "$c/etc/lightxdm" ]]; then
     echo "old home --de xfce --dry-run: rc=$rc out=$out"
     return 1

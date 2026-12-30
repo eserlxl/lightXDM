@@ -8,7 +8,7 @@ Use Arch Linux or a derivative with Bash, systemd and `pacman`. The AUR package 
 
 **Never run `install.sh` or `lightxdm-install` as root or with `sudo`, except to assign the owner with `--set-owner <user>`.** A normal install or update as root stops with an error. See [Root and user rules](cli-reference.md#root-and-user-rules).
 
-The account that sets up the machine login needs working `sudo`. The installer calls `sudo -v` up front and uses `sudo` for system changes. You may be asked again if the credentials expire during setup. If the check fails, the installer explains how to join `wheel` if needed and enable its rule in `/etc/sudoers`. [Other accounts](#shared-login-settings) can set up their own home files without `sudo`.
+The account that sets up the machine login needs working `sudo`. The installer finds or asks for the desktop first, then calls `sudo -v` and uses `sudo` for system changes. You may be asked again if the credentials expire during setup. If the check fails, the installer explains how to join `wheel` if needed and enable its rule in `/etc/sudoers`. [Other accounts](#shared-login-settings) can set up their own home files without `sudo`.
 
 Run `lightxdm-install --list-packages --de <id>` or `bash install.sh --list-packages --de <id>` to print the packages and groups for one built-in desktop. The installer checks for installed providers and resolves groups before requesting packages.
 
@@ -28,7 +28,7 @@ Run `lightxdm-install --list-packages --de <id>` or `bash install.sh --list-pack
 | `cinnamon` | `cinnamon` `gnome-terminal` | `gnome-keyring` |
 | `i3` | `i3` `xterm` `dex` `polkit-gnome` | `gnome-keyring` |
 
-With `--no-packages`, install the desktop, its dependencies and any keyring or [Polkit agent](polkit-support.md#-manual-polkit-agent-startup) yourself. [Custom sessions](#custom-sessions) require this option and `--install-session` implies it. The installer still [checks the session commands](#what-the-installer-does) and configures the login.
+With `--no-packages`, install the desktop, its dependencies and any keyring or [Polkit agent](polkit-support.md#-manual-polkit-agent-startup) yourself. [Custom sessions](#custom-sessions) imply this option, because lightXDM has no package list for them. The installer still [checks the session commands](#what-the-installer-does) and configures the login.
 
 **Keep the X server when removing a display manager.** SDDM, LightDM and LXDM can bring in `xorg-server` as a dependency, so `pacman -Rs` can remove it too. When managing packages for a built-in X11 desktop, the owner's install or update marks the server or its provider as explicitly installed. With `--no-packages`, run `sudo pacman -D --asexplicit xorg-server` yourself before removing the display manager if you use that server.
 
@@ -204,11 +204,11 @@ For zsh or fish, remove conflicting start commands first. The installer adds the
 
 Inside `arch-chroot` before the first boot of a new system, switch to your user first with `su - <user>`. lightXDM checks the TTY1 login in the unit files on disk because systemd has not loaded them yet.
 
-Without options the installer detects your desktop or asks which to install. To choose a different setup, use **one** of these commands in place of `bash install.sh`. [Guided setup](cli-reference.md#install-a-desktop) runs `--preflight` before asking for `sudo`.
+Without options the installer detects your desktop or asks which to install, and only then for your password. To choose a different setup, use **one** of these commands in place of `bash install.sh`. [Guided setup](cli-reference.md#install-a-desktop) runs `--preflight` before asking for `sudo`.
 
 ```sh
 bash install.sh --guided                           # answer a few questions and see the plan first
-bash install.sh --dry-run --de i3                  # preview an install without sudo or changes
+bash install.sh --dry-run                          # preview the install without sudo or changes
 bash install.sh --de i3                            # choose the desktop yourself
 bash install.sh --no-keyring --autologin --de i3   # log in on TTY1 without a password (no keyring unlock)
 bash install.sh --install-session sway             # requires an installed sway.desktop entry
@@ -250,11 +250,11 @@ The [CLI reference](cli-reference.md) describes each option in full.
 
 ## What the installer does
 
-The installer detects built-in desktops by their installed packages. With one match it selects that desktop. With several matches it asks which to configure. With none it asks which to install. Pass `--de <id>` to choose a [supported desktop](features.md#multi-desktop-environment-support) yourself.
+The installer detects built-in desktops by their installed packages. With one match it selects that desktop. With several matches it asks which to configure. With none it asks which to install. Both questions also offer ready sessions of other window managers, such as Sway. They come before the password, and `q` stops with nothing changed. Pass `--de <id>` to choose a [supported desktop](features.md#multi-desktop-environment-support) yourself.
 
 Before choosing GNOME, read its [session requirements](#gnome-session-requirements). **GNOME cannot lock the screen without GDM.** On X11, [light-locker works only under LightDM](#screen-locking-with-light-locker).
 
-For the machine login owner, a full install requests the [desktop packages](#dependencies) unless you pass `--no-packages`. It then checks the launcher, copies the [login files](#configuration-lifecycle), adds the [start block](startx-autologin.md#zsh-and-fish-users) for a zsh or fish login shell, configures [PAM](#keyring-unlock) and hands the next boot to TTY1.
+For the machine login owner, a full install requests the [desktop packages](#dependencies) unless you pass `--no-packages`. Packages that are installed already stay as they are, and `--dry-run` names the missing ones. It then checks the launcher, copies the [login files](#configuration-lifecycle), adds the [start block](startx-autologin.md#zsh-and-fish-users) for a zsh or fish login shell, configures [PAM](#keyring-unlock) and hands the next boot to TTY1.
 
 **Changes made without asking.** An install and its preview say when a display manager logs you in without a password today, because TTY1 will ask for it. They also say when the command leaves out an option that your last install of the same desktop saved, and name the option that keeps it.
 
@@ -305,12 +305,12 @@ For your own template, choose an ID made of lowercase ASCII letters, digits, `_`
 ```sh
 bash install.sh --init-template --wayland --de sway
 # Edit ~/.config/lightxdm/.wayland-session-sway as needed.
-bash install.sh --no-packages --de sway
+bash install.sh --de sway
 ```
 
-For X11, run `bash install.sh --init-template --de dwm`, edit the template, then run `bash install.sh --no-packages --de dwm`. All nine built-in IDs already have a session type and refuse `--init-template --wayland`. See [launcher checks](#what-the-installer-does) before installing.
+For X11, run `bash install.sh --init-template --de dwm`, edit the template, then run `bash install.sh --de dwm`. Both imply `--no-packages`. All nine built-in IDs already have a session type and refuse `--init-template --wayland`. See [launcher checks](#what-the-installer-does) before installing.
 
-**Repeat `--no-packages --de <id> --keyring kwallet` on every full reinstall of a custom session with KWallet.** Omitting the backend selects GNOME Keyring. Repeat `--no-keyring` if you chose it. For routine upgrades use [`--update`](cli-reference.md#update).
+**Repeat `--de <id> --keyring kwallet` on every full reinstall of a custom session with KWallet.** Omitting the backend selects GNOME Keyring. Repeat `--no-keyring` if you chose it. For routine upgrades use [`--update`](cli-reference.md#update).
 
 A new custom Wayland template has mode `755`. It sets `DESKTOP_SESSION` and `XDG_CURRENT_DESKTOP` to the ID, sets `XDG_SESSION_TYPE=wayland` and sources `~/.gpg-agent-gnome` if present. The default command is `exec <id>`. Edit it if needed, for example `exec Hyprland` for `hyprland`. Imports use `Exec` with its arguments and any `DesktopNames` from the entry.
 

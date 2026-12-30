@@ -241,10 +241,9 @@ fi
 
 cp "$ut_custom_home/.config/lightxdm/.xinitrc-dwm" "$ut_reject_home/.config/lightxdm/.xinitrc-dwm"
 cp "$ut_custom_home/.config/lightxdm/.xinitrc-dwm" "$ut_reject_home/.config/lightxdm/.xinitrc-Dwm"
-for ut_reject_case in no-packages-missing invalid-id missing-template; do
+for ut_reject_case in invalid-id missing-template; do
   ut_reject_args=(--no-packages --de dwm)
   case "$ut_reject_case" in
-    no-packages-missing) ut_reject_args=(--de dwm) ;;
     invalid-id) ut_reject_args=(--no-packages --de Dwm) ;;
     missing-template) ut_reject_args=(--no-packages --de awesome) ;;
   esac
@@ -901,7 +900,7 @@ printf '#%%PAM-1.0\n' >"$kr_reject_dir/system/login"
 cp -a "$kr_reject_dir/home" "$kr_reject_dir/home-before"
 cp -a "$kr_reject_dir/system" "$kr_reject_dir/system-before"
 for kr_reject_case in plasma gnome xfce lxqt lxde mate cinnamon budgie i3 builtin-gnome builtin-list builtin-preview \
-  conflict conflict-reversed no-id missing empty invalid init-template packages; do
+  conflict conflict-reversed no-id missing empty invalid init-template; do
   kr_reject_args=(--de custom-keyring --no-packages)
   case "$kr_reject_case" in
     plasma | gnome | xfce | lxqt | lxde | mate | cinnamon | budgie | i3)
@@ -931,10 +930,6 @@ for kr_reject_case in plasma gnome xfce lxqt lxde mate cinnamon budgie i3 builti
     init-template)
       kr_reject_args=(--init-template --de custom-keyring --keyring kwallet)
       kr_reject_message='--init-template takes only'
-      ;;
-    packages)
-      kr_reject_args=(--de custom-keyring --keyring kwallet)
-      kr_reject_message='Custom sessions need --no-packages'
       ;;
   esac
   : >"$STUB_LOG"
@@ -1294,7 +1289,7 @@ for dr_de in xfce plasma gnome custom-x11 custom-wayland custom-gnome custom-kwa
     "$dr_home_tree" == "$(find "$dr_preview_home" -printf '%P %y %m %l\n' | sort)" ]] &&
     diff -r "$dr_case/home-before" "$dr_preview_home" >/dev/null &&
     diff -r "$dr_case/system-before" "$dr_case/preview-system" >/dev/null &&
-    ! grep -Eq '^(sudo |pacman -[^Q]|systemctl (disable|enable|daemon-reload))' "$STUB_LOG"; then
+    ! grep -Eq '^(sudo |pacman -([^QTS]|S[^p])|systemctl (disable|enable|daemon-reload))' "$STUB_LOG"; then
     pass "--dry-run --de $dr_de leaves HOME, PAM and display-manager state untouched without sudo"
   else
     fail "--dry-run --de $dr_de changed inputs or failed (status=$dr_status, out=$dr_out, err=$(cat "$dr_case/preview.err"), log=$(cat "$STUB_LOG"))"
@@ -1322,13 +1317,13 @@ for dr_de in xfce plasma gnome custom-x11 custom-wayland custom-gnome custom-kwa
     # Preservation markers accompany the dotfiles; they are not dotfile destinations.
     find "$dr_real_home" -type f ! -name '*.lightxdm.absent' -printf '%P\n' | sort >"$dr_case/files-after"
     comm -13 "$dr_case/files-before" "$dr_case/files-after" >"$dr_case/created-files"
-    dr_packages="$(sed -n '/^Packages:$/,/^PAM keyring:/{ /^Packages:$/d; /^PAM keyring:/d; p; }' <<<"$dr_out")"
+    dr_packages="$(sed -n 's/^Packages: //p' <<<"$dr_out")"
     if cmp -s "$dr_case/preview-files" "$dr_case/created-files" &&
       [[ "$dr_out" == *"Desktop: $dr_de"* && "$dr_out" == *"Template: $dr_preview_home/.config/lightxdm/$dr_template"* &&
       "$dr_out" == *'TTY1 autologin: unchanged'* ]] &&
       { [[ ${#dr_flags[@]} -gt 0 && "$dr_out" == *'Packages: skipped (--no-packages)'* ]] ||
-        [[ "$dr_packages" == "$(list_packages "$dr_de")" ]]; }; then
-      pass "--dry-run --de $dr_de lists exactly the real install's dotfile destinations and packages"
+        [[ "$dr_packages" == "all $(list_packages "$dr_de" | wc -l) are installed already" ]]; }; then
+      pass "--dry-run --de $dr_de lists exactly the real install's dotfile destinations and counts its packages"
     else
       fail "--dry-run destinations/packages differ from the real $dr_de install (preview=$dr_out, created=$(cat "$dr_case/created-files"))"
     fi
@@ -1522,16 +1517,68 @@ fi
 
 : >"$STUB_LOG"
 set +e
-dr_missing_out="$(run_main_with_stubs "$dr_bin" --dry-run 2>&1)"
-dr_missing_status=$?
 dr_conflict_out="$(run_main_with_stubs "$dr_bin" --dry-run --init-template --de xfce 2>&1)"
 dr_conflict_status=$?
 set -e
-if [[ $dr_missing_status -eq 1 && "$dr_missing_out" == *'--dry-run requires --de'* &&
-  $dr_conflict_status -eq 1 && "$dr_conflict_out" == *'--init-template takes only'* && ! -s "$STUB_LOG" ]]; then
-  pass "--dry-run requires --de and refuses template creation before checks or writes"
+if [[ $dr_conflict_status -eq 1 && "$dr_conflict_out" == *'--init-template takes only'* && ! -s "$STUB_LOG" ]]; then
+  pass "--dry-run refuses template creation before checks or writes"
 else
-  fail "--dry-run argument validation ($dr_missing_status:$dr_missing_out | $dr_conflict_status:$dr_conflict_out)"
+  fail "--dry-run argument validation ($dr_conflict_status:$dr_conflict_out)"
+fi
+
+# Without --de a preview takes the one desktop detected. It never asks: with none or two it names the ids and ends with 1.
+dr_detect_report=""
+for dr_detect_row in 'i3|0|Desktop: i3' 'unknown|1|--de <id> (plasma, gnome, budgie, xfce, lxqt, lxde, mate, cinnamon, i3)' \
+  $'plasma\ni3|1|--de <id> (detected: plasma i3)'; do
+  dr_detect_want="${dr_detect_row##*|}" dr_detect_rc="${dr_detect_row%|*}"
+  dr_detected="${dr_detect_rc%|*}" dr_detect_rc="${dr_detect_rc##*|}"
+  : >"$STUB_LOG"
+  set +e
+  dr_detect_out="$(STUB_DETECTED_DE="$dr_detected" STUB_REAL_PROMPT=1 run_main_with_stubs "$dr_bin" --dry-run <<<1 2>&1)"
+  dr_detect_status=$?
+  set -e
+  if [[ $dr_detect_status -ne $dr_detect_rc || "$dr_detect_out" != *"$dr_detect_want"* || "$dr_detect_out" == *"Please select"* ]] ||
+    grep -q '^sudo' "$STUB_LOG"; then
+    dr_detect_report+=" [${dr_detected//$'\n'/+}: status=$dr_detect_status, log=$(<"$STUB_LOG"), output=$dr_detect_out]"
+  fi
+done
+if [[ -z "$dr_detect_report" ]]; then
+  pass "--dry-run without --de previews the one detected desktop and names the ids for none or two, without a question"
+else
+  fail "--dry-run without --de:$dr_detect_report"
+fi
+
+# The preview counts the installed packages and names what the live run would pass to pacman -S.
+dr_pkg_report=""
+dr_pkg_total="$(list_packages i3 | wc -l)"
+dr_pkg_full="$(list_packages i3 | paste -sd ' ')"
+for dr_pkg_row in "|i3=|all $dr_pkg_total are installed already" \
+  "xterm dex||$((dr_pkg_total - 2)) of $dr_pkg_total are installed already; would install: xterm dex" \
+  "i3 dex|i3=|$((dr_pkg_total - 1)) of $dr_pkg_total are installed already; would install: dex" \
+  "i3 i3lock dex|i3=i3-wm,i3lock|$((dr_pkg_total - 2)) of $dr_pkg_total are installed already; would install: i3lock dex" \
+  "i3|i3=|all $dr_pkg_total are installed already" \
+  "broken||pacman cannot tell which are installed; would install the missing ones of these $dr_pkg_total: $dr_pkg_full"; do
+  IFS='|' read -r dr_pkg_missing dr_pkg_group dr_pkg_want <<<"$dr_pkg_row"
+  dr_pkg_broken=""
+  [[ "$dr_pkg_missing" != broken ]] || dr_pkg_broken=xterm
+  dr_pkg_out="$(STUB_PACMAN_MISSING="$dr_pkg_missing" STUB_PACMAN_GROUP_MEMBERS="$dr_pkg_group" \
+    STUB_PACMAN_T_FAIL_ON="$dr_pkg_broken" preview_packages i3 2>&1)" || dr_pkg_out+=" (status $?)"
+  : >"$STUB_LOG"
+  STUB_PACMAN_MISSING="$dr_pkg_missing" STUB_PACMAN_GROUP_MEMBERS="$dr_pkg_group" STUB_PACMAN_T_FAIL_ON="$dr_pkg_broken" \
+    install_packages i3 >/dev/null 2>&1 || true
+  dr_pkg_live="$(sed -n 's/^pacman -S --needed --noconfirm //p' "$STUB_LOG")"
+  if [[ "$dr_pkg_out" != "Packages: $dr_pkg_want" ||
+    ( "$dr_pkg_out" == *": all "* && -n "$dr_pkg_live" ) || ( "$dr_pkg_out" != *": all "* && "$dr_pkg_out" != *": $dr_pkg_live" ) ]]; then
+    dr_pkg_report+=" [$dr_pkg_missing/$dr_pkg_group: preview=$dr_pkg_out, live=$dr_pkg_live]"
+  fi
+done
+mkdir -p "$TMP_DIR/no_programs"
+dr_pkg_out="$(PATH="$TMP_DIR/no_programs" preview_packages i3 2>&1)" || dr_pkg_out+=" (status $?)"
+[[ "$dr_pkg_out" == "Packages: pacman cannot tell "*" these $dr_pkg_total: $dr_pkg_full" ]] || dr_pkg_report+=" [no pacman: $dr_pkg_out]"
+if [[ -z "$dr_pkg_report" && "$(STUB_PACMAN_MISSING=dex list_packages i3)" == "$(tr ' ' '\n' <<<"$dr_pkg_full")" ]]; then
+  pass "the preview counts the installed packages and names the ones the install adds, with groups, with pacman failing and without pacman"
+else
+  fail "package preview:$dr_pkg_report"
 fi
 
 : >"$STUB_LOG"
@@ -1572,7 +1619,7 @@ if [[ $EUID -ne 0 ]]; then
   if [[ $dr_private_status -eq 0 && "$dr_private_out" == *'unknown (needs root)'* &&
     "$dr_private_out" == *'existing records: unknown (needs root)'* &&
     "$dr_private_out" != *pam_gnome_keyring.so* ]] &&
-    ! grep -Eq '^(sudo |pacman -[^Q]|systemctl (disable|enable|daemon-reload))' "$STUB_LOG" &&
+    ! grep -Eq '^(sudo |pacman -[^QT]|systemctl (disable|enable|daemon-reload))' "$STUB_LOG" &&
     diff -r "$dr_case/system-before" "$dr_case/preview-system" >/dev/null; then
     pass "--dry-run reports unreadable PAM and display-manager records as unknown without sudo"
   else
@@ -1594,7 +1641,7 @@ if [[ $EUID -ne 0 ]]; then
   chmod 755 "$dr_case/dm_priv"
   rm -rf "$dr_case/dm_priv"
   if [[ $dr_dir_private_status -eq 0 && "$dr_dir_private_out" == *'existing records: unknown (needs root)'* ]] &&
-    ! grep -Eq '^(sudo |pacman -[^Q]|systemctl (disable|enable|daemon-reload))' "$STUB_LOG" &&
+    ! grep -Eq '^(sudo |pacman -[^QT]|systemctl (disable|enable|daemon-reload))' "$STUB_LOG" &&
     diff -r "$dr_case/system-before" "$dr_case/preview-system" >/dev/null; then
     pass "--dry-run reports display-manager records in unsearchable parent dir as unknown without sudo"
   else
@@ -1647,9 +1694,10 @@ output="$(cat "$multi_prompt_out")"
 err_output="$(cat "$multi_prompt_err")"
 if [[ $status -eq 0 && "$output" == "i3" && -z "${PS3+x}" &&
   "$(sha256sum < "$multi_prompt_out")" == "$(printf 'i3\n' | sha256sum)" &&
-  "$err_output" == *"1) XFCE"* && "$err_output" == *"2) i3"* && "$err_output" == *"3) Quit"* &&
-  "$err_output" != *"LXQt"* && "$err_output" == *"Invalid option 99"* ]]; then
-  pass "prompt_detected_de_selection offers only detected labels plus Quit and maps choice without leaking PS3"
+  "$err_output" == *"1) xfce (detected built-in desktop)"* && "$err_output" == *"2) i3 (detected built-in desktop)"* &&
+  "$err_output" == *"3) Choose another built-in desktop"* && "$err_output" == *"4) Quit"* &&
+  "$err_output" != *"lxqt"* && "$err_output" == *"Invalid option 99"* ]]; then
+  pass "prompt_detected_de_selection offers the detected desktops, the way to the others and Quit, and maps choice without leaking PS3"
 else
   fail "prompt_detected_de_selection xfce i3 (status=$status, out=$output, err=$err_output, PS3=${PS3-<unset>})"
 fi
@@ -1660,9 +1708,9 @@ output="$(STUB_DETECTED_DE=$'gnome\nxfce' STUB_REAL_PROMPT=1 run_main_with_stubs
 status=$?
 set -e
 log_content="$(cat "$STUB_LOG")"
-expected_px_log=$'sudo -v\ndetect_de\ninstall_packages xfce\ncopy_dotfiles xfce\nconfigure_pam xfce\ndisable_display_managers'
+expected_px_log=$'detect_de\nsudo -v\ninstall_packages xfce\ncopy_dotfiles xfce\nconfigure_pam xfce\ndisable_display_managers'
 if [[ $status -eq 0 && "$log_content" == "$expected_px_log" &&
-  "$output" == *"1) GNOME"* && "$output" == *"2) XFCE"* && "$output" == *"3) Quit"* &&
+  "$output" == *"1) gnome ("* && "$output" == *"2) xfce ("* && "$output" == *"4) Quit"* &&
   "$output" != *"Wayland-only"* &&
   "$output" == *"lightXDM install complete!"* && "$output" == *"- xfce "* ]]; then
   pass "main offers GNOME and XFCE and configures the selected XFCE"
@@ -1677,11 +1725,11 @@ status=$?
 set -e
 log_content="$(cat "$STUB_LOG")"
 wayland_line_count="$(grep -Fc 'Wayland-only' <<<"$output" || true)"
-expected_pgl_log=$'sudo -v\ndetect_de\ninstall_packages lxqt\ncopy_dotfiles lxqt\nconfigure_pam lxqt\ndisable_display_managers'
+expected_pgl_log=$'detect_de\nsudo -v\ninstall_packages lxqt\ncopy_dotfiles lxqt\nconfigure_pam lxqt\ndisable_display_managers'
 if [[ $status -eq 0 && "$log_content" == "$expected_pgl_log" &&
   "$wayland_line_count" -eq 0 &&
-  "$output" == *"1) GNOME"* && "$output" == *"2) Budgie"* &&
-  "$output" == *"3) LXQt"* && "$output" == *"4) Quit"* &&
+  "$output" == *"1) gnome ("* && "$output" == *"2) budgie ("* &&
+  "$output" == *"3) lxqt ("* && "$output" == *"5) Quit"* &&
   "$output" == *"lightXDM install complete!"* ]]; then
   pass "main offers GNOME, Budgie and LXQt and configures the selected LXQt"
 else
@@ -1696,10 +1744,10 @@ for all_wl_detected in $'gnome\nbudgie' $'budgie\ngnome'; do
   status=$?
   set -e
   log_content="$(cat "$STUB_LOG")"
-  expected_wl_log=$'sudo -v\ndetect_de\ninstall_packages '"$first_wl"$'\ncopy_dotfiles '"$first_wl"$'\nconfigure_pam '"$first_wl"$'\ndisable_display_managers'
+  expected_wl_log=$'detect_de\nsudo -v\ninstall_packages '"$first_wl"$'\ncopy_dotfiles '"$first_wl"$'\nconfigure_pam '"$first_wl"$'\ndisable_display_managers'
   if [[ $status -eq 0 && "$log_content" == "$expected_wl_log" &&
-    "$output" == *"$(de_label "$first_wl")"* && "$output" == *"GNOME"* && "$output" == *"Budgie"* &&
-    "$output" == *"3) Quit"* && "$output" == *"lightXDM install complete!"* && "$output" != *"startx"* ]]; then
+    "$output" == *"1) $first_wl ("* && "$output" == *") gnome ("* && "$output" == *") budgie ("* &&
+    "$output" == *"4) Quit"* && "$output" == *"lightXDM install complete!"* && "$output" != *"startx"* ]]; then
     pass "main offers both Wayland desktops and configures the selection (${all_wl_detected//$'\n'/+})"
   else
     fail "main all-Wayland multi-detect (${all_wl_detected//$'\n'/+}, status=$status, log=$log_content, output=$output)"
@@ -1717,12 +1765,12 @@ for multi_choice_detected in $'xfce\ni3' $'gnome\nxfce\ni3'; do
   status=$?
   set -e
   log_content="$(cat "$STUB_LOG")"
-  expected_i3_log=$'sudo -v\ndetect_de\ninstall_packages i3\ncopy_dotfiles i3\nconfigure_pam i3\ndisable_display_managers'
+  expected_i3_log=$'detect_de\nsudo -v\ninstall_packages i3\ncopy_dotfiles i3\nconfigure_pam i3\ndisable_display_managers'
   menu_ok=0
-  if [[ "$multi_choice_detected" == gnome* && "$output" == *"1) GNOME"* &&
-    "$output" == *"2) XFCE"* && "$output" == *"3) i3"* && "$output" == *"4) Quit"* ]] ||
-    [[ "$multi_choice_detected" != gnome* && "$output" == *"1) XFCE"* &&
-      "$output" == *"2) i3"* && "$output" == *"3) Quit"* ]]; then
+  if [[ "$multi_choice_detected" == gnome* && "$output" == *"1) gnome ("* &&
+    "$output" == *"2) xfce ("* && "$output" == *"3) i3 ("* && "$output" == *"5) Quit"* ]] ||
+    [[ "$multi_choice_detected" != gnome* && "$output" == *"1) xfce ("* &&
+      "$output" == *"2) i3 ("* && "$output" == *"4) Quit"* ]]; then
     menu_ok=1
   fi
   if [[ $status -eq 0 && $menu_ok -eq 1 && "$log_content" == "$expected_i3_log" &&
@@ -1741,9 +1789,9 @@ output="$(STUB_DETECTED_DE=$'plasma\ngnome' STUB_REAL_PROMPT=1 run_main_with_stu
 status=$?
 set -e
 log_content="$(cat "$STUB_LOG")"
-expected_pg_log=$'sudo -v\ndetect_de\ninstall_packages plasma\ncopy_dotfiles plasma\nconfigure_pam plasma\ndisable_display_managers'
+expected_pg_log=$'detect_de\nsudo -v\ninstall_packages plasma\ncopy_dotfiles plasma\nconfigure_pam plasma\ndisable_display_managers'
 if [[ $status -eq 0 && "$log_content" == "$expected_pg_log" &&
-  "$output" == *"1) KDE Plasma"* && "$output" == *"2) GNOME"* && "$output" == *"3) Quit"* &&
+  "$output" == *"1) plasma ("* && "$output" == *"2) gnome ("* && "$output" == *"4) Quit"* &&
   "$output" != *"Wayland-only"* &&
   "$output" == *"lightXDM install complete!"* && "$output" == *"- plasma "* &&
   "$output" != *"No need to run 'startx'."* ]]; then
@@ -1760,7 +1808,7 @@ set -e
 log_content="$(cat "$STUB_LOG")"
 if [[ $status -eq 0 && "$log_content" == "$expected_pg_log" &&
   "$output" != *"Wayland-only"* &&
-  "$output" == *"1) KDE Plasma"* && "$output" == *"2) XFCE"* && "$output" == *"3) Quit"* &&
+  "$output" == *"1) plasma ("* && "$output" == *"2) xfce ("* && "$output" == *"4) Quit"* &&
   "$output" == *"- plasma "* ]]; then
   pass "main offers KDE Plasma as a normal candidate in multi-desktop detection"
 else
@@ -1769,11 +1817,11 @@ fi
 
 : >"$STUB_LOG"
 set +e
-output="$(STUB_DETECTED_DE=$'xfce\ni3' STUB_REAL_PROMPT=1 run_main_with_stubs "$sudo_pw_dir" <<<"3" 2>&1)"
+output="$(STUB_DETECTED_DE=$'xfce\ni3' STUB_REAL_PROMPT=1 run_main_with_stubs "$sudo_pw_dir" <<<"4" 2>&1)"
 status=$?
 set -e
 log_content="$(cat "$STUB_LOG")"
-if [[ $status -eq 0 && "$log_content" == $'sudo -v\ndetect_de' &&
+if [[ $status -eq 0 && "$log_content" == detect_de &&
   "$output" != *"lightXDM install complete!"* ]]; then
   pass "main exits 0 without installing when Quit is chosen from detected chooser"
 else
@@ -1786,7 +1834,7 @@ output="$(STUB_DETECTED_DE=$'xfce\ni3' STUB_PROMPT_RC=2 run_main_with_stubs "$su
 status=$?
 set -e
 log_content="$(cat "$STUB_LOG")"
-if [[ $status -eq 0 && "$log_content" == $'sudo -v\ndetect_de\nprompt_detected_de_selection xfce i3' &&
+if [[ $status -eq 0 && "$log_content" == $'detect_de\nprompt_detected_de_selection xfce i3' &&
   "$output" != *"lightXDM install complete!"* ]]; then
   pass "main exits 0 without installing when stubbed detected chooser returns 2"
 else
@@ -1799,7 +1847,7 @@ output="$(STUB_DETECTED_DE=$'xfce\ni3' STUB_REAL_PROMPT=1 run_main_with_stubs "$
 status=$?
 set -e
 log_content="$(cat "$STUB_LOG")"
-if [[ $status -eq 1 && "$log_content" == $'sudo -v\ndetect_de' &&
+if [[ $status -eq 1 && "$log_content" == detect_de &&
   "$output" == *"No desktop environment was chosen"* && "$output" == *"--de"* &&
   "$output" != *"lightXDM install complete!"* ]]; then
   pass "main exits 1 with a --de hint on detected chooser EOF"
@@ -4120,11 +4168,11 @@ else
   fail "install.sh autologin account guards (output=$output)"
 fi
 
-# Built-in desktop id lists stay in sync across builtin_de_ids, is_builtin_de_id, --help, prompt_de_selection, and lib/guided.sh,
+# Built-in desktop id lists stay in sync across builtin_de_ids, is_builtin_de_id, --help and the menus,
 # and no nine-id case arm or hand-typed valid-ids list remains outside lib/sessions.sh's helpers.
 builtin_de_id_lists_case() (
-  local builtin_raw="" is_builtin_raw="" help_out="" help_raw="" prompt_raw="" guided_raw=""
-  local set_builtin="" set_is_builtin="" set_help="" set_prompt="" set_guided=""
+  local builtin_raw="" is_builtin_raw="" help_out="" help_raw="" prompt_raw=""
+  local set_builtin="" set_is_builtin="" set_help="" set_prompt=""
   local line="" id="" bad_id="" stray_arms="" hand_valid_ids=""
   local msg_home="$TMP_DIR/builtin_de_id_lists_home" msg_out="" msg_rc=0
   local want_ids="valid ids: plasma gnome xfce lxqt lxde mate cinnamon budgie i3"
@@ -4209,57 +4257,32 @@ builtin_de_id_lists_case() (
     return 1
   fi
 
-  # 4. prompt_de_selection (lib/desktops.sh)
+  # 4. list_desktop_choices (lib/desktops.sh), the list of the guided setup and of the typed install
   prompt_raw="$(
-    # shellcheck disable=SC2329  # invoked indirectly by prompt_de_selection
-    select_de_from_menu() {
-      shift
-      printf '%s\n' "$@"
-    }
-    prompt_de_selection 2>/dev/null
+    # shellcheck disable=SC2030  # filled and read inside this subshell
+    detected_des=() _CUSTOM_SESSION_ENTRIES=() menu_kinds=() menu_values=() menu_types=() menu_labels=()
+    list_desktop_choices
+    [[ "${builtin_ids[*]}" == "${menu_values[*]}" ]] || exit 1
+    for id in "${!menu_values[@]}"; do
+      [[ "${menu_kinds[id]}" == builtin && "${menu_labels[id]}" == "${menu_values[id]} ("* ]] || exit 1
+    done
+    echo "${menu_values[*]}"
   )" || {
-    echo "prompt_de_selection failed"
+    echo "list_desktop_choices failed"
     return 1
   }
   set_prompt="$(normalize_id_set "$prompt_raw")" || {
-    echo "prompt_de_selection returned empty or duplicate ids: [$prompt_raw]"
+    echo "list_desktop_choices returned empty or duplicate ids: [$prompt_raw]"
     return 1
   }
 
-  # 5. lib/guided.sh builtin_ids array
-  guided_raw="$(
-    awk '
-      /^[[:space:]]*local[[:space:]]+-a[[:space:]]+builtin_ids=\(/ {
-        line = $0
-        sub(/^.*builtin_ids=\(/, "", line)
-        while (index(line, ")") == 0 && (getline next_line) > 0) {
-          line = line " " next_line
-        }
-        sub(/\).*$/, "", line)
-        print line
-        found = 1
-        exit
-      }
-      END { exit (found ? 0 : 1) }
-    ' "$REPO_ROOT/lib/guided.sh"
-  )" || {
-    echo "could not parse builtin_ids from lib/guided.sh"
-    return 1
-  }
-  set_guided="$(normalize_id_set "$guided_raw")" || {
-    echo "lib/guided.sh builtin_ids empty or duplicate: [$guided_raw]"
-    return 1
-  }
-
-  if ! [[ "$set_is_builtin" == "$set_builtin" && "$set_help" == "$set_builtin" &&
-    "$set_prompt" == "$set_builtin" && "$set_guided" == "$set_builtin" ]]; then
-    printf 'built-in desktop id set mismatch:\n  builtin_de_ids: %s\n  is_builtin_de_id: %s\n  --help --de: %s\n  prompt_de_selection: %s\n  lib/guided.sh: %s\n' \
-      "${set_builtin//$'\n'/ }" "${set_is_builtin//$'\n'/ }" "${set_help//$'\n'/ }" \
-      "${set_prompt//$'\n'/ }" "${set_guided//$'\n'/ }"
+  if ! [[ "$set_is_builtin" == "$set_builtin" && "$set_help" == "$set_builtin" && "$set_prompt" == "$set_builtin" ]]; then
+    printf 'built-in desktop id set mismatch:\n  builtin_de_ids: %s\n  is_builtin_de_id: %s\n  --help --de: %s\n  list_desktop_choices: %s\n' \
+      "${set_builtin//$'\n'/ }" "${set_is_builtin//$'\n'/ }" "${set_help//$'\n'/ }" "${set_prompt//$'\n'/ }"
     return 1
   fi
 
-  # 6. No nine-id case arm remains outside is_builtin_de_id in production scripts
+  # 5. No nine-id case arm remains outside is_builtin_de_id in production scripts
   stray_arms="$(
     awk -v ids="$builtin_raw" '
       BEGIN {

@@ -44,7 +44,7 @@ else
   fail "install_packages invokes pacman for i3 (status=$status, log=$log_content)"
 fi
 
-# Case 3: prompt_de_selection maps "1" to "xfce" without log or PS3 leakage
+# Case 3: prompt_de_selection maps "1" to "plasma" without log or PS3 leakage
 unset PS3
 prompt_out="$TMP_DIR/prompt_out"
 set +e
@@ -52,8 +52,8 @@ prompt_de_selection <<<"1" >"$prompt_out" 2>/dev/null
 status=$?
 set -e
 output="$(cat "$prompt_out")"
-if [[ $status -eq 0 && "$output" == "xfce" && -z "${PS3+x}" ]]; then
-  pass "prompt_de_selection maps option 1 to xfce without leaking log or PS3"
+if [[ $status -eq 0 && "$output" == "plasma" && -z "${PS3+x}" ]]; then
+  pass "prompt_de_selection maps option 1 to plasma without leaking log or PS3"
 else
   fail "prompt_de_selection option 1 (status=$status, output=$output, PS3=${PS3-<unset>})"
 fi
