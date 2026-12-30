@@ -3941,13 +3941,13 @@ then
   doctor_report+=" doc-keymap-match-js rc=$doc_rc err=$(cat "$doctor_dir/doc_km_match_js.err") out=[$doc_km_match_js];"
 fi
 
-# The fix names the keymap called like the layout before other map entries, its -latin1 form if there is one, and only one that is installed.
-printf 'es es -\nes-dvorak es -\nro-std ro -\nro ro -\nko kr -\nsg ch -\nus us -\nfr fr -\n' >"$doctor_km_dir/model-map"
+# The fix names the keymap called like the layout before other map entries, the -latin1 form of de, fr and sg, and only one that is installed.
+printf 'es es -\nes-dvorak es -\nro-std ro -\nro ro -\nko kr -\nsg ch -\nus us -\nfr fr -\nno no -\n' >"$doctor_km_dir/model-map"
 mkdir -p "$doctor_km_dir/keymaps/i386/qwerty"
-touch "$doctor_km_dir/keymaps/i386/qwerty/"{de,es,fr,fr-latin1,ro,sg,sg-latin1-lk450,us}.map.gz
+touch "$doctor_km_dir/keymaps/i386/qwerty/"{de,de-latin1-nodeadkeys,es,fr,fr-latin1,no,no-latin1,ro,sg,sg-latin1,us}.map.gz
 # KEYMAP:layout:keymap the fix names, none for no warning
-for doc_km_case in us:es:es us:ro:ro us:fr:fr-latin1 us:ch:sg us:kr: colemak:us: dvorak-l:us: neo:de: bone:de: koy:de: \
-  adnw:de: de_CH-latin1:ch: de:us:us; do
+for doc_km_case in us:es:es us:ro:ro us:de:de us:fr:fr-latin1 us:no:no us:ch:sg-latin1 us:kr: colemak:us: dvorak-l:us: neo:de: bone:de: \
+  koy:de: adnw:de: de_CH-latin1:ch: de:us:us; do
   IFS=: read -r doc_km_console doc_km_layout doc_km_want <<<"$doc_km_case"
   printf 'KEYMAP=%s\n' "$doc_km_console" >"$doctor_km_dir/vconsole_case.conf"
   printf 'Section "InputClass"\n  Option "XkbLayout" "%s"\nEndSection\n' "$doc_km_layout" >"$doctor_km_dir/x11_case.conf"

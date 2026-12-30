@@ -248,8 +248,10 @@ check_console_keymap() {
       done <"${KBD_MODEL_MAP:-/usr/share/systemd/kbd-model-map}"
     fi
     suggest_keymap="${suggest_keymap:-$desktop_layout}"
-    # kbd's de, fr and sg have no keys for letters such as ü and é. Their -latin1 forms do.
-    [[ -z "$(find "$keymaps_dir/" -name "$suggest_keymap-latin1.map*" -print -quit 2>/dev/null)" ]] || suggest_keymap+=-latin1
+    # kbd's de, fr and sg have no keys for letters such as ü and é. Their -latin1 forms do. Other plain forms have their
+    # letters, and AltGr+4 types $ in no as on the desktop, but not in no-latin1.
+    [[ ! "$suggest_keymap" =~ ^(de|fr|sg)$ || -z "$(find "$keymaps_dir/" -name "$suggest_keymap-latin1.map*" -print -quit 2>/dev/null)" ]] ||
+      suggest_keymap+=-latin1
     # kbd ships no keymap for some layouts (kr), so there is nothing to set.
     [[ ! -d "$keymaps_dir" || -n "$(find "$keymaps_dir/" -name "$suggest_keymap.map*" -print -quit 2>/dev/null)" ]] || return 0
     # Not localectl: even with --no-convert, set-keymap can rewrite a hand-edited 00-keyboard.conf of Xorg.
