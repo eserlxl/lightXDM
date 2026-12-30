@@ -1404,7 +1404,8 @@ check_template_syntax() {
     # Extended globs would turn a valid `if !(case ...)` into an error.
     parser=(bash)
   fi
-  if ! parse_error="$("${parser[@]}" -n -- "$template" 2>&1)"; then
+  # With -n Bash would parse the caller's BASH_ENV too and blame the template for it.
+  if ! parse_error="$(BASH_ENV="" "${parser[@]}" -n -- "$template" 2>&1)"; then
     log "Invalid $shell syntax in $template: ${parse_error//$'\n'/ }"
     return 1
   fi

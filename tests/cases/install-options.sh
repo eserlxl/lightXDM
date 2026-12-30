@@ -360,8 +360,10 @@ for syntax_session_type in x11 wayland; do
   fi
 
   # A shell runs plain text without a shebang and without extended globs, which would misread this negated subshell.
+  # The BASH_ENV of the caller has such globs and is none of the template's business.
   printf '%s\n' 'if !(case x in y) false ;; esac); then :; fi' 'exec dwm' >"$syntax_template"
-  if output="$(HOME="$syntax_home" bash -c 'source "$1/install.sh"; check_template_syntax "$2"' bash "$REPO_ROOT" "$syntax_template" 2>&1)"; then
+  printf '%s\n' 'shopt -s extglob' 'case x in @(x)) ;; esac' >"$syntax_home/bash-env"
+  if output="$(HOME="$syntax_home" bash -c 'source "$1/install.sh"; BASH_ENV="$HOME/bash-env" check_template_syntax "$2"' bash "$REPO_ROOT" "$syntax_template" 2>&1)"; then
     pass "check_template_syntax accepts a negated subshell in a $syntax_session_type template without a shebang"
   else
     fail "negated subshell in a $syntax_session_type template without a shebang ($output)"
