@@ -132,7 +132,7 @@ Takeover restores GNOME's block when needed. For a matching saved desktop it kee
 
 If you accepted the packaged file unchanged by hand, run `lightxdm-update` or `bash install.sh --update` as the owner. After either kind of merge, check the result with `lightxdm-install --doctor` or `bash install.sh --doctor`.
 
-Updates normally preserve removed or commented lines. They recognize a replacement if pacman sees an unmodified file, its checksum differs from the backup and recorded base, and the package log allows for a merge. Restoration records the new base. Restoring keyring lines requires a matching backend record and unlock enabled.
+Updates normally preserve removed or commented lines. They recognize a replacement if the file has no line of lightXDM, pacman sees an unmodified file, its checksum differs from the backup and recorded base, and the package log allows for a merge. Restoration records the new base. Restoring keyring lines requires a matching backend record and unlock enabled.
 
 The check uses pacman's log (`${PACMAN_LOG_FILE:-$(pacman-conf LogFile)}`) and the file's change time. It looks for a `.pacnew` entry since the last setup. If the log covers that period but shows none, a package transaction close to the file change suggests an ordinary upgrade.
 
@@ -327,7 +327,7 @@ Normally the template reads [session variables](#session-files-and-backups) and 
 | Shared login | The [machine login owner](#shared-login-settings) controls PAM, TTY1 and display managers. Under `/etc/lightxdm`, `owner-uid` identifies that account, `pam-keyring` records the backend, `pam-login-base` identifies the packaged login file and `disabled-display-managers` records what to restore. |
 | Repeat install or recovery | **The installer replaces edited login files.** It saves distinct later edits as `*.lightxdm-edited`, then numbered copies. |
 | [Package update](#package-updates) | The hook renews older unedited copies of bundled templates and unedited managed shell blocks. It skips launchers made from your templates. |
-| [Manual update](cli-reference.md#update) | `--update` refreshes unchanged copies, including those from your templates. It offers `*.lightxdm-new` beside edited files and **replaces entire [managed shell blocks](startx-autologin.md#zsh-and-fish-users)**. |
+| [Manual update](cli-reference.md#update) | `--update` renews unchanged copies whose text or mode differs from the current template, including copies from your templates. Beside edited files it offers `*.lightxdm-new` for template text it has yet to install or offer. It **replaces entire [managed shell blocks](startx-autologin.md#zsh-and-fish-users)** when they differ from the current blocks. |
 | [Uninstall](#uninstall) | The uninstaller restores available originals, removes files lightXDM added and [keeps your templates, settings and saved edits](#what-uninstall-keeps). |
 
 **How `--update` recognizes edits.** It compares a file with the current template, then its recorded checksum, or older bundled templates if no checksum was recorded. Reverting a recorded launcher to a different older version or removing execute permission from `~/.wayland-session` counts as an edit. Files known to have been installed and then removed stay out. The update prints a command to restore a removed file. It can still create a file that was never installed.

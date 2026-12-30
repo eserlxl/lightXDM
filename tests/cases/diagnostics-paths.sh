@@ -819,13 +819,15 @@ if [[ $EUID -ne 0 ]]; then
       chmod 755 "$dot_dir_at"
     done
   done
-  # --update of an unchanged copy (refreshed) and an edited one (template beside it), and --dotfile-updates
+  # --update of an older unchanged copy (refreshed) and an edited one (template beside it), and --dotfile-updates
   # accept and dismiss (which keep the pending copy), stop the same way in a read-only directory, in the
   # previews as in the live runs; so does --update when an unsearchable directory hides an installed
   # (recorded) entry, which is not gone.
   reset_doctor_gnome_fixture
   mkdir -p "$dot_dir"
-  cp "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$dot_dir/"
+  printf '# an older version\n' >"$dot_dir/lightxdm-gpg-agent-tty.desktop"
+  sha256sum <"$dot_dir/lightxdm-gpg-agent-tty.desktop" |
+    awk '{print $1 "  .config/autostart/lightxdm-gpg-agent-tty.desktop"}' >"$doctor_state/lightxdm/installed-dotfiles"
   for dot_dir_case in update-dry-run update-live edited-update-dry-run edited-update-live accept-dry-run accept-live \
     dismiss-dry-run dismiss-live hidden-update-dry-run hidden-update-live; do
     case "$dot_dir_case" in
@@ -858,7 +860,21 @@ if [[ $EUID -ne 0 ]]; then
       dot_guard_report+=" dir-$dot_dir_case rc=$rec_rc out=[$rec_out];"
     fi
   done
-  # ...but with that record, an entry gone from a read-only directory stays removed, as nothing is written.
+  # A copy with the current text needs no write there, but the waiting copy beside it has to go.
+  cp "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" "$dot_dir/lightxdm-gpg-agent-tty.desktop"
+  chmod 644 "$dot_dir/lightxdm-gpg-agent-tty.desktop"
+  for dot_dir_case in "waiting|1|$dot_dir_msg" "current|0|Dotfile: $dot_dir/lightxdm-gpg-agent-tty.desktop (up to date)"; do
+    [[ "$dot_dir_case" != current* ]] || rm "$dot_dir/lightxdm-gpg-agent-tty.desktop.lightxdm-new"
+    chmod 500 "$dot_dir"
+    rec_rc=0
+    rec_out="$(run_doctor_cmd --update --dry-run 2>&1)" || rec_rc=$?
+    chmod 755 "$dot_dir"
+    if [[ "$rec_rc" != "$(cut -d'|' -f2 <<<"$dot_dir_case")" || "$rec_out" != *"${dot_dir_case#*|*|}"* ]]; then
+      dot_guard_ok=0
+      dot_guard_report+=" dir-${dot_dir_case%%|*}-update-dry-run rc=$rec_rc out=[$rec_out];"
+    fi
+  done
+  # ...and with that record, an entry gone from a read-only directory stays removed, as nothing is written.
   rm -f "$dot_dir"/lightxdm-gpg-agent-tty.desktop*
   chmod 500 "$dot_dir"
   rec_rc=0
@@ -1736,8 +1752,8 @@ for miss_doc_row in state-link:gnome choices-link:gnome state-file:gnome choices
       miss_doc_want="Session template: FAIL (missing $REPO_ROOT/dotfiles/.xinitrc-mywm for de=mywm — run: $CMD_INSTALL --init-template --de mywm (add --wayland for a Wayland compositor) once the Home directory check passes)"
       ;;
     pacnew)
-      # The login now differs from both its backup and the recorded pam-login-base.
-      printf '# updated pambase\n' >>"$doctor_etc/pam.d/login"
+      # The package's newer file: no line of lightXDM, and neither its backup nor the recorded pam-login-base.
+      { cat -- "$doctor_etc/pam.d/login.lightxdm.bak" && printf '# updated pambase\n'; } >"$doctor_etc/pam.d/login"
       : >"$doctor_etc/pam.d/login.pacnew"
       miss_doc_want="PAM .pacnew: FAIL ($doctor_etc/pam.d/login appears replaced by package upgrade while $doctor_etc/pam.d/login.pacnew exists — restore with: $doctor_update_cmd once the Home directory check passes or $CMD_INSTALL --pam-only --de gnome)"
       ;;

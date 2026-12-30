@@ -8,6 +8,11 @@ log() {
   echo "=> $1" >&2
 }
 
+# Remember one change for the list that ends an update (print_install_summary). Nothing reads it in another run.
+update_note() {
+  update_changes+="${update_changes:+$'\n'}- $1"
+}
+
 # True before the first boot of this system, when its units are on the disk but none is loaded. arch-chroot shares /run
 # with the installation medium, so a / other than that of PID 1 tells as well.
 system_is_offline() {

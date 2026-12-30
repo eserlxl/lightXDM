@@ -183,6 +183,9 @@ update_install_choices_keyring() {
 # so the answer is no.
 login_file_replaced_by_package() {
   local preview="${1:-0}" backup="${LOGIN_FILE}.lightxdm.bak" sum backup_sum base="" owner qii=""
+  # A line of lightXDM in it answers without the two slow questions to pacman.
+  ! grep -Fxq -f <(printf '%s\n' "$GNOME_PAM_MARKER" "${LIGHTXDM_KEYRING_LINES[@]}") \
+    <<<"$(read_pam_file "$LOGIN_FILE" "$preview" 2>/dev/null)" || return 1
   sum="$(set -o pipefail; read_pam_file "$LOGIN_FILE" "$preview" 2>/dev/null | sha256sum)" || return 1
   backup_sum="$(set -o pipefail; read_pam_backup_file "$backup" "$preview" 2>/dev/null | sha256sum)" || return 1
   base="$(read_pam_state_file "$PAM_LOGIN_BASE_STATE" "$preview" 2>/dev/null)" || base=""

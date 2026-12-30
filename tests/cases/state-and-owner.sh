@@ -1011,6 +1011,8 @@ env HOME="$dir_sym_case/home" LOGIN_FILE="$dir_sym_case/login2" \
   bash -c 'source "$1/install.sh" && configure_gnome_session_type gnome tester' _ "$REPO_ROOT" >/dev/null 2>&1 ||
   dir_sym_report+=" [configure_gnome_session_type dangling-bak/dir-symlink run failed]"
 printf '# user custom profile\n' >"$dir_sym_case/home/.bash_profile"
+# A legacy profile has no checksum for the current template.
+sed -i '/  \.bash_profile$/d' "$dir_sym_case/home/.local/state/lightxdm/installed-dotfiles"
 ln -s "$dir_sym_case/vdir_home" "$dir_sym_case/home/.bash_profile.lightxdm-new"
 # shellcheck disable=SC2016
 env HOME="$dir_sym_case/home" bash -c 'source "$1/install.sh" && UPDATE_RUN=1 && copy_dotfiles i3' \
@@ -1645,7 +1647,9 @@ EOF
   up_real_rc=$?
   set -e
   if [[ $up_real_rc -ne 0 || "$up_real" != *"Updating with the saved choices: --de xfce --no-keyring --non-interactive"* ||
-    "$up_real" != *"- Keyring setup skipped"* || "$up_real" == *"Auto-unlock is set"* ]] ||
+    "$up_real" != *"Skipping keyring PAM configuration (--no-keyring)."* ||
+    "$up_real" != *"- Renewed $upd_priv/home/.bash_profile"* ||
+    "$up_real" == *"Changed the PAM lines"* || "$up_real" == *"Auto-unlock is set"* ]] ||
     grep -q -- 'gnome-keyring' "$STUB_LOG" ||
     grep -q -- 'gnome-keyring' "$upd_priv/home/.local/state/lightxdm/install-choices" ||
     grep -Evq -- '^-n( |$)' "$upd_priv_sudo_log" ||
@@ -1668,7 +1672,7 @@ EOF
   chmod 644 "$upd_priv_login" "$upd_priv_login.lightxdm.bak" 2>/dev/null || true
   if [[ $up_custom_rc -ne 0 || "$up_custom" != *"Updating with the saved choices: --de custom --no-packages --keyring kwallet"* ]] ||
     ! grep -Fxq "$PAM_KWALLET_AUTH" "$upd_priv_login" ||
-    [[ "$(stat -c %a -- "$upd_priv_kr" 2>/dev/null)" != 644 ]]; then
+    [[ "$(stat -c %a -- "$upd_priv_kr" 2>/dev/null)" != 644 || "$up_custom" != *"- Renewed $upd_priv_kr"* ]]; then
     upd_priv_report+=" [custom kwallet 000 state: rc=$up_custom_rc, out=$up_custom]"
   fi
   chmod 644 "$upd_priv_kr" 2>/dev/null || true
@@ -1688,6 +1692,7 @@ EOF
   chmod 644 "$upd_priv_login" "$upd_priv_login.lightxdm.bak" 2>/dev/null || true
   stock_sum="$(sha256sum <"$upd_priv/stock_login")"
   if [[ $up_merge_rc -ne 0 || "$up_merge" != *"which a .pacnew merge replaced"* ||
+    "$up_merge" != *"- Changed the PAM lines in $upd_priv_login"*"- Changed $upd_priv_gnome"* ||
     "$(cat "$upd_priv_base" 2>/dev/null)" != "${stock_sum%% *}" ]] ||
     ! grep -Fxq "$PAM_GNOME_KEYRING_AUTH" "$upd_priv_login" ||
     ! grep -Fxq '# lightXDM: GNOME on TTY1 needs a wayland session type (uninstall.sh removes this)' "$upd_priv_login"; then
@@ -3751,11 +3756,11 @@ update_launcher_summary_case() (
   local base_bin="$root/base_bin" startx_bin="$root/startx_bin" etc="$root/etc"
   local dm_dir="$root/dm" getty_dir="$root/getty.d" owner_file="$etc/lightxdm/owner-uid"
   local other_owner_file="$etc/lightxdm/other-owner-uid"
-  local tool="" tool_path="" rc=0 out=""
+  local tool="" tool_path="" rc=0 out="" diag=""
   mkdir -p "$base_bin" "$startx_bin" "$etc/pam.d" "$etc/lightxdm" "$dm_dir" "$getty_dir"
   chmod 755 "$etc/lightxdm"
 
-  for tool in awk basename bash cat chmod chown cp cut date diff dirname env find flock grep head \
+  for tool in awk basename bash cat chmod chown cmp cp cut date diff dirname env find flock grep head \
     install ln mkdir mktemp mv readlink realpath rm sed sha256sum sort tail touch tr uname wc; do
     tool_path="$(command -v "$tool" 2>/dev/null || true)"
     [[ -n "$tool_path" ]] || continue
@@ -3855,8 +3860,12 @@ EOF
         OVERRIDE_DIR="$getty_dir" \
         bash "$REPO_ROOT/install.sh" "$@" </dev/null 2>&1
     )" || rc=$?
-    # Only what the run says for itself: update_owner_question_case covers the --doctor rows at the end of an update.
+    diag="${out#*$'\n=> Checking the setup ('}"
     out="${out%%$'\n=> Checking the setup ('*}"
+    if [[ "$1" == --update && "$*" != *--dry-run* && $rc -eq 0 ]]; then
+      [[ "$diag" == *"Doctor: "* && "$out" != *"lightXDM install complete!"* && "$out" != *"Reboot or log out to test"* ]] ||
+        check_report+=" [live update summary: $out / $diag]"
+    fi
     [[ "$1" == --update || "$out" != *"will start automatically on TTY1."* ]] || check_want=1
     [[ "$(grep -cFx -- "$check_line" <<<"$out")" -eq $check_want && "$(grep -c -e --verify-session <<<"$out")" -eq $check_want ]] ||
       check_report+=" [$login_sh $* wants $check_want: $out]"
@@ -3879,8 +3888,8 @@ EOF
     [[ "$out" == *"will auto-start on TTY1"* ||
       "$out" == *"start automatically on TTY1"* ||
       "$out" == *"No need to run 'startx'."* ||
-      "$out" != *"TTY1 will keep starting ~/.wayland-session instead of startx"* ||
-      "$out" != *"Remove ~/.wayland-session, or make it non-executable (chmod -x ~/.wayland-session), to start i3 on TTY1"* ]]; then
+      "$out" != *"Nothing changed."* ||
+      "$out" != *"is executable, so TTY1 starts it instead of startx; --update leaves it alone"* ]]; then
     echo "shadow_x11 update summary mismatch (rc=$rc, out=$out)"
     return 1
   fi
@@ -3903,7 +3912,8 @@ EOF
     [[ $he_waits -eq 1 ]] || sed -i '/^    # The graphics driver can load later/,/^$/d' "$he/.bash_profile"
     run_uls "$he" "$he/.config" "$he/.local/state" "$with_startx" "$owner_file" /bin/bash --update
     if [[ $rc -ne 0 || "$out" == *"will auto-start on TTY1"* ||
-      "$out" != *"TTY1 will keep starting ~/.wayland-session instead of startx"* ]] ||
+      "$out" != *"Nothing changed."* ||
+      "$out" != *"is executable, so TTY1 starts it instead of startx; --update leaves it alone"* ]] ||
       ! grep -qxF -- "$path_line" "$he/.bash_profile" ||
       [[ "$(grep -c 'waits up to 5 s for a graphics device' "$he/.bash_profile")" != "$he_waits" ]]; then
       echo "shadow_x11_edited update summary mismatch (waits=$he_waits, rc=$rc, out=$out)"
@@ -3922,10 +3932,9 @@ EOF
     return 1
   fi
 
-  # 3. Healthy X11 update retains its existing wording.
+  # 3. A healthy X11 update has no changes to report.
   run_uls "$h" "$h/.config" "$h/.local/state" "$with_startx" "$owner_file" /bin/bash --update
-  if [[ $rc -ne 0 || "$out" != *"- i3 will auto-start on TTY1 for testuser"* ||
-    "$out" != *"No need to run 'startx'."* ]]; then
+  if [[ $rc -ne 0 || "$out" != *"Nothing changed."* ]]; then
     echo "healthy X11 update summary changed (rc=$rc, out=$out)"
     return 1
   fi
@@ -3934,9 +3943,7 @@ EOF
   mkdir -m 755 -- "$h/.wayland-session"
   run_uls "$h" "$h/.config" "$h/.local/state" "$with_startx" "$owner_file" /bin/bash --update
   if [[ $rc -ne 0 || ! -d "$h/.wayland-session" ||
-    "$out" != *"- i3 will auto-start on TTY1 for testuser"* ||
-    "$out" != *"No need to run 'startx'."* ||
-    "$out" == *"instead of startx"* ]]; then
+    "$out" != *"Nothing changed."* || "$out" == *"instead of startx"* ]]; then
     echo "executable directory on X11 update misreported (rc=$rc, out=$out)"
     return 1
   fi
@@ -3958,7 +3965,9 @@ EOF
         printf '%s\n' "$SHELL_HOOK_END"; } >"$hook_file"
     fi
     run_uls "$h" "$h/.config" "$h/.local/state" "$with_startx" "$owner_file" "/usr/bin/$hook_shell" --update
-    if [[ $rc -ne 0 || "$out" != *"- i3 will auto-start on TTY1 for testuser"* ]]; then
+    local hook_summary="Nothing changed."
+    [[ "$hook_shell" == bash ]] || hook_summary="- Renewed $hook_file"
+    if [[ $rc -ne 0 || "$out" != *"$hook_summary"* ]]; then
       echo "healthy X11 update summary changed for $hook_shell (rc=$rc, out=$out)"
       return 1
     fi
@@ -3969,15 +3978,15 @@ EOF
       if [[ $rc -ne 0 || -e "$h/.xinitrc" ||
         "$out" == *"will auto-start on TTY1"* ||
         "$out" == *"start automatically on TTY1"* ||
-        "$out" != *"i3 will not auto-start on TTY1 for testuser because ~/.xinitrc is missing (--update leaves it out)"* ||
-        "$out" != *"Restore ~/.xinitrc with '$CMD_INSTALL --recover' to start i3 on TTY1"* ]]; then
+        "$out" != *".xinitrc is gone, so --update leaves it out"* ||
+        "$out" != *"Nothing changed."* ]]; then
         echo "removed X11 launcher update misreported for $hook_link $hook_shell (rc=$rc, out=$out)"
         return 1
       fi
     done
     XINITRC="$root/removed-xinitrc" run_uls "$h" "$h/.config" "$h/.local/state" "$with_startx" "$owner_file" \
       "/usr/bin/$hook_shell" --update
-    if [[ $rc -ne 0 || "$out" != *"- i3 will auto-start on TTY1 for testuser"* || "$out" == *"because ~/.xinitrc is missing"* ]]; then
+    if [[ $rc -ne 0 || "$out" != *"Nothing changed."* ]]; then
       echo "X11 launcher moved to XINITRC misreported for $hook_shell (rc=$rc, out=$out)"
       return 1
     fi
@@ -3989,7 +3998,7 @@ EOF
   # 4c. --update keeps a ~/.bash_profile of the user's own. One whose start block never runs what starts the saved desktop
   # gets no promise, neither from the owner nor for a second account; one that runs it does. Without ~/.xinitrc, only a
   # login file that names another one keeps its promise.
-  local own_owner="" own_command="" own_want=""
+  local own_owner="" own_command=""
   mv -- "$h/.bash_profile" "$root/kept-bash-profile"
   mv -- "$h/.xinitrc" "$root/removed-xinitrc"
   # shellcheck disable=SC2016 # the literal line of the user
@@ -3998,9 +4007,7 @@ EOF
     'export XINITRC="$HOME/.config/x11/xinitrc" && exec startx'; do
     printf '[[ -z $DISPLAY && $XDG_VTNR -eq 1 ]] && %s\n' "$own_command" >"$h/.bash_profile"
     run_uls "$h" "$h/.config" "$h/.local/state" "$with_startx" "$owner_file" /bin/bash --update
-    own_want="- i3 will auto-start on TTY1 for testuser"
-    [[ "$own_command" == *x11/xinitrc* ]] || own_want="- i3 will not auto-start on TTY1 for testuser because ~/.xinitrc is missing"
-    if [[ $rc -ne 0 || "$out" != *"$own_want"* ]]; then
+    if [[ $rc -ne 0 || "$out" != *"Nothing changed."* || -e "$h/.xinitrc" ]]; then
       echo "own Bash start line '$own_command' without ~/.xinitrc misreported by an update (rc=$rc, out=$out)"
       return 1
     fi
@@ -4014,9 +4021,7 @@ EOF
       run_uls "$h" "$h/.config" "$h/.local/state" "$with_startx" "$own_owner" /bin/bash --update
       if [[ $rc -ne 0 || "$(<"$h/.bash_profile")" != *"exec $own_command" ]] ||
         [[ "$own_command" != *wayland-session && "$out" == *"your own start block"* ]] ||
-        [[ "$own_command" != *wayland-session && "$own_owner" == "$owner_file" && "$out" != *"- i3 will auto-start on TTY1 for testuser"* ]] ||
-        [[ "$own_command" == *wayland-session && ( "$out" == *"auto-start on TTY1 for"* || "$out" == *"start automatically on TTY1"* ||
-          "$out" != *"/bin/bash — configured (~/.bash_profile) — your own start block there never runs startx, which starts i3; restore lightXDM's with: $CMD_INSTALL --recover (it keeps the present file beside the new one)"* ) ]]; then
+        [[ "$out" != *"Nothing changed."* ]]; then
         echo "own Bash start line '$own_command' misreported by an update (owner file $own_owner, rc=$rc, out=$out)"
         return 1
       fi
@@ -4031,21 +4036,16 @@ EOF
   run_uls "$w" "$w/.config" "$w/.local/state" "$with_startx" "$owner_file" /bin/bash \
     --de plasma --no-packages --no-keyring
   [[ $rc -eq 0 ]] || { echo "wayland_upd seed failed (rc=$rc, out=$out)"; return 1; }
-  # Healthy Wayland update first retains existing wording.
+  # A healthy Wayland update has no changes to report.
   run_uls "$w" "$w/.config" "$w/.local/state" "$with_startx" "$owner_file" /bin/bash --update
-  if [[ $rc -ne 0 || "$out" != *"- plasma will auto-start on TTY1 for testuser"* ||
-    "$out" != *"your desktop environment will start automatically on TTY1."* ||
-    "$out" == *"No need to run 'startx'."* ]]; then
+  if [[ $rc -ne 0 || "$out" != *"Nothing changed."* ]]; then
     echo "healthy Wayland update summary changed (rc=$rc, out=$out)"
     return 1
   fi
   chmod -x -- "$w/.wayland-session"
   run_uls "$w" "$w/.config" "$w/.local/state" "$with_startx" "$owner_file" /bin/bash --update
-  if [[ $rc -ne 0 || -x "$w/.wayland-session" || ! -f "$w/.wayland-session.lightxdm-new" ||
-    "$out" == *"- plasma will auto-start on TTY1"* ||
-    "$out" == *"start automatically on TTY1"* ||
-    "$out" != *"TTY1 will fall back to startx instead of ~/.wayland-session because ~/.wayland-session is not executable"* ||
-    "$out" != *"chmod +x ~/.wayland-session"* ]]; then
+  if [[ $rc -ne 0 || -x "$w/.wayland-session" || -e "$w/.wayland-session.lightxdm-new" ||
+    "$out" != *"Nothing changed."* ]]; then
     echo "disabled Wayland update with startx mismatch (rc=$rc, out=$out)"
     return 1
   fi
@@ -4058,9 +4058,7 @@ EOF
   if [[ $rc -ne 0 || -x "$w/.wayland-session" ||
     "$out" == *"- plasma will auto-start on TTY1"* ||
     "$out" == *"start automatically on TTY1"* ||
-    "$out" == *"fall back to startx"* ||
-    "$out" != *"No TTY1 desktop launcher is available (~/.wayland-session is not executable and startx is not on PATH"* ||
-    "$out" != *"chmod +x ~/.wayland-session"* || -e "$w/.bash_profile.lightxdm-new" ]]; then
+    "$out" != *"Nothing changed."* || -e "$w/.bash_profile.lightxdm-new" ]]; then
     echo "disabled Wayland update without startx mismatch (rc=$rc, out=$out)"
     return 1
   fi
@@ -4077,8 +4075,8 @@ EOF
   if [[ $rc -ne 0 || ! -d "$wdir/.wayland-session" ||
     "$out" == *"- plasma will auto-start on TTY1"* ||
     "$out" == *"start automatically on TTY1"* ||
-    "$out" != *"No TTY1 desktop launcher is available (~/.wayland-session is not a regular file"* ||
-    "$out" != *"Move ~/.wayland-session aside, then run"* ]]; then
+    "$out" != *".wayland-session is not a regular file, so --update leaves it alone"* ||
+    "$out" != *"Nothing changed."* ]]; then
     echo "executable directory on Wayland update misreported (rc=$rc, out=$out)"
     return 1
   fi
@@ -4094,19 +4092,20 @@ EOF
   if [[ $rc -ne 0 || -e "$wrm/.wayland-session" ||
     "$out" == *"- plasma will auto-start on TTY1"* ||
     "$out" == *"start automatically on TTY1"* ||
-    "$out" != *"TTY1 will fall back to startx instead of ~/.wayland-session because ~/.wayland-session is missing (--update leaves it out)"* ||
-    "$out" != *"Restore ~/.wayland-session with"* ]]; then
+    "$out" != *".wayland-session is gone, so --update leaves it out"* ||
+    "$out" != *"Nothing changed."* ]]; then
     echo "removed Wayland launcher update misreported (rc=$rc, out=$out)"
     return 1
   fi
 
   # 8. Update summary reports the update phase before pending-file review (--update --dotfile-updates accept).
+  cp -- "$REPO_ROOT/dotfiles/.wayland-session-plasma" "$w/.wayland-session.lightxdm-new"
   run_uls "$w" "$w/.config" "$w/.local/state" "$base_bin" "$owner_file" /bin/bash \
     --update --dotfile-updates accept
   local summary_pos="${out%%Adopted *}"
   if [[ $rc -ne 0 || ! -x "$w/.wayland-session" || -e "$w/.wayland-session.lightxdm-new" ||
     "$out" != *"Adopted $w/.wayland-session.lightxdm-new -> $w/.wayland-session (mode 755)."* ||
-    "$summary_pos" != *"No TTY1 desktop launcher is available"* ||
+    "$summary_pos" != *"Nothing changed."* ||
     "$summary_pos" == *"- plasma will auto-start on TTY1"* ]]; then
     echo "update + --dotfile-updates accept order/summary mismatch (rc=$rc, out=$out)"
     return 1
@@ -4116,7 +4115,7 @@ EOF
   printf '#!/bin/bash\nexec custom-wayland\n' >"$h/.wayland-session"
   chmod 755 "$h/.wayland-session"
   run_uls "$h" "$h/.config" "$h/.local/state" "$with_startx" "$other_owner_file" /bin/bash --update
-  if [[ $rc -ne 0 || "$out" != *"Configured the i3 home files for testuser."* ||
+  if [[ $rc -ne 0 || "$out" != *"Nothing changed."* ||
     "$out" == *"lightXDM install complete!"* ]]; then
     echo "home-only shadowed X11 update changed (rc=$rc, out=$out)"
     return 1
@@ -4126,14 +4125,14 @@ EOF
   : >"$h/.config/lightxdm/no-autostart"
   run_uls "$h" "$h/.config" "$h/.local/state" "$with_startx" "$owner_file" /bin/bash --update
   rm -f -- "$h/.config/lightxdm/no-autostart"
-  if [[ $rc -ne 0 || "$out" != *"Desktop auto-start on TTY1 stays paused because ~/.config/lightxdm/no-autostart exists"* ||
+  if [[ $rc -ne 0 || "$diag" != *"~/.config/lightxdm/no-autostart disables TTY1 auto-start"* || "$out" != *"Nothing changed."* ||
     "$out" == *"TTY1 will keep starting ~/.wayland-session"* ]]; then
     echo "paused shadowed X11 update changed (rc=$rc, out=$out)"
     return 1
   fi
 
   run_uls "$h" "$h/.config" "$h/.local/state" "$with_startx" "$owner_file" /bin/zsh --update
-  if [[ $rc -ne 0 || "$out" != *"- i3 is configured in ~/.xinitrc for testuser (auto-start requires ~/.zprofile)"* ||
+  if [[ $rc -ne 0 || "$out" != *"Add the TTY1 auto-start block to ~/.zprofile"* || "$out" != *"Nothing changed."* ||
     "$out" == *"TTY1 will keep starting ~/.wayland-session"* ]]; then
     echo "non-bash missing-hook shadowed X11 update changed (rc=$rc, out=$out)"
     return 1
@@ -4148,7 +4147,7 @@ EOF
   printf '#!/bin/bash\nexec custom-wayland\n' >"$hamb/.wayland-session"
   chmod 755 "$hamb/.wayland-session"
   run_uls "$hamb" "$hamb/.config" "$hamb/.local/state" "$with_startx" "$owner_file" /bin/bash --update
-  if [[ $rc -ne 0 || "$out" != *"ambiguous TTY1 trigger"* ||
+  if [[ $rc -ne 0 || "$diag" != *"ambiguous TTY1 trigger"* || "$out" != *"Nothing changed."* ||
     "$out" == *"TTY1 will keep starting ~/.wayland-session"* ]]; then
     echo "ambiguous-hook shadowed X11 update changed (rc=$rc, out=$out)"
     return 1
@@ -4170,8 +4169,7 @@ EOF
   printf '#!/bin/bash\nexec custom-wayland\n' >"$hcust/.wayland-session"
   chmod 755 "$hcust/.wayland-session"
   run_uls "$hcust" "$hcust/.config" "$hcust/.local/state" "$with_startx" "$owner_file" /bin/bash --update
-  if [[ $rc -ne 0 || "$out" != *"- i3 will auto-start on TTY1 for testuser"* ||
-    "$out" != *"No need to run 'startx'."* ||
+  if [[ $rc -ne 0 || "$out" != *"Nothing changed."* ||
     "$out" == *"TTY1 will keep starting ~/.wayland-session"* ]]; then
     echo "custom Bash hook shadowed X11 update changed (rc=$rc, out=$out)"
     return 1
@@ -4188,8 +4186,7 @@ EOF
   printf '#!/bin/bash\nexec custom-wayland\n' >"$hzsh/.wayland-session"
   chmod 755 "$hzsh/.wayland-session"
   run_uls "$hzsh" "$hzsh/.config" "$hzsh/.local/state" "$with_startx" "$owner_file" /bin/zsh --update
-  if [[ $rc -ne 0 || "$out" != *"- i3 will auto-start on TTY1 for testuser"* ||
-    "$out" != *"No need to run 'startx'."* ||
+  if [[ $rc -ne 0 || "$out" != *"Nothing changed."* ||
     "$out" == *"TTY1 will keep starting ~/.wayland-session"* ]]; then
     echo "zsh custom hook shadowed X11 update changed (rc=$rc, out=$out)"
     return 1
@@ -4204,23 +4201,23 @@ EOF
   chmod 755 "$hzsh_m/.wayland-session"
   run_uls "$hzsh_m" "$hzsh_m/.config" "$hzsh_m/.local/state" "$with_startx" "$owner_file" /bin/zsh --update
   if [[ $rc -ne 0 || "$out" == *"will auto-start on TTY1"* ||
-    "$out" != *"TTY1 will keep starting ~/.wayland-session instead of startx"* ]]; then
+    "$out" != *"Nothing changed."* ||
+      "$out" != *"is executable, so TTY1 starts it instead of startx; --update leaves it alone"* ]]; then
     echo "zsh managed hook shadowed X11 update misreported (rc=$rc, out=$out)"
     return 1
   fi
 
-  # 11. Home-only runs (another owner, or an update without an owner record) end with why no desktop will start and with
-  # what is missing for the screen lock, and with nothing else: no other line, no reboot, no "install complete!".
+  # 11. A home-only install keeps its text. The update reports changes and leaves setup checks to doctor.
   local ho="$root/home_only" ho_own ho_what ho_cmd ho_tail lock_doc="$REPO_ROOT/docs/installation.md"
   local ho_done=$'\nConfigured the i3 home files for testuser.'
-  local ho_pause="Desktop auto-start on TTY1 stays paused because ~/.config/lightxdm/no-autostart exists. Run '"
+  local ho_noop="Nothing changed."
   mkdir -p "$ho/.config/lightxdm" "$ho/.local/state"
   run_uls "$ho" "$ho/.config" "$ho/.local/state" "$with_startx" "$other_owner_file" /bin/bash \
     --de i3 --no-packages --no-keyring
   [[ $rc -eq 0 && "$out" == *"$ho_done" ]] || { echo "home-only install changed (rc=$rc, out=$out)"; return 1; }
   for ho_own in "$other_owner_file" "$root/no-owner-record"; do
     run_uls "$ho" "$ho/.config" "$ho/.local/state" "$with_startx" "$ho_own" /bin/bash --update
-    [[ $rc -eq 0 && "$out" == *"$ho_done" ]] ||
+    [[ $rc -eq 0 && "$out" == *"$ho_noop" ]] ||
       { echo "clean home-only update changed ($ho_own, rc=$rc, out=$out)"; return 1; }
 
     for ho_what in file directory; do
@@ -4232,7 +4229,7 @@ EOF
         printf -v ho_cmd 'mv -- %q %q' "$ho/.config/lightxdm/no-autostart" "$ho/.config/lightxdm/no-autostart.lightxdm-moved"
       fi
       run_uls "$ho" "$ho/.config" "$ho/.local/state" "$with_startx" "$ho_own" /bin/bash --update
-      [[ $rc -eq 0 && "$out" == *"$ho_done"$'\n'"$ho_pause$ho_cmd' to start i3 automatically at the next TTY1 login." ]] ||
+      [[ $rc -eq 0 && "$out" == *"$ho_noop" && "$diag" == *"$ho_cmd"* ]] ||
         { echo "paused home-only update ($ho_own, $ho_what, rc=$rc, out=$out)"; return 1; }
       HOME="$ho" bash -c "$ho_cmd" && [[ ! -e "$ho/.config/lightxdm/no-autostart" ]] ||
         { echo "the printed command left the pause marker ($ho_what): $ho_cmd"; return 1; }
@@ -4244,20 +4241,18 @@ EOF
     cp -- "$ho/.bash_profile" "$root/home_only.bash_profile"
     printf 'eval "startx"\n' >"$ho/.bash_profile"
     run_uls "$ho" "$ho/.config" "$ho/.local/state" "$with_startx" "$ho_own" /bin/bash --update
-    ho_tail="/bin/bash — ambiguous TTY1 trigger — inspect the profile (~/.bash_profile)"
-    [[ $rc -eq 0 && "$out" == *"$ho_done"$'\n'"$ho_tail" ]] ||
+    [[ $rc -eq 0 && "$out" == *"$ho_noop" && "$diag" == *"ambiguous TTY1 trigger in ~/.bash_profile"* ]] ||
       { echo "home-only update with an unclear ~/.bash_profile ($ho_own, rc=$rc, out=$out)"; return 1; }
     cp -- "$root/home_only.bash_profile" "$ho/.bash_profile"
     printf 'eval "startx"\n' >"$ho/.zprofile"
     run_uls "$ho" "$ho/.config" "$ho/.local/state" "$with_startx" "$ho_own" /bin/zsh --update
-    ho_tail="/bin/zsh — ambiguous TTY1 trigger — inspect the profile (~/.zprofile)"
-    [[ $rc -eq 0 && "$out" == *"$ho_done"$'\n'"$ho_tail" ]] ||
+    [[ $rc -eq 0 && "$out" == *"$ho_noop" && "$diag" == *"ambiguous TTY1 trigger in ~/.zprofile"* ]] ||
       { echo "home-only update with an unclear ~/.zprofile ($ho_own, rc=$rc, out=$out)"; return 1; }
 
     # Without a start block of zsh the pause is not what stops the desktop; the warning came before the summary.
     rm -f -- "$ho/.zprofile"
     run_uls "$ho" "$ho/.config" "$ho/.local/state" "$with_startx" "$ho_own" /bin/zsh --update
-    [[ $rc -eq 0 && "$out" == *"Add the TTY1 auto-start block to ~/.zprofile"* && "$out" == *"$ho_done" ]] ||
+    [[ $rc -eq 0 && "$out" == *"Add the TTY1 auto-start block to ~/.zprofile"* && "$out" == *"$ho_noop" ]] ||
       { echo "home-only update without a zsh start block ($ho_own, rc=$rc, out=$out)"; return 1; }
     rm -f -- "$ho/.config/lightxdm/no-autostart"
 
@@ -4265,7 +4260,7 @@ EOF
     chmod +x "$root/light-locker"
     LIGHT_LOCKER_BIN="$root/light-locker" \
       run_uls "$ho" "$ho/.config" "$ho/.local/state" "$with_startx" "$ho_own" /bin/bash --update
-    [[ $rc -eq 0 && "$out" == *"$ho_done"$'\n=> WARNING: light-locker locks the screen only under LightDM'* ]] ||
+    [[ $rc -eq 0 && "$out" == *"$ho_noop" ]] ||
       { echo "home-only update with light-locker ($ho_own, rc=$rc, out=$out)"; return 1; }
   done
 
@@ -4281,14 +4276,14 @@ EOF
     --de gnome --no-packages --no-keyring --dry-run
   [[ $rc -eq 0 && "$out" == *"$ho_gnome"* ]] || { echo "home-only GNOME preview (rc=$rc, out=$out)"; return 1; }
   run_uls "$hog" "$hog/.config" "$hog/.local/state" "$with_startx" "$root/no-owner-record" /bin/bash --update
-  [[ $rc -eq 0 && "$out" == *"$ho_done=> $ho_gnome"$'\n'"$ho_tail" ]] ||
+  [[ $rc -eq 0 && "$out" == *"$ho_noop" ]] ||
     { echo "GNOME update without an owner record (rc=$rc, out=$out)"; return 1; }
   # A block for this account, as an older setup without an owner record has, starts GNOME.
   cp -- "$etc/pam.d/login" "$root/home_only.login"
   env GNOME_SESSION_TYPE_DEST="$etc/lightxdm/gnome-session-type.conf" \
     bash -c 'source "$1/install.sh"; gnome_session_type_block testuser' _ "$REPO_ROOT" >>"$etc/pam.d/login"
   run_uls "$hog" "$hog/.config" "$hog/.local/state" "$with_startx" "$root/no-owner-record" /bin/bash --update
-  [[ $rc -eq 0 && "$out" == *"$ho_done$ho_tail" ]] || { echo "GNOME update with a block of its own (rc=$rc, out=$out)"; return 1; }
+  [[ $rc -eq 0 && "$out" == *"$ho_noop" ]] || { echo "GNOME update with a block of its own (rc=$rc, out=$out)"; return 1; }
   cp -- "$root/home_only.login" "$etc/pam.d/login"
 
   # 12. An owner's install that is paused or cannot read the login file does not send anyone to a desktop that will not start.
@@ -4345,13 +4340,13 @@ exec "$base_bin/mv" "\$@"
 EOF
   chmod +x "$ps_fail/mv"
   REPO_ROOT="$ps_repo" preset_update "$ps_fail:$with_startx" "$owner_file" && cmp -s -- "$ps_old" "$start" &&
-    [[ "$out" == *"WARNING: Could not renew $start"* && "$out" == *"- i3 will auto-start on TTY1 for testuser"* ]] ||
+    [[ "$out" == *"WARNING: Could not renew $start"* && "$out" == *"Nothing changed."* ]] ||
     { ps_bad "failed publish"; return 1; }
 
   # The old file stays complete for a login that is reading it.
   ln -- "$start" "$root/tty1-login.open"
   REPO_ROOT="$ps_repo" preset_update "$with_startx" "$owner_file" && cmp -s -- "$ps_new" "$start" && cmp -s -- "$ps_old" "$root/tty1-login.open" &&
-    [[ "$out" == *"Renewed the TTY1 start script $start (picture tux)."* && "$(stat -c %a -- "$start")" == 755 ]] ||
+    [[ "$out" == *"Renewed the TTY1 start script $start (picture tux)."*"- Renewed $start"* && "$(stat -c %a -- "$start")" == 755 ]] ||
     { ps_bad "stale script"; return 1; }
   for ps_item in "" --dry-run; do
     preset_update "$with_startx" "$owner_file" ${ps_item:+"$ps_item"} && cmp -s -- "$ps_new" "$start" &&
@@ -4402,9 +4397,9 @@ EOF
   [[ -z "$check_report" ]] || { echo "line that names --verify-session:$check_report"; return 1; }
 )
 if [[ $EUID -eq 0 ]]; then
-  skip "install.sh --update summary reflects retained TTY1 launcher (running as root)"
+  skip "install.sh live update summary (running as root)"
 elif uls_out="$(update_launcher_summary_case 2>&1)"; then
-  pass "install.sh --update summary reflects retained TTY1 launcher, disabled Wayland fallback/absence, directory exclusion, precedence, Bash-hook scope, what a home-only run says at its end, and the renewed start script of a preset user, and names --verify-session only where the desktop will start"
+  pass "install.sh reports update changes for owners and home-only accounts, keeps launcher safeguards and reserves first-install advice for installs"
 else
   fail "install.sh --update launcher summary: $uls_out"
 fi

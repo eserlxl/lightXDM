@@ -1412,6 +1412,10 @@ warn_gnome_needs_owner() {
 # Print the post-install completion summary, screen-lock and console-keymap warnings, reading install_main's
 # and main's locals through dynamic scope. Declares only scratch locals.
 print_install_summary() {
+  if [[ "${UPDATE_RUN:-0}" == 1 ]]; then
+    printf '%s\n' "${update_changes:-Nothing changed.}"
+    return 0
+  fi
   local unlock_summary="Auto-unlock is set"
   local test_summary="Reboot or log out to test"
   local test_summary_after_then="reboot or log out to test"
@@ -1503,93 +1507,9 @@ lightXDM install complete!
 Your login shell ($login_shell) does not read ~/.bash_profile, so $de will not auto-start on TTY1 until you add the auto-start block to $shell_profile (or run '$manual_start' manually).
 EOF
   else
-    local managed_update=0 effective_launcher="" wl_session="$HOME/.wayland-session"
-    local bash_profile="$HOME/.bash_profile" shipped_bash_profile="$SCRIPT_DIR/dotfiles/.bash_profile"
-    local bash_profile_text="" shipped_bash_profile_text="" verify_hint=""
-    [[ "${UPDATE_RUN:-0}" == 1 ]] ||
-      verify_hint=$'\n'"After that login, check the session from a terminal in the desktop: $(script_cmd install.sh) --verify-session"
-    # The part of the start block that chooses the launcher stands between _lightxdm_record_attempt and the unset behind it
-    # and is the same since v1.2.0. The user's lines around the block keep the prediction; an edit inside keeps the plain wording.
-    if [[ "${UPDATE_RUN:-0}" == 1 && "$login_shell" == *bash && "$SHELL_HOOK_STATUS_STATE" == @(configured|custom) &&
-      -f "$bash_profile" && -r "$bash_profile" &&
-      -f "$shipped_bash_profile" && -r "$shipped_bash_profile" ]] &&
-      bash_profile_text=$'\n'"$(<"$bash_profile")"$'\n' &&
-      shipped_bash_profile_text="$(<"$shipped_bash_profile")" &&
-      shipped_bash_profile_text="${shipped_bash_profile_text#*$'\n)\n'}" &&
-      shipped_bash_profile_text="${shipped_bash_profile_text%$'\n'unset -f _lightxdm_record_attempt$'\n'*}" &&
-      [[ -n "$shipped_bash_profile_text" && "$bash_profile_text" == *$'\n'"$shipped_bash_profile_text"$'\n'* ]]; then
-      managed_update=1
-    fi
-    # lightXDM's zsh and fish blocks choose the launcher in the same order.
-    [[ "${UPDATE_RUN:-0}" != 1 || "$SHELL_HOOK_STATUS_STATE" != managed ]] || managed_update=1
-    if [[ $managed_update -eq 1 ]]; then
-      if [[ -f "$wl_session" && -x "$wl_session" ]]; then
-        effective_launcher="wayland"
-      elif session_command_exists startx; then
-        effective_launcher="x11"
-      else
-        effective_launcher="none"
-      fi
-    fi
-
-    if [[ $managed_update -eq 1 && $is_wayland -eq 0 && "$effective_launcher" == wayland ]]; then
-      cat <<EOF
-
-lightXDM install complete!
-- $de is configured in ~/$session_dotfile for $real_user
-- $unlock_summary
-- TTY1 will keep starting ~/.wayland-session instead of startx because ~/.wayland-session is executable (--update leaves it alone)
-
-Remove ~/.wayland-session, or make it non-executable (chmod -x ~/.wayland-session), to start $de on TTY1, then $test_summary_after_then.
-EOF
-    elif [[ $managed_update -eq 1 && $is_wayland -eq 1 && "$effective_launcher" != wayland ]]; then
-      local wl_reason="is missing" wl_update_note="--update leaves it out" wl_remedy=""
-      wl_remedy="Restore ~/.wayland-session with '$(script_cmd install.sh) --recover'"
-      if [[ -f "$wl_session" ]]; then
-        wl_reason="is not executable"
-        wl_update_note="--update leaves it alone"
-        wl_remedy="Run 'chmod +x ~/.wayland-session'"
-      elif [[ -L "$wl_session" ]]; then
-        wl_reason="is not a regular executable file"
-        wl_update_note="--update leaves it alone"
-      elif [[ -e "$wl_session" ]]; then
-        wl_reason="is not a regular file"
-        wl_update_note="--update leaves it alone"
-        wl_remedy="Move ~/.wayland-session aside, then run '$(script_cmd install.sh) --recover'"
-      fi
-      if [[ "$effective_launcher" == x11 ]]; then
-        cat <<EOF
-
-lightXDM install complete!
-- $de will not auto-start from ~/.wayland-session for $real_user
-- $unlock_summary
-- TTY1 will fall back to startx instead of ~/.wayland-session because ~/.wayland-session $wl_reason ($wl_update_note)
-
-$wl_remedy to start $de on TTY1, then $test_summary_after_then.
-EOF
-      else
-        cat <<EOF
-
-lightXDM install complete!
-- $de will not auto-start from ~/.wayland-session for $real_user
-- $unlock_summary
-- No TTY1 desktop launcher is available (~/.wayland-session $wl_reason and startx is not on PATH; $wl_update_note)
-
-$wl_remedy to start $de on TTY1, then $test_summary_after_then.
-EOF
-      fi
-    # startx runs the file that XINITRC names, where there is one, and the user's login file can name another.
-    elif [[ "${UPDATE_RUN:-0}" == 1 && $is_wayland -eq 0 && ! -e "$HOME/.xinitrc" && ! -f "${XINITRC:-}" ]] &&
-      ! grep -Eqs "(startx|xinit)[[:blank:]]+[\\\"'\$~/.]|XINITRC[=[:blank:]]" "$SHELL_HOOK_STATUS_PATH"; then
-      cat <<EOF
-
-lightXDM install complete!
-- $de will not auto-start on TTY1 for $real_user because ~/.xinitrc is missing (--update leaves it out)
-- $unlock_summary
-
-Restore ~/.xinitrc with '$(script_cmd install.sh) --recover' to start $de on TTY1, then $test_summary_after_then.
-EOF
-    elif [[ $is_wayland -eq 1 ]]; then
+    local verify_hint
+    verify_hint=$'\n'"After that login, check the session from a terminal in the desktop: $(script_cmd install.sh) --verify-session"
+    if [[ $is_wayland -eq 1 ]]; then
       cat <<EOF
 
 lightXDM install complete!
@@ -1626,7 +1546,7 @@ EOF
   # Not autologin_active: only the keyring step sets it, and a run with --no-keyring skips that step.
   local keymap_note="" autologin_note="" session_type=x11
   [[ $is_wayland -eq 0 ]] || session_type=wayland
-  if [[ "${UPDATE_RUN:-0}" != 1 && "$install_login" != --autologin ]] &&
+  if [[ "$install_login" != --autologin ]] &&
     ! check_console_keymap keymap_note "$de" "$session_type" && ! check_active_autologin_dropin autologin_note; then
     log "WARNING: You type the password on TTY1 with the console keymap: $keymap_note"
   fi
@@ -1788,6 +1708,10 @@ apply_install() {
     fi
   fi
   if [[ $shared_login -eq 1 ]]; then
+    # The PAM steps put a changed file in place by a rename, some of them in a subshell that can leave no note.
+    local login_stamp gnome_stamp
+    login_stamp="$(stat -Lc %i-%y -- "$LOGIN_FILE" 2>/dev/null || :)"
+    gnome_stamp="$(stat -Lc %i-%y -- "$GNOME_SESSION_TYPE_DEST" 2>/dev/null || :)"
     if [[ "$install_login" == --password-login ]]; then
       install_step="configure_password_login"
       configure_password_login "$de" "$real_user" "$keyring" "$no_keyring" 0 "$picture" || exit 1
@@ -1802,6 +1726,8 @@ apply_install() {
     install_step="configure_gnome_session_type"
     configure_gnome_session_type "$de" "$real_user"
     completed_steps+=("$install_step")
+    [[ "$login_stamp" == "$(stat -Lc %i-%y -- "$LOGIN_FILE" 2>/dev/null)" ]] || update_note "Changed the PAM lines in $LOGIN_FILE"
+    [[ "$gnome_stamp" == "$(stat -Lc %i-%y -- "$GNOME_SESSION_TYPE_DEST" 2>/dev/null)" ]] || update_note "Changed $GNOME_SESSION_TYPE_DEST"
     install_step="disable_display_managers"
     disable_display_managers
     completed_steps+=("$install_step")
@@ -1816,7 +1742,12 @@ apply_install() {
       source "$1/enable-autologin.sh" && refresh_tty1_login --preview
     ' bash "$SCRIPT_DIR")" ]]; then
       install_step="refresh_tty1_login"
-      if _login_mode_sudo_script -c 'source "$1/enable-autologin.sh" && refresh_tty1_login' bash "$SCRIPT_DIR"; then
+      local tty1_renewal
+      if tty1_renewal="$(_login_mode_sudo_script -c 'source "$1/enable-autologin.sh" && refresh_tty1_login' bash "$SCRIPT_DIR")"; then
+        if [[ -n "$tty1_renewal" ]]; then
+          printf '%s\n' "$tty1_renewal"
+          update_note "Renewed ${MACHINE_OWNER_FILE%/*}/tty1-login"
+        fi
         completed_steps+=("$install_step")
       else
         log "WARNING: Could not renew ${MACHINE_OWNER_FILE%/*}/tty1-login; TTY1 keeps using the older one. Run the update again to retry."
@@ -2556,6 +2487,7 @@ install_main() {
         run_guided_wizard "$dry_run"
         return
       fi
+      local update_changes=""
       if [[ $update -eq 1 ]]; then
         ask_update_owner || return 1
         if [[ $shared_login -eq 1 && $dry_run -eq 0 && $sudo_ready -eq 0 ]] && {
@@ -2604,7 +2536,7 @@ install_main() {
         return "$update_status"
       fi
       if [[ $dry_run -eq 1 ]]; then
-        printf 'Dotfile updates (--dotfile-updates %s; dry run): files marked "stays: your own edits" above would join this review once written.\n' "$update_dotfile_action"
+        printf 'Dotfile updates (--dotfile-updates %s; dry run): files marked "current template to" above would join this review once written.\n' "$update_dotfile_action"
       fi
       local dotfile_updates_status=0
       run_dotfile_updates "$update_dotfile_action" "$dry_run" || dotfile_updates_status=$?

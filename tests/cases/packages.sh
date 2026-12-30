@@ -638,6 +638,11 @@ EOF
   out="$(second_install --update --dry-run 2>&1)" || return 1
   [[ "$out" == *"UID $first ($gnome_user)"* && "$out" == *"skipped for another.user (UID $second)"* &&
     "$out" != *"remove the lightXDM GNOME block"* && ! -e "$machine/second/.xinitrc.lightxdm-new" ]] || return 1
+  # An edited copy of the current template waits for a newer one; the update offers it only beside a copy of an older one.
+  second_install --update || return 1
+  [[ ! -e "$machine/second/.xinitrc.lightxdm-new" ]] || return 1
+  sed -i '/  \.xinitrc$/s/^[0-9a-f]\{64\}/0000000000000000000000000000000000000000000000000000000000000000/' \
+    "$machine/second/.local/state/lightxdm/installed-dotfiles"
   second_install --update || return 1
   cmp -s "$machine/second/.xinitrc.lightxdm-new" "$REPO_ROOT/dotfiles/.xinitrc-xfce" || return 1
   out="$(second_install --fix --dry-run --de xfce 2>&1)" || return 1

@@ -1108,9 +1108,9 @@ if [[ $status_zsh_hook -eq 0 && "$out_zsh_hook" != *"WARNING:"* && "$out_zsh_hoo
   "$out_fish_hook" != *"auto-start requires"* && "$out_fish_hook" == *"- i3 will auto-start on TTY1 for testuser"* &&
   "$out_fish_hook" == *"No need to run 'startx'."* &&
   $status_zsh_upd_hook -eq 0 && "$out_zsh_upd_hook" != *"WARNING:"* && "$out_zsh_upd_hook" != *"--setup-shell"* &&
-  "$out_zsh_upd_hook" == *"- i3 will auto-start on TTY1 for testuser"* &&
+  "$out_zsh_upd_hook" == *"Nothing changed."* &&
   $status_fish_upd_hook -eq 0 && "$out_fish_upd_hook" != *"WARNING:"* && "$out_fish_upd_hook" != *"--setup-shell"* &&
-  "$out_fish_upd_hook" == *"- i3 will auto-start on TTY1 for testuser"* &&
+  "$out_fish_upd_hook" == *"Nothing changed."* &&
   $status_zsh_upd_nohook -eq 0 && "$out_zsh_upd_nohook" == *"WARNING:"* && "$out_zsh_upd_nohook" == *"--setup-shell zsh"* &&
   "$out_zsh_upd_nohook" != *"will auto-start on TTY1"* ]]; then
   pass "reinstall and --update suppress bogus warnings when zsh/fish TTY1 hooks exist while keeping missing-hook warnings"
@@ -1152,8 +1152,8 @@ else
   fail "own start block that never runs the chosen desktop:$own_block_report"
 fi
 
-# The start block of v1.1.0 reads neither the start delay nor the crash window: setting one still works but says so, and
-# the summary of an update that left such an edited file alone does not claim the wait. zsh and fish do not read the file.
+# The start block of v1.1.0 ignores the start delay and crash window. Setting one still works but says so.
+# The update summary reports changes and the settings commands explain how to use them.
 old_block_home="$TMP_DIR/old_block_home"
 old_block_note="Note: ~/.bash_profile does not read ~/.config/lightxdm/"
 old_block_report=""
@@ -1211,28 +1211,21 @@ printf '5\n' >"$old_block_home/.config/lightxdm/autostart-delay"
 printf '%s\n' "$((EUID + 2000))" >"$TMP_DIR/old_block_owner"
 chmod 644 "$TMP_DIR/old_block_owner"
 printf 'export EDITOR=vim\n' >>"$old_block_home/current"
-for old_block_case in "v110|$MACHINE_OWNER_FILE|install complete!" "current|$MACHINE_OWNER_FILE|install complete!" \
-  "v110|$TMP_DIR/old_block_owner|Configured the i3 home files" "current|$TMP_DIR/old_block_owner|Configured the i3 home files"; do
-  IFS='|' read -r old_block_file old_block_owner old_block_text <<<"$old_block_case"
+for old_block_case in "v110|$MACHINE_OWNER_FILE" "current|$MACHINE_OWNER_FILE" \
+  "v110|$TMP_DIR/old_block_owner" "current|$TMP_DIR/old_block_owner"; do
+  IFS='|' read -r old_block_file old_block_owner <<<"$old_block_case"
   cp -- "$old_block_home/$old_block_file" "$old_block_home/.bash_profile"
   old_block_rc=0
   old_block_out="$(MACHINE_OWNER_FILE="$old_block_owner" run_hook_upd_with_stubs "$bash_stub_dir:$sudo_pw_dir" "$old_block_home" --update 2>&1)" || old_block_rc=$?
-  old_block_got=neither
-  [[ "$old_block_out" != *"TTY1 auto-start waits 5 s for a key press"* ]] || old_block_got=current
-  [[ "$old_block_out" != *"${old_block_note}autostart-delay yet"* ]] || old_block_got="v110${old_block_got#neither}"
-  if [[ $old_block_rc -ne 0 || $old_block_got != "$old_block_file" || "$old_block_out" != *"$old_block_text"* ||
-    ( "$old_block_owner" == "$MACHINE_OWNER_FILE" && "$old_block_file" == current &&
-      "$old_block_out" != *"i3 will auto-start on TTY1 for testuser"* ) ]]; then
-    old_block_report+=" [update $old_block_case: rc=$old_block_rc got=$old_block_got out=$old_block_out]"
+  if [[ $old_block_rc -ne 0 || "$old_block_out" != *"Nothing changed."* ||
+    "$old_block_out" == *"TTY1 auto-start waits 5 s for a key press"* ||
+    "$old_block_out" == *"${old_block_note}autostart-delay yet"* ]]; then
+    old_block_report+=" [update $old_block_case: rc=$old_block_rc out=$old_block_out]"
   fi
 done
 for old_block_owner in "$MACHINE_OWNER_FILE" "$TMP_DIR/old_block_owner"; do
-  old_block_text="Configured the i3 home files for testuser."
-  [[ "$old_block_owner" != "$MACHINE_OWNER_FILE" ]] || old_block_text="i3 is configured in ~/.xinitrc for testuser"
   rm -f "$old_block_home/.bash_profile"
   for old_block_state in missing "missing TTY1 trigger" "symlink to a file" symlink; do
-    # shellcheck disable=SC2088  # the path as the message shows it, never expanded
-    old_block_path="~/.bash_profile"
     case "$old_block_state" in
       "missing TTY1 trigger") printf 'export EDITOR=vim\n' >"$old_block_home/.bash_profile" ;;
       symlink*)
@@ -1244,12 +1237,12 @@ for old_block_owner in "$MACHINE_OWNER_FILE" "$TMP_DIR/old_block_owner"; do
     esac
     if old_block_out="$(MACHINE_OWNER_FILE="$old_block_owner" run_hook_upd_with_stubs "$bash_stub_dir:$sudo_pw_dir" \
       "$old_block_home" --update 2>&1)" &&
-      [[ "$old_block_out" == *"$old_block_text"*"/usr/bin/bash — ${old_block_state% to a file} ($old_block_path) — restore with: $CMD_INSTALL --recover"* &&
+      [[ "$old_block_out" == *"Nothing changed."*"Checking the setup ("*"$CMD_INSTALL --recover"* &&
         "$old_block_out" != *"will auto-start on TTY1"* && "$old_block_out" != *"start automatically on TTY1"* &&
         "$old_block_out" != *"key press"* && "$old_block_out" != *"autostart-delay"* ]]; then
-      pass "--update suggests --recover for Bash ($old_block_state, $old_block_text)"
+      pass "the update's doctor checks suggest --recover for Bash ($old_block_state, owner record $old_block_owner)"
     else
-      fail "--update suggests --recover for Bash ($old_block_state, $old_block_text, out=$old_block_out)"
+      fail "the update's doctor checks suggest --recover for Bash ($old_block_state, owner record $old_block_owner, out=$old_block_out)"
     fi
   done
 done
@@ -1262,8 +1255,7 @@ fi
 ln -sf v110 "$old_block_home/.bash_profile"
 cp "$old_block_home/current" "$old_block_home/.bash_profile.lightxdm-new"
 if old_block_out="$(run_hook_upd_with_stubs "$bash_stub_dir:$sudo_pw_dir" "$old_block_home" --update 2>&1)" &&
-  [[ "$old_block_out" == *"${old_block_note}autostart-delay yet"*"merge $REPO_ROOT/dotfiles/.bash_profile"*"keep"*"--dotfile-updates interactive"* &&
-    "$old_block_out" == *"i3 will auto-start on TTY1 for testuser"* &&
+  [[ "$old_block_out" == *"Nothing changed."*"Pending dotfile updates"*"for links, compare and merge by hand"* &&
     "$old_block_out" != *"--dotfile-updates accept"* && "$old_block_out" != *"or accept/dismiss/interactive"* ]]; then
   pass "--update suggests a manual merge for a linked Bash profile"
 else
@@ -1285,16 +1277,18 @@ for old_block_args in "on --dry-run" "on"; do
   fi
 done
 if [[ -z "$old_block_report" ]]; then
-  pass "--autostart-delay, --crash-window, --session-journal and the update summary say when the ~/.bash_profile of v1.1.0 or your own does not read the setting"
+  pass "settings commands warn about an older Bash profile and the update reports changes"
 else
   fail "settings that an old ~/.bash_profile does not read:$old_block_report"
 fi
 
-# A second offer must not cost the user their launcher settings just to get the new Bash block.
+# With two waiting copies the Bash remedy lets the user adopt only the new start block.
 cp -- "$old_block_home/v110" "$old_block_home/.bash_profile"
 printf '# my launcher edit\n' >>"$old_block_home/.xinitrc"
 cp -- "$old_block_home/.xinitrc" "$old_block_home/launcher"
-if old_block_out="$(MACHINE_OWNER_FILE="$TMP_DIR/old_block_owner" old_block_set "$bash_stub_dir" --update)" &&
+cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$old_block_home/.bash_profile.lightxdm-new"
+cp -- "$REPO_ROOT/dotfiles/.xinitrc-i3" "$old_block_home/.xinitrc.lightxdm-new"
+if old_block_out="$(old_block_set "$bash_stub_dir" --autostart-delay 5)" &&
   [[ "$old_block_out" == *"${old_block_note}autostart-delay yet"*"$CMD_INSTALL --dotfile-updates interactive"*"adopt only ~/.bash_profile"* &&
     "$old_block_out" != *"--dotfile-updates accept"* ]] &&
   HOME="$old_block_home" run_dotfile_updates interactive <<< $'a\ns' >/dev/null 2>&1 &&
@@ -3039,6 +3033,8 @@ for gpg_location in home external; do
     sum="$(sha256sum <"$REPO_ROOT/dotfiles/${key##*/}")"
     grep -Fqx -- "${sum%% *}  $record_key" "$XDG_STATE_HOME/lightxdm/installed-dotfiles" &&
       cmp -s "$entry" "$REPO_ROOT/dotfiles/${key##*/}" && [[ ! -e "$HOME/$gpg_tty_entry" ]] || exit 1
+    printf '# older release\n' >>"$entry"
+    record_dotfile "$entry" || exit 1
     printf '# user edit\n' >>"$entry"
     UPDATE_RUN=1 copy_dotfiles xfce >/dev/null 2>&1 || exit 1
     # Keep a pre-XDG installation with its own pending update.

@@ -613,8 +613,87 @@ if [[ -z "$plog_batch_report" ]]; then
 else
   fail "pacman history batch conversion:$plog_batch_report"
 fi
+# A repeat update only writes a genuinely newer template. Track inode and ctime to catch same-text rewrites.
+repeat_update_case() (
+  local dir="$TMP_DIR/repeat-update" step out preview record before snapshot template_sum
+  local -a files=(.bash_profile .gpg-agent-gnome .config/autostart/lightxdm-gpg-agent-tty.desktop .xinitrc)
+  export HOME="$dir/home" XDG_CONFIG_HOME="$dir/home/.config" XDG_STATE_HOME="$dir/home/.local/state"
+  export XDG_RUNTIME_DIR="$dir/runtime" LIGHTXDM_DIR="$dir/package"
+  mkdir -p "$HOME" "$LIGHTXDM_DIR"
+  mkdir -m 700 "$XDG_RUNTIME_DIR"
+  cp -R "$REPO_ROOT"/{install.sh,enable-autologin.sh,lib,dotfiles,pam} "$LIGHTXDM_DIR/"
+  local -a run=(env PATH="$sudo_pw_dir:$PATH" LOGIN_FILE="$dir/login" PAM_KEYRING_STATE="$dir/pam-keyring"
+    PAM_LOGIN_BASE_STATE="$dir/pam-login-base" GNOME_SESSION_TYPE_DEST="$dir/gnome-session-type.conf")
+  write_stock_login "$dir/login"
+  out="$("${run[@]}" bash "$LIGHTXDM_DIR/install.sh" --de xfce --no-keyring 2>&1)" || { echo "$out"; return 1; }
+  [[ "$out" == *"lightXDM install complete!"*"Reboot or log out to test"* ]] || { echo "$out"; return 1; }
+  cd "$HOME" || return 1
+  record="$XDG_STATE_HOME/lightxdm/installed-dotfiles"
+  printf '# my edit\n' >>.xinitrc
+  cp .xinitrc "$dir/edited"
+  before="$(stat -c '%i %z' -- "${files[@]}" "$record")"
+  preview="$("${run[@]}" "$REPO_ROOT/bin/lightxdm-update" --dry-run 2>&1)" || { echo "$preview"; return 1; }
+  for step in 1 2 3; do
+    if [[ $step -eq 2 ]]; then
+      printf '# newer launcher\n' >>"$LIGHTXDM_DIR/dotfiles/.xinitrc-xfce"
+      template_sum="$(sha256sum <"$LIGHTXDM_DIR/dotfiles/.xinitrc-xfce")" || return 1
+      printf '%s  dotfiles/.xinitrc*\n' "${template_sum%% *}" >>"$LIGHTXDM_DIR/dotfiles/template-history.sha256"
+      # For the changed update, simulate a package absent from the older release's list.
+      sed -i 's/ gvfs-afc / /' "$XDG_STATE_HOME/lightxdm/install-choices"
+    elif [[ $step -eq 3 && -f .xinitrc.lightxdm-new ]]; then
+      bash "$LIGHTXDM_DIR/install.sh" --dotfile-updates dismiss || return 1
+    fi
+    local missing=""
+    [[ $step -ne 2 ]] || missing=gvfs-afc
+    out="$(STUB_PACMAN_MISSING="$missing" "${run[@]}" "$REPO_ROOT/bin/lightxdm-update" 2>&1 </dev/null)" || { echo "$out"; return 1; }
+    snapshot="$(stat -c '%i %z' -- "${files[@]}" "$record")"
+    if ! cmp -s .xinitrc "$dir/edited" || [[ "${snapshot%$'\n'*}" != "${before%$'\n'*}" ||
+      "$out" == *"install complete!"* || "$out" == *"Reboot or log out to test"* || "$out" != *"Checking the setup ("*"Doctor: "* ]]; then
+      printf 'update %s changed a home file or printed the wrong summary\n%s\n%s\n%s\n' "$step" "$before" "$snapshot" "$out"
+      return 1
+    fi
+    if [[ $step -eq 2 ]]; then
+      template_sum="$(sha256sum <.xinitrc.lightxdm-new)" || return 1
+      cmp -s .xinitrc.lightxdm-new "$LIGHTXDM_DIR/dotfiles/.xinitrc-xfce" &&
+        grep -Fxq "${template_sum%% *}  .xinitrc.lightxdm-new" "$record" &&
+        [[ "$snapshot" != "$before" &&
+          "$out" == *"- Installed packages: gvfs-afc"*"- Wrote the current template beside your own edits: $HOME/.xinitrc.lightxdm-new"*"Pending dotfile updates"* ]] ||
+        { echo "new template: $out"; return 1; }
+    else
+      [[ "$snapshot" == "$before" && ! -e .xinitrc.lightxdm-new && ! -e .xinitrc.lightxdm-new.lightxdm-edited &&
+        "$out" == *"Nothing changed."*"Checking the setup ("* && "$out" != *"Pending dotfile updates"* ]] ||
+        { echo "update $step: $out"; return 1; }
+    fi
+    before="$snapshot"
+  done
+  [[ "$preview" == *"stays: your own edits; no newer template"* && "$preview" == *".bash_profile (up to date)"* ]] ||
+    { echo "$preview"; return 1; }
+)
+if repeat_report="$(repeat_update_case 2>&1)"; then
+  pass "lightxdm-update offers a template once, leaves current files and their hashes alone, and runs doctor after its summary"
+else
+  fail "repeat lightxdm-update: $repeat_report"
+fi
+
+# An active lightXDM rule is enough to rule out a packaged replacement without asking pacman.
+pam_probe_dir="$TMP_DIR/update-pam-probe"
+mkdir -p "$pam_probe_dir"
+write_stock_login "$pam_probe_dir/login.lightxdm.bak"
+cp "$pam_probe_dir/login.lightxdm.bak" "$pam_probe_dir/login"
+printf '%s\n' "$PAM_GNOME_KEYRING_AUTH" >>"$pam_probe_dir/login"
+# shellcheck disable=SC2016  # Expand in the test shell.
+if pam_probe_out="$(
+  env LOGIN_FILE="$pam_probe_dir/login" PAM_LOGIN_BASE_STATE="$pam_probe_dir/pam-login-base" \
+    STUB_LOG="$pam_probe_dir/pacman.log" STUB_PACMAN_OWNER=util-linux STUB_PACMAN_BACKUP="$pam_probe_dir/login [modified]" \
+    bash -c 'source "$1/install.sh"; ! login_file_replaced_by_package 1' _ "$REPO_ROOT"
+)" && [[ ! -s "$pam_probe_dir/pacman.log" ]]; then
+  pass "PAM replacement detection skips pacman while a lightXDM rule is present"
+else
+  fail "PAM replacement with an active lightXDM rule: $pam_probe_out $(cat "$pam_probe_dir/pacman.log" 2>/dev/null)"
+fi
+
 # --update refreshes only lightXDM's unchanged dotfiles: an edited file or a symlink stays (the template
-# goes beside it as *.lightxdm-new), a removed one stays removed, an executable ~/.wayland-session on an
+# goes beside it as *.lightxdm-new only when newer), a removed one stays removed, an executable ~/.wayland-session on an
 # X11 desktop stays; a copy an older lightXDM wrote (the recorded hash) is refreshed.
 upd_home="$TMP_DIR/update_dotfiles_home"
 mkdir -p "$upd_home"
@@ -650,9 +729,9 @@ upd_after="$(cd "$upd_home" && find . -print0 | sort -z | xargs -0 ls -ld --time
 upd_checkout="$TMP_DIR/İndirilenler"
 ln -s -- "$REPO_ROOT" "$upd_checkout"
 for upd_line in "Dotfile: $upd_home/.bash_profile" \
-  "Dotfile: $upd_home/.xinitrc (stays: your own edits; current template to $upd_home/.xinitrc.lightxdm-new)" \
+  "Dotfile: $upd_home/.xinitrc (stays: your own edits; no newer template)" \
   "Dotfile: $upd_home/.gpg-agent-gnome (stays removed: --update)" \
-  "Dotfile: $upd_home/.config/autostart/lightxdm-gpg-agent-tty.desktop (stays: your own edits; current template to $upd_home/.config/autostart/lightxdm-gpg-agent-tty.desktop.lightxdm-new)" \
+  "Dotfile: $upd_home/.config/autostart/lightxdm-gpg-agent-tty.desktop (stays: your own edits; no newer template)" \
   "Dotfile: $upd_home/.wayland-session (stays: it starts instead of startx; --update)"; do
   grep -Fqx -- "$upd_line" <<<"$upd_preview" || upd_report+=" [preview lacks: $upd_line]"
 done
@@ -661,12 +740,8 @@ cmp -s "$upd_home/.bash_profile" "$REPO_ROOT/dotfiles/.bash_profile" ||
   upd_report+=" [older .bash_profile not refreshed with no final newline in the record]"
 [[ ! -e "$upd_home/.bash_profile.lightxdm-new" ]] || upd_report+=" [stale .lightxdm-new kept]"
 cmp -s "$upd_home/.xinitrc" "$TMP_DIR/update_dotfiles_xinitrc" || upd_report+=" [edited .xinitrc changed]"
-if ! cmp -s "$upd_home/.xinitrc.lightxdm-new" "$REPO_ROOT/dotfiles/.xinitrc-xfce" ||
-  [[ "$(stat -c %a "$upd_home/.xinitrc.lightxdm-new")" != 755 ]]; then
-  upd_report+=" [.xinitrc.lightxdm-new missing, different or not 755]"
-fi
-[[ "$upd_log" == *"$upd_home/.xinitrc has your own edits, so --update leaves it alone; the current template is in $upd_home/.xinitrc.lightxdm-new (compare: diff -u"* ]] ||
-  upd_report+=" [no edited-file note]"
+[[ ! -e "$upd_home/.xinitrc.lightxdm-new" && ! -e "$upd_home/.config/autostart/lightxdm-gpg-agent-tty.desktop.lightxdm-new" ]] ||
+  upd_report+=" [unchanged templates offered]"
 [[ ! -e "$upd_home/.gpg-agent-gnome" && "$upd_log" == *"$upd_home/.gpg-agent-gnome is gone, so --update leaves it out; to put it back, run: install -Dm744 $upd_checkout/dotfiles/.gpg-agent-gnome $upd_home/.gpg-agent-gnome"* ]] ||
   upd_report+=" [removed dotfile recreated or no note]"
 [[ "$(readlink "$upd_home/.config/autostart/lightxdm-gpg-agent-tty.desktop")" == "$TMP_DIR/update_dotfiles_desktop" ]] ||
@@ -710,10 +785,11 @@ grep -Fqx -- "Dotfile: $upd_home/.xinitrc (stays: not a regular file; --update)"
 if [[ "$upd_preview $upd_log" == *"your own edits"* || "$upd_preview $upd_log" == *"diff -u"* || -e "$upd_home/.xinitrc.lightxdm-new" ]]; then
   upd_report+=" [FIFO .xinitrc called edited or given a .lightxdm-new: $upd_preview $upd_log]"
 fi
-# A symlink stays the user's own even when it points at a directory: the template goes beside it.
+# A symlink stays the user's own even when it points at a directory: a newer template goes beside it.
 rm -f -- "$upd_home/.xinitrc" "$upd_home/.xinitrc.lightxdm-new"
 mkdir -- "$TMP_DIR/update_dotfiles_dir"
 ln -s -- "$TMP_DIR/update_dotfiles_dir" "$upd_home/.xinitrc"
+sed -i '/  \.xinitrc$/d' "$upd_record"
 upd_preview="$(upd_dotfiles preview)" || upd_report+=" [preview with a symlinked directory .xinitrc failed: $upd_preview]"
 upd_log="$(upd_dotfiles update)" || upd_report+=" [update with a symlinked directory .xinitrc failed: $upd_log]"
 grep -Fqx -- "Dotfile: $upd_home/.xinitrc (stays: your own edits; current template to $upd_home/.xinitrc.lightxdm-new)" <<<"$upd_preview" ||
@@ -754,6 +830,10 @@ printf '%s\n' '#!/bin/sh' 'exec my-session' >"$upd_home/.config/lightxdm/.xinitr
 upd_state() { (cd "$upd_home" && find . -print0 | sort -z | xargs -0 ls -ld --time-style=+%s 2>&1); }
 upd_log="$(upd_dotfiles install)" || upd_report+=" [install: $upd_log]"
 printf '# my edit\n' >>"$upd_home/.bash_profile"
+# Use a newer template so the update has a reason to replace the waiting merge.
+upd_waiting_tree="$TMP_DIR/update_waiting_tree"
+mkdir -p "$upd_waiting_tree"
+cp -R "$REPO_ROOT"/{install.sh,lib,dotfiles} "$upd_waiting_tree/"
 upd_n=0
 for upd_copy in "$upd_new".lightxdm-edited{,.1,.2,.3}; do
   # The third copy is made beside an unchanged ~/.bash_profile, the fourth by an install.
@@ -761,15 +841,21 @@ for upd_copy in "$upd_new".lightxdm-edited{,.1,.2,.3}; do
   upd_action=update upd_dry=preview
   [[ $upd_n -ne 3 ]] || upd_action=install upd_dry=install-preview
   printf '# my merge %s\n' "$upd_n" >"$upd_new"
+  if [[ $upd_n -lt 2 ]]; then
+    printf '# revision %s\n' "$upd_n" >>"$upd_waiting_tree/dotfiles/.bash_profile"
+    upd_tree="$upd_waiting_tree"
+  else
+    upd_tree="$REPO_ROOT"
+  fi
   upd_before="$(upd_state)"
-  upd_preview="$(upd_dotfiles "$upd_dry")" || upd_report+=" [$upd_dry $upd_n failed: $upd_preview]"
+  upd_preview="$(REPO_ROOT="$upd_tree" upd_dotfiles "$upd_dry")" || upd_report+=" [$upd_dry $upd_n failed: $upd_preview]"
   [[ "$upd_before" == "$(upd_state)" ]] || upd_report+=" [$upd_dry $upd_n changed the home]"
   grep -Fqx -- "Save edited $upd_new to $upd_copy" <<<"$upd_preview" || upd_report+=" [$upd_dry $upd_n names no copy: $upd_preview]"
-  upd_log="$(upd_dotfiles "$upd_action")" || upd_report+=" [$upd_action $upd_n failed: $upd_log]"
+  upd_log="$(REPO_ROOT="$upd_tree" upd_dotfiles "$upd_action")" || upd_report+=" [$upd_action $upd_n failed: $upd_log]"
   [[ "$upd_log" == *"Saving edited $upd_new to $upd_copy"* && "$(cat "$upd_copy" 2>&1)" == "# my merge $upd_n" ]] ||
     upd_report+=" [$upd_action $upd_n lost the merge: $upd_log]"
   if [[ $upd_n -lt 2 ]]; then
-    cmp -s "$upd_new" "$REPO_ROOT/dotfiles/.bash_profile" || upd_report+=" [update $upd_n left another waiting file]"
+    cmp -s "$upd_new" "$upd_tree/dotfiles/.bash_profile" || upd_report+=" [update $upd_n left another waiting file]"
   elif [[ -e "$upd_new" ]]; then
     upd_report+=" [$upd_action $upd_n kept the waiting file]"
   fi
@@ -780,9 +866,14 @@ done
 printf '# my merge\n' >"$upd_new"
 for upd_want in "update 1" "install 0" "update 1 edited"; do
   upd_action="${upd_want%% *}" upd_rc=0
-  [[ "$upd_want" != *edited ]] || printf '# my edit\n' >>"$upd_home/.bash_profile"
+  upd_tree="$REPO_ROOT"
+  if [[ "$upd_want" == *edited ]]; then
+    printf '# my edit\n' >>"$upd_home/.bash_profile"
+    printf '# another revision\n' >>"$upd_waiting_tree/dotfiles/.bash_profile"
+    upd_tree="$upd_waiting_tree"
+  fi
   # shellcheck disable=SC2317,SC2329  # the child shell of upd_dotfiles calls it
-  upd_log="$(cp() { return 1; }; export -f cp; upd_dotfiles "$upd_action")" || upd_rc=$?
+  upd_log="$(cp() { return 1; }; export -f cp; REPO_ROOT="$upd_tree" upd_dotfiles "$upd_action")" || upd_rc=$?
   [[ "$upd_want" == "$upd_action $upd_rc"* ]] || upd_report+=" [unsaved $upd_want rc=$upd_rc: $upd_log]"
   [[ "$upd_log" == *"WARNING: could not save your own text in $upd_new;"* && "$(cat "$upd_new" 2>&1)" == '# my merge' ]] ||
     upd_report+=" [unsaved $upd_want: $upd_log]"
@@ -803,7 +894,7 @@ done
 printf '# elsewhere\n' >"$TMP_DIR/update_waiting_target"
 ln -sf -- "$TMP_DIR/update_waiting_target" "$upd_new"
 printf '# my edit\n' >>"$upd_home/.bash_profile"
-upd_log="$(upd_dotfiles update)" || upd_report+=" [update over a link failed: $upd_log]"
+upd_log="$(REPO_ROOT="$upd_waiting_tree" upd_dotfiles update)" || upd_report+=" [update over a link failed: $upd_log]"
 [[ ! -L "$upd_new" && ! -e "$upd_new.lightxdm-edited.4" && ! -L "$upd_new.lightxdm-edited.4" &&
   "$(cat "$TMP_DIR/update_waiting_target")" == '# elsewhere' ]] || upd_report+=" [link in place of the waiting file: $upd_log]"
 if [[ -z "$upd_report" ]]; then
@@ -828,7 +919,8 @@ upd_merge_case() {
   mkdir -p "$upd_home"
   log="$(upd_dotfiles install)" || { echo "install: $log"; return 1; }
   printf '# my edit\n' >>"$target"
-  log="$(upd_dotfiles update)" || { echo "first update: $log"; return 1; }
+  cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$target.lightxdm-new"
+  HOME="$upd_home" XDG_STATE_HOME="$upd_home/.local/state" record_dotfile "$target.lightxdm-new" || return 1
   [[ "$earlier" == recorded ]] || sed -i '/  \.bash_profile$/d' "$record"
   before="$(cat "$record")"
   [[ "$earlier $before" == recorded*"  .bash_profile"* || "$earlier $before" == unrecorded*"  .xinitrc"* ]] ||
@@ -853,7 +945,7 @@ upd_merge_case() {
     uninstall) log="$(TARGET_HOME="$upd_home" bash -c 'source "$1/uninstall.sh" && cleanup_home_dotfiles 0 --with-state' _ "$REPO_ROOT" 2>&1)" ;;
   esac || { echo "$next: $log"; return 1; }
   case "$next" in
-    update) cmp -s "$target" "$merged" && cmp -s "$target.lightxdm-new" "$REPO_ROOT/dotfiles/.bash_profile" && [[ ! -e "$copy" ]] ;;
+    update) cmp -s "$target" "$merged" && [[ ! -e "$target.lightxdm-new" && ! -e "$copy" ]] ;;
     uninstall) grep -rqFx '# my merge' "$upd_home" ;;
     *) cmp -s "$target" "$REPO_ROOT/dotfiles/.bash_profile" && cmp -s "$copy" "$merged" ;;
   esac || { echo "$next lost or moved the merged file: $(ls -A "$upd_home") log=[$log]"; return 1; }
@@ -970,11 +1062,17 @@ check_wayland_update() (
   [[ ! -e "$candidate" ]] || return 1
   copy_dotfiles gnome || return 1
   if [[ "$expected_status" == modified ]]; then
-    expected_line+=" (stays: your own edits; current template to $candidate)"
+    if [[ "$before" == "$source_sum" ]]; then
+      expected_line+=" (stays: your own edits; no newer template)"
+      [[ ! -e "$candidate" ]] || return 1
+    else
+      expected_line+=" (stays: your own edits; current template to $candidate)"
+      cmp -s "$source" "$candidate" && [[ -x "$candidate" ]] || return 1
+    fi
     cmp -s "$live" "$target" && [[ "$(stat -c %a -- "$target")" == "$mode" ]] || return 1
-    cmp -s "$source" "$candidate" && [[ -x "$candidate" ]] || return 1
     [[ "$(recorded_dotfile_sum "$target")" == "$before" ]] || return 1
   else
+    [[ "$expected_status" != up-to-date ]] || expected_line+=" (up to date)"
     cmp -s "$source" "$target" && [[ -x "$target" && ! -e "$candidate" ]] || return 1
   fi
   [[ "$status_line" == "  $target: $expected_status" ]] && grep -Fxq -- "$expected_line" <<<"$preview" || return 1
@@ -989,9 +1087,13 @@ check_wayland_update() (
     candidate="$target.lightxdm-new"
     before="$(recorded_dotfile_sum "$target")"
     if [[ "$expected_status" == modified ]]; then
-      UPDATE_RUN=1
-      copy_dotfiles gnome || return 1
-      UPDATE_RUN=0
+      if [[ "$before" == "$source_sum" ]]; then
+        install -m 755 "$source" "$candidate" || return 1
+      else
+        UPDATE_RUN=1
+        copy_dotfiles gnome || return 1
+        UPDATE_RUN=0
+      fi
       expected_adopt="Would adopt $candidate -> $target (mode 755; preserving existing file before replacing)"
     else
       install -m 755 "$source" "$candidate" || return 1

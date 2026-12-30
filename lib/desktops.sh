@@ -216,8 +216,11 @@ keep_x_server() {
     return 0
   fi
   log "Marking $x_server as explicitly installed, so that it stays when you remove an unused display manager."
-  sudo pacman -D --asexplicit -- "$x_server" ||
+  if sudo pacman -D --asexplicit -- "$x_server"; then
+    update_note "Marked $x_server as explicitly installed"
+  else
     log "WARNING: Could not mark $x_server. Run this before you remove a display manager: sudo pacman -D --asexplicit $x_server"
+  fi
 }
 
 # Install required packages
@@ -310,6 +313,7 @@ update_packages() {
       fi
       return "$pacman_status"
     }
+    update_note "Installed packages: ${added[*]}"
   else
     log "No new packages for $de."
   fi

@@ -2085,7 +2085,7 @@ upd_mal_dry_out="$(FAKE_SHELL=/usr/bin/zsh run_upd_ss_cmd --update --dry-run 2>&
 upd_mal_live_out="$(FAKE_SHELL=/usr/bin/zsh run_upd_ss_cmd --update --non-interactive 2>&1)" || upd_ss_ok=0
 if [[ "$upd_mal_dry_out" != *"incomplete lightXDM hook markers"* ||
   "$upd_mal_live_out" != *"WARNING: Found incomplete lightXDM hook markers"* ||
-  "$upd_mal_live_out" != *"lightXDM install complete!"* ]]; then
+  "$upd_mal_live_out" != *"Nothing changed."* ]]; then
   upd_ss_ok=0
   upd_ss_report+=" update-malformed dry=[$upd_mal_dry_out] live=[$upd_mal_live_out];"
 fi
@@ -5923,6 +5923,7 @@ for tmode_case in ".xinitrc 600 700" ".xinitrc 644 755" ".wayland-session 600 70
   tmode_out="$(HOME="$fix_home" PATH="$fix_bin:$PATH" "$tmode_start" 2>&1)" || tmode_out+=" failed"
   [[ "$tmode_out" == desktop ]] || tmode_report+=" [$tmode_case does not start: $tmode_out]"
   printf '# my line\n' >>"$tmode_start"
+  sed -i 's/echo desktop/echo "newer desktop"/' "$fix_home/.config/lightxdm/$tmode_name-mydesk"
   tmode_check "$tmode_want" "$tmode_start.lightxdm-new" --update --non-interactive
   chmod 755 "$tmode_start"
   tmode_check "$tmode_want" "$tmode_start" --dotfile-updates accept

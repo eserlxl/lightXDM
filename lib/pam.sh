@@ -847,6 +847,7 @@ configure_pam() {
     "$(stat -c %a -- "$PAM_KEYRING_STATE" 2>/dev/null)" != 644 ||
     "$(cat -- "$PAM_KEYRING_STATE" 2>/dev/null)" != "$backend" ]]; then
     printf '%s\n' "$backend" | publish_pam_state_file "$PAM_KEYRING_STATE" || return 1
+    update_note "Renewed $PAM_KEYRING_STATE"
   fi
 
   local passwordless_hit=""
@@ -1282,6 +1283,7 @@ skip_keyring_pam() {
     printf '  remove record: %s (no keyring lines in the login file)\n' "$PAM_KEYRING_STATE"
   elif [[ $rc -eq 1 ]]; then
     if sudo rm -f -- "$PAM_KEYRING_STATE"; then
+      update_note "Removed $PAM_KEYRING_STATE"
       log "Removed the keyring record $PAM_KEYRING_STATE: $LOGIN_FILE has no keyring lines."
     else
       log "WARNING: Could not remove $PAM_KEYRING_STATE."

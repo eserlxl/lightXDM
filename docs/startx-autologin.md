@@ -59,12 +59,7 @@ Only a live interactive switch asks which picture to show. Without `--picture` a
 
 ### Larger text on the console
 
-For a larger console font, use `latarcyrheb-sun32` from the `kbd` package. It doubles the size of the standard font and includes the characters the pictures need.
-
-```sh
-sudoedit /etc/vconsole.conf   # set the line FONT=latarcyrheb-sun32 (add it if there is none)
-sudo mkinitcpio -P            # use the font from the start of the boot
-```
+For a larger console font, use `latarcyrheb-sun32` from the `kbd` package. It doubles the size of the standard font and includes the characters the pictures need. Set the line `FONT=latarcyrheb-sun32` in `/etc/vconsole.conf` as root (add it if there is none), then run `sudo mkinitcpio -P` to use the font from the start of the boot.
 
 After the next restart the font changes on every text console, including the disk password prompt. `setfont latarcyrheb-sun32`, typed on a text console, shows the font at once and only until the restart. The picture adapts to the new number of rows by itself.
 

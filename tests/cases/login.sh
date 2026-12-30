@@ -5049,6 +5049,9 @@ setup_du_upd_home() {
   mkdir -p "$h/.local/state/lightxdm" "$h/.config/autostart"
   HOME="$h" XDG_STATE_HOME="$h/.local/state" copy_dotfiles i3 >/dev/null 2>&1
   printf 'de=i3\nno_packages=1\nno_keyring=1\n' >"$h/.local/state/lightxdm/install-choices"
+  # The recorded copies predate the bundled templates used in this review.
+  sed -i '/  \.\(xinitrc\|bash_profile\)$/s/^[0-9a-f]\{64\}/0000000000000000000000000000000000000000000000000000000000000000/' \
+    "$h/.local/state/lightxdm/installed-dotfiles"
   printf '# user custom xinitrc edit\n' >>"$h/.xinitrc"
 }
 
@@ -5124,8 +5127,8 @@ if [[ $du_upd_diff_rc -ne 0 || "$du_upd_diff_out" != *"-# user custom xinitrc ed
   du_report+=" [update-launcher-diff rc=$du_upd_diff_rc out=$du_upd_diff_out]"
 fi
 
-# The update stages the launcher again. A failed review still ends with the doctor's verdict.
-rm -f -- "$du_upd_diff/.xinitrc.lightxdm-new"
+# A failed review of the waiting launcher still ends with the doctor's verdict.
+du_upd_waiting="$(stat -c '%i %z' -- "$du_upd_diff/.xinitrc.lightxdm-new" 2>/dev/null || :)"
 cat >"$du_upd_root/ok_bin/diff" <<'EOF'
 #!/bin/bash
 if [[ "$3" == "$HOME/.xinitrc" && "$4" == "$HOME/.xinitrc.lightxdm-new" ]]; then
@@ -5139,7 +5142,8 @@ du_rc=0
 du_out="$(run_du_upd_cmd "$du_upd_diff" "$du_upd_root/ok_bin" --update --dotfile-updates diff 2>&1)" || du_rc=$?
 rm -- "$du_upd_root/ok_bin/diff"
 if [[ $du_rc -ne 1 || -e "$du_upd_diff/.local/state/lightxdm/install-pending" ||
-  "$du_out" != *"Could not compare $du_upd_diff/.xinitrc.lightxdm-new"*"Checking the setup ("*"Doctor: "* ]] ||
+  "$du_out" != *"Could not compare $du_upd_diff/.xinitrc.lightxdm-new"*"Checking the setup ("*"Doctor: "* ||
+  "$du_upd_waiting" != "$(stat -c '%i %z' -- "$du_upd_diff/.xinitrc.lightxdm-new" 2>/dev/null || :)" ]] ||
   ! cmp -s "$du_upd_diff/.xinitrc" "$du_upd_diff/xinitrc.before" ||
   ! cmp -s "$du_upd_diff/.xinitrc.lightxdm-new" "$REPO_ROOT/dotfiles/.xinitrc-i3"; then
   du_ok=0
@@ -5191,7 +5195,7 @@ set -e
 if [[ $du_upd_d_rc -ne 0 || -s "$du_upd_sudo_log" ||
   -e "$du_upd_d/.xinitrc.lightxdm-new" || -e "$du_upd_d/.xinitrc.lightxdm-edited" ||
   "$du_upd_d_out" != *"stays: your own edits"* ||
-  "$du_upd_d_out" != *'files marked "stays: your own edits" above would join this review'* ||
+  "$du_upd_d_out" != *'files marked "current template to" above would join this review'* ||
   "$du_upd_d_out" != *"No pending *.lightxdm-new dotfile updates found."* ]] ||
   ! cmp -s "$du_upd_d/.xinitrc" "$du_upd_d/xinitrc.before"; then
   du_ok=0

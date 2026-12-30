@@ -186,7 +186,10 @@ ask_update_owner() {
   sudo_ready=1
   # Another account may have become the owner while the question was open. --set-owner would replace it.
   inspect_machine_owner
-  [[ "$MACHINE_OWNER_UID" != none ]] || _login_mode_sudo_script "$SCRIPT_DIR/install.sh" --set-owner "$DESKTOP_USER" || return 1
+  if [[ "$MACHINE_OWNER_UID" == none ]]; then
+    _login_mode_sudo_script "$SCRIPT_DIR/install.sh" --set-owner "$DESKTOP_USER" || return 1
+    update_note "Recorded $DESKTOP_USER as the machine login owner in $MACHINE_OWNER_FILE"
+  fi
   install_uid=""
   plan_install_owner 0 0
 }

@@ -4178,10 +4178,12 @@ second_account_rows() {
       rm -- "$doctor_root/usr/lib/security/pam_gnome_keyring.so"
       ;;
     no-force-run) de=plasma record=kwallet lines=$'auth optional pam_kwallet5.so\nsession optional pam_kwallet5.so' ;;
-    pacnew | replaced)
+    pacnew)
       lines="$gnome_lines"
       cp -- "$login.lightxdm.bak" "$login.pacnew"
       ;;
+    # A file that a package put there has no line of lightXDM.
+    replaced) cp -- "$login.lightxdm.bak" "$login.pacnew" ;;
   esac
   de="${4:-$de}"
   printf '%s\n' "$record" >"$doctor_etc/lightxdm/pam-keyring"
@@ -4204,6 +4206,7 @@ second_account_rows() {
     edited) content="$(grep -v 'pam_env[.]so readenv' <<<"$content")" ;;
     no-conf*) rm -- "$conf" ;;
     no-block) content="$(grep -vE "$block_re" <<<"$content")" ;;
+    replaced) content="$(grep -vE "$block_re" <<<"$content")"$'\n# newer version of the package' ;;
   esac
   printf '%s\n' "$content" ${lines:+"$lines"} >"$login"
   # The file as lightXDM left it, unless a package put another one there.
@@ -4234,8 +4237,9 @@ doctor_second_account_keyring_case() (
     on="$(second_account_rows "$state" on secondary)"
     off="$(second_account_rows "$state" off secondary)"
     # A half set is "missing" for an account that wants the lines and "partial" for one that does not: one remedy for both.
+    # In a replaced file all lines are missing, which only an account that wants them hears about beside the replacement.
     if [[ "$on" != *"$want"* || "$off" != *"$want"* || "$off" == *"keyring unlock is off"* ||
-      ( "$state" != half* && "$off" != "$on" ) ]]; then
+      ( "$state" != half* && "$state" != replaced && "$off" != "$on" ) ]]; then
       echo "[$state] want=[$want] on=[$on] off=[$off]"
       return 1
     fi

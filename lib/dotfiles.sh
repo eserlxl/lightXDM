@@ -299,7 +299,7 @@ record_dotfile() {
   done
   ensure_user_state_dir "$dir" || return 1
   state_path_is_safe "$file" || return 1
-  if ! { tmp="$(mktemp "$dir/.installed-dotfiles.XXXXXX")" &&
+  if [[ "$(recorded_dotfile_sum "$target")" != "${sum%% *}" ]] && ! { tmp="$(mktemp "$dir/.installed-dotfiles.XXXXXX")" &&
     printf '%s\n' "${kept[@]}" "${sum%% *}  $rel" >"$tmp" &&
     chmod 644 -- "$tmp" &&
     mv -Tf -- "$tmp" "$file"; }; then
@@ -382,18 +382,32 @@ remove_pending_dotfile() {
   save_edited_pending_dotfile "$@" || return 0
   if [[ "$1" == 1 ]]; then
     [[ ! -e "$new" && ! -L "$new" ]] || printf 'Remove pending update: %s\n' "$new"
-  else
-    rm -f -- "$new" || log "WARNING: could not remove $new; remove it by hand."
+  elif [[ -e "$new" || -L "$new" ]]; then
+    if rm -f -- "$new"; then
+      update_note "Removed $new"
+    else
+      log "WARNING: could not remove $new; remove it by hand."
+    fi
   fi
 }
 
+# True when this text was installed or offered before, even if the waiting copy was edited or dismissed, or is in place:
+# a ~/.wayland-session without execute permission is switched off and has nothing to merge.
+dotfile_template_seen() {
+  local source="$1" target="$2" new="$2.lightxdm-new" sum
+  sum="$(sha256sum <"$source")" || return 1
+  cmp -s -- "$source" "$target" || [[ "$(recorded_dotfile_sum "$target")" == "${sum%% *}" ||
+    "$(recorded_dotfile_sum "$new")" == "${sum%% *}" ]] ||
+    { [[ -f "$new" ]] && cmp -s -- "$source" "$new"; }
+}
+
 # --update refreshes a dotfile only while it is lightXDM's own unchanged copy. An edited file (or a
-# symlink) stays, with the current template beside it as *.lightxdm-new; a path that is not a regular
+# symlink) stays, with any newer template beside it as *.lightxdm-new; a path that is not a regular
 # file (a FIFO, a directory) stays with none, since accept cannot replace it; a dotfile the user removed
 # stays removed; one this lightXDM version adds for the first time is installed.
 update_dotfile() {
   local preview="$1" mode="$2" source="$3" target="$4"
-  local new="${target}.lightxdm-new" absent="${target}.lightxdm.absent" last=0
+  local new="${target}.lightxdm-new" absent="${target}.lightxdm.absent" last=0 current=0
   if ! home_target_parent_is_safe "$target"; then
     if [[ "$preview" == 1 ]]; then
       printf 'Dotfile: %s (skipped: unsafe parent directory; --update)\n' "$target"
@@ -414,24 +428,39 @@ update_dotfile() {
     return 0
   fi
   if [[ ! -e "$target" && ! -L "$target" ]] || dotfile_unchanged "$target" "$source"; then
-    check_dotfile_copyable "$target" || return
-    ! is_last_start_script "$target" || last=1
+    if [[ -f "$target" ]] && cmp -s -- "$source" "$target" && [[ "$(stat -c %a -- "$target")" == "$mode" ]]; then
+      current=1
+      [[ ! -e "$new" && ! -L "$new" ]] || check_dotfile_dir_writable "$target" || return
+    else
+      check_dotfile_copyable "$target" || return
+      ! is_last_start_script "$target" || last=1
+    fi
     if [[ "$preview" == 1 ]]; then
-      printf 'Dotfile: %s\n' "$target"
+      if [[ $current -eq 1 ]]; then
+        printf 'Dotfile: %s (up to date)\n' "$target"
+      else
+        printf 'Dotfile: %s\n' "$target"
+      fi
       [[ $last -eq 0 ]] || save_edited_dotfile_copy "$target" 1
       save_edited_pending_dotfile 1 "$target"
       return
     fi
-    [[ ! -e "$absent" && ! -L "$absent" ]] || absent=""
-    if [[ ! -e "$target" ]]; then
-      preserve_dotfile "$target" "$source" || return
-    elif [[ $last -eq 1 ]]; then
-      save_edited_dotfile_copy "$target" || return
+    if [[ $current -eq 0 ]]; then
+      [[ ! -e "$absent" && ! -L "$absent" ]] || absent=""
+      if [[ ! -e "$target" ]]; then
+        preserve_dotfile "$target" "$source" || return
+      elif [[ $last -eq 1 ]]; then
+        save_edited_dotfile_copy "$target" || return
+      fi
+      write_dotfile "$mode" "$source" "$target" "$absent" || return
+      update_note "Renewed $target"
     fi
-    write_dotfile "$mode" "$source" "$target" "$absent" || return
     record_dotfile "$target" || log "WARNING: Could not record $target in $(dotfile_record_file)."
     save_edited_pending_dotfile 0 "$target" || return
-    rm -f -- "$new"
+    if [[ -e "$new" || -L "$new" ]]; then
+      rm -f -- "$new" || return
+      update_note "Removed $new"
+    fi
     return 0
   fi
   # A link to a file with the current text has nothing to merge.
@@ -450,6 +479,10 @@ update_dotfile() {
     fi
     return 0
   fi
+  if dotfile_template_seen "$source" "$target"; then
+    [[ "$preview" != 1 ]] || printf 'Dotfile: %s (stays: your own edits; no newer template)\n' "$target"
+    return 0
+  fi
   # An unreadable file counts as edited and stays, so only its directory must take the new copy.
   check_dotfile_dir_writable "$target" || return
   save_edited_pending_dotfile "$preview" "$target" || return
@@ -458,7 +491,8 @@ update_dotfile() {
     return 0
   fi
   write_dotfile "$mode" "$source" "$new" || return
-  # The next package update does not offer the same text again.
+  update_note "Wrote the current template beside your own edits: $new"
+  # Dismissing the waiting copy keeps the record of the text already offered.
   record_dotfile "$new" || log "WARNING: Could not record $new in $(dotfile_record_file)."
   log "$target has your own edits, so --update leaves it alone; the current template is in $new (compare: $(printf 'diff -u %q %q' "$target" "$new"))."
 }
@@ -468,7 +502,7 @@ update_dotfile() {
 # such a file, and package_update_left for one that waits for the user: a changed file whose current version was neither
 # installed nor offered yet, or a file that this version adds.
 package_update_renews() {
-  local mode="$1" source="$2" target="$3" sum
+  local mode="$1" source="$2" target="$3"
   # The user's own template did not come with the package, and lightXDM never writes behind a linked folder.
   [[ "$source" == "$SCRIPT_DIR/"* ]] && home_target_parent_is_safe "$target" || return 1
   if [[ ! -e "$target" && ! -L "$target" ]]; then
@@ -485,9 +519,7 @@ package_update_renews() {
     package_update_due=1
     return 0
   fi
-  sum="$(sha256sum <"$source")"
-  [[ "$(recorded_dotfile_sum "$target")" == "${sum%% *}" || "$(recorded_dotfile_sum "$target.lightxdm-new")" == "${sum%% *}" ]] ||
-    { [[ -f "$target.lightxdm-new" ]] && cmp -s -- "$source" "$target.lightxdm-new"; } || package_update_left=1
+  dotfile_template_seen "$source" "$target" || package_update_left=1
   return 1
 }
 

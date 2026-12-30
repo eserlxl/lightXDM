@@ -53,7 +53,7 @@ Bash reads `~/.bash_profile`. [zsh and fish](startx-autologin.md#zsh-and-fish-us
 
 ### Safe Updates, Diagnostics & Recovery
 
-The [package hook](installation.md#package-updates) renews unedited bundled files. [Manual updates](cli-reference.md#update) offer replacements beside edited launchers. **[Reinstallation](installation.md#configuration-lifecycle) replaces launchers.** Unrecognized originals and distinct edits get backups. Recognized shipped copies can be removed without one.
+The [package hook](installation.md#package-updates) renews older unedited bundled files. [Manual updates](cli-reference.md#update) offer new template text beside edited launchers and remember that text after dismissal. **[Reinstallation](installation.md#configuration-lifecycle) replaces launchers.** Unrecognized originals and distinct edits get backups. Recognized shipped copies can be removed without one.
 
 By default, if the previous 30 seconds include three launches, the next login pauses startup and gives you a shell. See [Recovery](startx-autologin.md#recovery) for slow crashes and hangs. **With `return-to-shell`, a crash can expose an authenticated shell to anyone at the keyboard.**
 

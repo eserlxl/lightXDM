@@ -765,6 +765,7 @@ refresh_managed_shell_hooks_on_update() {
     fi
     rm -f -- "$block_file" "$tmp"
     record_shell_hook_or_warn "$rel"
+    update_note "Renewed $target"
     log "Updated lightXDM shell hook ($kind) in $target."
   done
 }
