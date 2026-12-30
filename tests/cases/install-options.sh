@@ -975,9 +975,9 @@ chmod +x "$fish_stub_dir/getent"
 cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$HOME/.bash_profile"
 
 set +e
-out_zsh="$(USER=testuser run_main_with_stubs "$zsh_stub_dir:$sudo_pw_dir" --no-packages --de i3 2>&1)"
+out_zsh="$(USER=testuser run_main_with_stubs "$zsh_stub_dir:$sudo_pw_dir" --no-packages --de i3 --setup-shell none 2>&1)"
 status_zsh=$?
-out_fish="$(USER=testuser run_main_with_stubs "$fish_stub_dir:$sudo_pw_dir" --no-packages --de i3 2>&1)"
+out_fish="$(USER=testuser run_main_with_stubs "$fish_stub_dir:$sudo_pw_dir" --no-packages --de i3 --setup-shell none 2>&1)"
 status_fish=$?
 out_bash="$(USER=testuser run_main_with_stubs "$bash_stub_dir:$sudo_pw_dir" --no-packages --de i3 2>&1)"
 status_bash=$?
@@ -999,7 +999,7 @@ if [[ $status_zsh -eq 0 && "$out_zsh" == *"WARNING:"* && "$out_zsh" == *'~/.zpro
   "$out_fish" != *"will auto-start on TTY1"* && "$out_fish" != *"No need to run 'startx'"* &&
   $status_bash -eq 0 && "$out_bash" != *"WARNING:"* &&
   "$out_bash" == *"- i3 will auto-start on TTY1 for testuser"* && "$out_bash" == *"No need to run 'startx'."* ]]; then
-  pass "main warns for non-bash login shells (zsh, fish) and keeps bash closing message unchanged"
+  pass "main --setup-shell none warns for non-bash login shells (zsh, fish) and keeps bash closing message unchanged"
 else
   fail "main login shell check (zsh=$status_zsh:$out_zsh | fish=$status_fish:$out_fish | bash=$status_bash:$out_bash)"
 fi
@@ -1017,7 +1017,7 @@ EOF
 chmod +x "$sh_stub_dir/getent"
 
 set +e
-out_zsh_in="$(HOME="$TMP_DIR/nonbash_zsh_in" ZDOTDIR="$TMP_DIR/nonbash_zsh_in/.config/zsh" USER=testuser run_main_with_stubs "$zsh_stub_dir:$sudo_pw_dir" --no-packages --de i3 2>&1)"
+out_zsh_in="$(HOME="$TMP_DIR/nonbash_zsh_in" ZDOTDIR="$TMP_DIR/nonbash_zsh_in/.config/zsh" USER=testuser run_main_with_stubs "$zsh_stub_dir:$sudo_pw_dir" --no-packages --de i3 --setup-shell none 2>&1)"
 status_zsh_in=$?
 out_zsh_out="$(HOME="$TMP_DIR/nonbash_zsh_out" ZDOTDIR="$TMP_DIR/outside_zsh" USER=testuser run_main_with_stubs "$zsh_stub_dir:$sudo_pw_dir" --no-packages --de i3 2>&1)"
 status_zsh_out=$?
@@ -1096,7 +1096,7 @@ out_zsh_upd_hook="$(run_hook_upd_with_stubs "$zsh_stub_dir:$sudo_pw_dir" "$zsh_h
 status_zsh_upd_hook=$?
 out_fish_upd_hook="$(run_hook_upd_with_stubs "$fish_stub_dir:$sudo_pw_dir" "$fish_hook_home" --update 2>&1)"
 status_fish_upd_hook=$?
-HOME="$zsh_nohook_home" USER=testuser run_main_with_stubs "$zsh_stub_dir:$sudo_pw_dir" --no-packages --de i3 >/dev/null 2>&1
+HOME="$zsh_nohook_home" USER=testuser run_main_with_stubs "$zsh_stub_dir:$sudo_pw_dir" --no-packages --de i3 --setup-shell none >/dev/null 2>&1
 out_zsh_upd_nohook="$(run_hook_upd_with_stubs "$zsh_stub_dir:$sudo_pw_dir" "$zsh_nohook_home" --update 2>&1)"
 status_zsh_upd_nohook=$?
 set -e

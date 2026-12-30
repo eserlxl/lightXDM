@@ -318,8 +318,8 @@ done <<<"$comp_b_out"
 if [[ $comp_b_rc -ne 0 ]]; then
   comp_b_report+=" [rc=$comp_b_rc]"
 fi
-if [[ "$comp_b_shell" != "zsh fish auto remove" ]]; then
-  comp_b_report+=" [--setup-shell got '$comp_b_shell', expected 'zsh fish auto remove']"
+if [[ "$comp_b_shell" != "zsh fish auto none remove" ]]; then
+  comp_b_report+=" [--setup-shell got '$comp_b_shell', expected 'zsh fish auto none remove']"
 fi
 if [[ "$comp_b_login" != "password preset-user autologin" ]]; then
   comp_b_report+=" [--login-mode got '$comp_b_login', expected 'password preset-user autologin']"
@@ -1730,12 +1730,12 @@ if comp_fish_path="$(command -v fish)"; then
     fi
 
     mapfile -t comp_fish_got_shell <<<"$comp_fish_a_shell"
-    for comp_val in zsh fish auto remove; do
+    for comp_val in zsh fish auto none remove; do
       if ! grep -Fxq -- "$comp_val" <<<"$comp_fish_a_shell"; then
         comp_fish_a_report+=" [--setup-shell missing $comp_val]"
       fi
     done
-    if [[ ${#comp_fish_got_shell[@]} -ne 4 ]]; then
+    if [[ ${#comp_fish_got_shell[@]} -ne 5 ]]; then
       comp_fish_a_report+=" [--setup-shell count=${#comp_fish_got_shell[@]}]"
     fi
 
@@ -2001,12 +2001,12 @@ if comp_zsh_path="$(command -v zsh)"; then
     fi
 
     mapfile -t comp_zsh_got_shell <<<"$comp_zsh_b_shell"
-    for comp_val in zsh fish auto remove; do
+    for comp_val in zsh fish auto none remove; do
       if ! grep -Fxq -- "$comp_val" <<<"$comp_zsh_b_shell"; then
         comp_zsh_b_report+=" [--setup-shell missing $comp_val]"
       fi
     done
-    if [[ ${#comp_zsh_got_shell[@]} -ne 4 ]]; then
+    if [[ ${#comp_zsh_got_shell[@]} -ne 5 ]]; then
       comp_zsh_b_report+=" [--setup-shell count=${#comp_zsh_got_shell[@]}]"
     fi
 

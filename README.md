@@ -48,7 +48,7 @@ cd lightXDM
 bash install.sh
 ```
 
-For **zsh or fish**, remove conflicting start commands. If the login file or a parent directory is linked, [add the snippet manually](docs/startx-autologin.md#zsh-and-fish-users). Otherwise run `lightxdm-install --setup-shell auto` or `bash install.sh --setup-shell auto` in the clone.
+For **zsh or fish**, remove conflicting start commands first. The installer adds a start block to your login file. If that file or a parent directory is linked, [add the snippet manually](docs/startx-autologin.md#zsh-and-fish-users).
 
 Restart and log in on TTY1. In a desktop terminal run `lightxdm-install --verify-session` or `bash install.sh --verify-session` in the folder of your Git clone. Look for `ok` on TTY, session type and any expected keyring unlock. `skip` means unverified.
 
@@ -88,7 +88,7 @@ See [desktop IDs, startup commands and Polkit agents](docs/features.md#multi-des
 - `~/.bash_profile` takes precedence over `~/.profile` and `~/.bash_login`. TTY1 starts the desktop before `~/.bashrc`. Put settings in a [session template](docs/installation.md#session-files-and-backups).
 - Unless given `--no-keyring`, the owner's install backs up `/etc/pam.d/login` before adding [keyring rules](docs/installation.md#keyring-unlock). **Check local rules before accepting [`login.pacnew`](docs/installation.md#updating-the-pam-login-file).**
 - [GNOME](docs/installation.md#gnome-session-requirements) needs a separate PAM block even with `--no-keyring`. It serves only the machine login owner on TTY1.
-- [zsh and fish](docs/startx-autologin.md#zsh-and-fish-users) ignore `~/.bash_profile`. Set up their login files before restarting.
+- [zsh and fish](docs/startx-autologin.md#zsh-and-fish-users) ignore `~/.bash_profile`. The installer adds a start block to their login file unless you pass `--setup-shell none` with `--de <id>`. **Read its warning if it cannot.**
 - A fingerprint or security key can [bypass the password](docs/installation.md#keyring-unlock), leaving the keyring locked.
 - The owner's install [disables selected display managers](docs/installation.md#what-the-installer-does) for the next boot. Ly can remain on TTY2. Logging out can return you to the running display manager.
 - **Never run `lightxdm-install` or `install.sh` as root or with `sudo`** except for [`--set-owner <user>`](docs/cli-reference.md#root-and-user-rules). Setup requests `sudo` and can ask again.

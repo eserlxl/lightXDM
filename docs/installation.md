@@ -51,7 +51,7 @@ yay -S lightxdm    # or: paru -S lightxdm
 lightxdm-install   # as your regular user, not root
 ```
 
-For zsh or fish, remove conflicting start commands. Run `lightxdm-install --setup-shell auto` unless the login file or a parent is a symlink. For links [add the start block manually](startx-autologin.md#zsh-and-fish-users).
+For zsh or fish, remove conflicting start commands first. The installer adds the start block to your login file unless the file or a parent is a symlink. For links [add the start block manually](startx-autologin.md#zsh-and-fish-users).
 
 For [guided setup](cli-reference.md#install-a-desktop) use `lightxdm-install --guided` instead. Restart and [check the login](#check-the-login).
 
@@ -200,7 +200,7 @@ cd lightXDM
 bash install.sh
 ```
 
-For zsh or fish, remove conflicting start commands before restarting. Run `bash install.sh --setup-shell auto` unless the login file or a parent is a symlink. For links [add the start block manually](startx-autologin.md#zsh-and-fish-users).
+For zsh or fish, remove conflicting start commands first. The installer adds the start block to your login file unless the file or a parent is a symlink. For links [add the start block manually](startx-autologin.md#zsh-and-fish-users).
 
 Inside `arch-chroot` before the first boot of a new system, switch to your user first with `su - <user>`. lightXDM checks the TTY1 login in the unit files on disk because systemd has not loaded them yet.
 
@@ -254,7 +254,9 @@ The installer detects built-in desktops by their installed packages. With one ma
 
 Before choosing GNOME, read its [session requirements](#gnome-session-requirements). **GNOME cannot lock the screen without GDM.** On X11, [light-locker works only under LightDM](#screen-locking-with-light-locker).
 
-For the machine login owner, a full install requests the [desktop packages](#dependencies) unless you pass `--no-packages`. It then checks the launcher, copies the [login files](#configuration-lifecycle), configures [PAM](#keyring-unlock) and hands the next boot to TTY1.
+For the machine login owner, a full install requests the [desktop packages](#dependencies) unless you pass `--no-packages`. It then checks the launcher, copies the [login files](#configuration-lifecycle), adds the [start block](startx-autologin.md#zsh-and-fish-users) for a zsh or fish login shell, configures [PAM](#keyring-unlock) and hands the next boot to TTY1.
+
+**Changes made without asking.** An install and its preview say when a display manager logs you in without a password today, because TTY1 will ask for it. They also say when the command leaves out an option that your last install of the same desktop saved, and name the option that keeps it.
 
 **Launcher checks.** Before copying login files or changing PAM or display managers, the installer checks the launcher. Adopting a waiting launcher runs the same checks. The syntax check runs before the package step. It reads a launcher without a `#!` line as Bash and skips one that names another interpreter than `sh` or Bash. The program check runs after the package step. It looks up a literal executable by absolute path or on `PATH`, including `~/.local/bin`.
 

@@ -1501,11 +1501,12 @@ fi
 
 inst_aur="$(sed -n '/^## Install from the AUR/,/^## Machine login ownership/p' "$REPO_ROOT/docs/installation.md")"
 inst_clone="$(sed -n '/^## Quick Install/,/^### Options/p' "$REPO_ROOT/docs/installation.md")"
-if [[ "$inst_aur" == *"zsh or fish"*"lightxdm-install --setup-shell auto"* &&
-  "$inst_clone" == *"zsh or fish"*"bash install.sh --setup-shell auto"*"After the next login"* ]]; then
-  pass "both quick installs set up zsh or fish before the next login"
+if [[ "$inst_aur" == *"zsh or fish, remove conflicting start commands first. The installer adds the start block"* &&
+  "$inst_clone" == *"zsh or fish, remove conflicting start commands first. The installer adds the start block"*"After the next login"* &&
+  "$inst_aur$inst_clone" != *"--setup-shell auto"* ]]; then
+  pass "both quick installs say that zsh or fish needs no second command"
 else
-  fail "quick installs need the zsh or fish setup command before the next login"
+  fail "quick installs must say that the installer sets up zsh or fish, without a second command"
 fi
 
 # After the restart a terminal opens in the home folder, where "bash install.sh" finds nothing.

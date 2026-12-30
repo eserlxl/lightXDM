@@ -1256,7 +1256,7 @@ if [[ $can_unshare -eq 1 ]]; then
 fi
 
 ss_rm_help="$(run_setup_shell_cmd --help 2>&1 || true)"
-if [[ "$ss_rm_help" != *"--setup-shell <zsh|fish|auto|remove>"* ]]; then
+if [[ "$ss_rm_help" != *"--setup-shell <zsh|fish|auto|none|remove>"* ]]; then
   ss_rm_ok=0
   ss_rm_report+=" missing-help;"
 fi
@@ -1265,6 +1265,196 @@ if [[ $ss_rm_ok -eq 1 ]]; then
   pass "install.sh --setup-shell remove strips managed zsh/fish and recorded hooks safely with --dry-run"
 else
   fail "install.sh --setup-shell remove:$ss_rm_report"
+fi
+
+# An install writes the start block of a zsh or fish login shell itself where the guided setup would ask for it. A file that it
+# leaves alone gets the note of the summary, and the preview names the same file and gives the same warning.
+ss_ty_run() (
+  unset ZDOTDIR XDG_CONFIG_HOME
+  [[ "$ss_ty_kind" != outside ]] || export ZDOTDIR="$ss_ty_out" XDG_CONFIG_HOME="$ss_ty_out"
+  FAKE_SHELL="/usr/bin/$ss_ty_shell" run_setup_shell_cmd "$@" 2>&1
+)
+ss_typed_install() { ss_ty_run --de i3 --no-packages --no-keyring "$@"; }
+ss_ty_print() { stat -c '%F %i %s %.Y' "$ss_ty_file" 2>/dev/null || echo none; }
+ss_ty_out="$setup_shell_dir/typed_outside"
+for ss_ty_row in zsh:{missing,own-lines,custom,ambiguous,broken,readonly,link,outside,zshenv,none} fish:{missing,own-lines,custom,broken,link,outside,none} bash:missing; do
+  ss_ty_shell="${ss_ty_row%%:*}" ss_ty_kind="${ss_ty_row#*:}" ss_ty_args=()
+  ss_ty_report="" ss_ty_writes=0 ss_ty_note="WARNING: Login shell for testuser is /usr/bin/$ss_ty_shell, "
+  reset_setup_shell_fixture
+  rm -rf -- "$ss_ty_out"
+  mkdir -p "$ss_ty_out/fish" "$setup_shell_home/.config/fish"
+  ss_ty_file="$setup_shell_home/.zprofile"
+  [[ "$ss_ty_shell" != fish ]] || ss_ty_file="$setup_shell_home/.config/fish/config.fish"
+  case "$ss_ty_kind" in
+    missing) ss_ty_writes=1 ss_ty_verb="would create" ;;
+    own-lines) ss_ty_writes=1 ss_ty_verb="would append" ; printf '# my line\n' >"$ss_ty_file" ;;
+    custom) ss_ty_note="" ; printf 'exec startx\n' >"$ss_ty_file" ;;
+    ambiguous) ss_ty_note="/usr/bin/zsh — ambiguous TTY1 trigger " ; printf 'eval "exec startx"\n' >"$ss_ty_file" ;;
+    broken) printf '# >>> lightXDM TTY1 auto-start >>>\n' >"$ss_ty_file" ;;
+    readonly) printf '# my line\n' >"$ss_ty_file"; chmod 444 "$ss_ty_file" ;;
+    link) printf '# my line\n' >"$setup_shell_home/real"; ln -s "$setup_shell_home/real" "$ss_ty_file" ;;
+    zshenv) printf 'ZDOTDIR=~/.config/zsh\n' >"$setup_shell_home/.zshenv" ;;
+    none) ss_ty_args=(--setup-shell none) ;;
+  esac
+  [[ "$ss_ty_shell" != bash ]] || ss_ty_writes=0 ss_ty_note=""
+  ss_ty_before="$(ss_ty_print)"
+  ss_ty_rc=0
+  ss_ty_dry="$(ss_typed_install "${ss_ty_args[@]}" --dry-run)" || ss_ty_rc=$?
+  [[ $ss_ty_rc -eq 0 && "$(ss_ty_print)" == "$ss_ty_before" ]] || ss_ty_report+=" [preview rc=$ss_ty_rc out=$ss_ty_dry]"
+  ss_ty_live="$(ss_typed_install "${ss_ty_args[@]}")" || ss_ty_report+=" [install failed: $ss_ty_live]"
+  # Both runs give the same warning, or both give none.
+  [[ "$(grep -F 'WARNING:' <<<"$ss_ty_dry")" == "$(grep -F 'WARNING:' <<<"$ss_ty_live")" ]] ||
+    ss_ty_report+=" [preview and install warn differently: $ss_ty_dry | $ss_ty_live]"
+  if [[ $ss_ty_writes -eq 1 ]]; then
+    [[ "$ss_ty_dry" == *"Shell hook ($ss_ty_shell): $ss_ty_verb "*"$ss_ty_file"* && "$ss_ty_dry$ss_ty_live" != *"WARNING:"* &&
+      "$ss_ty_live" == *"Installed lightXDM shell hook ($ss_ty_shell) in $ss_ty_file."*"i3 will auto-start on TTY1"* ]] ||
+      ss_ty_report+=" [block not announced: $ss_ty_dry | $ss_ty_live]"
+    [[ "$ss_ty_kind" != own-lines ]] || [[ "$(head -n 1 "$ss_ty_file")" == '# my line' ]] || ss_ty_report+=" [own line lost]"
+    ss_ty_before="$(ss_ty_print)"
+    ss_ty_live="$(ss_typed_install)" || ss_ty_report+=" [second install failed]"
+    [[ "$(ss_ty_print)" == "$ss_ty_before" && "$ss_ty_live" != *"shell hook"* && "$(grep -Fc '>>> lightXDM' "$ss_ty_file")" == 1 ]] ||
+      ss_ty_report+=" [second install: $ss_ty_live]"
+  else
+    [[ "$(ss_ty_print)" == "$ss_ty_before" && "$ss_ty_dry$ss_ty_live" != *"hell hook ("* &&
+      -z "$(find "$ss_ty_out" -name .zprofile -o -name config.fish)" ]] || ss_ty_report+=" [file not left alone: $ss_ty_live]"
+    if [[ "$ss_ty_kind" == ambiguous ]]; then
+      # The summary of the install names this file without a warning.
+      [[ "$ss_ty_live" == *"$ss_ty_note"*"(~/.zprofile)"* && "$ss_ty_dry" == *"$ss_ty_note"*"(~/.zprofile)"* ]] ||
+        ss_ty_report+=" [not named: $ss_ty_dry | $ss_ty_live]"
+    elif [[ -n "$ss_ty_note" ]]; then
+      [[ "$ss_ty_live" == *"$ss_ty_note"*"- Add the TTY1 auto-start block to "* ]] || ss_ty_report+=" [no way on: $ss_ty_live]"
+    else
+      [[ "$ss_ty_live" != *"WARNING:"* ]] || ss_ty_report+=" [warned: $ss_ty_live]"
+    fi
+  fi
+  # The reproduce command must not add a block that this account does not have. --recover adds it, as --fix does.
+  ss_ty_live="$(ss_ty_run --status)" || :
+  case "$ss_ty_writes:$ss_ty_kind" in
+    1:*) ss_ty_want=" --setup-shell $ss_ty_shell" ;;
+    0:none) ss_ty_want=" --setup-shell none" ;;
+    *) ss_ty_want="" ;;
+  esac
+  [[ "$ss_ty_live" == *"Reproduce with: "*" --de i3 --no-packages --no-keyring$ss_ty_want"$'\n'* ]] || ss_ty_report+=" [reproduce: $ss_ty_live]"
+  if [[ "$ss_ty_kind" == none ]]; then
+    ss_ty_dry="$(ss_ty_run --recover --dry-run)" || ss_ty_report+=" [recover preview failed]"
+    [[ "$ss_ty_dry" == *"Shell hook ($ss_ty_shell): would create $ss_ty_file"* && ! -e "$ss_ty_file" ]] ||
+      ss_ty_report+=" [recover preview: $ss_ty_dry]"
+    ss_ty_live="$(ss_ty_run --recover)" || ss_ty_report+=" [recover failed]"
+    [[ "$ss_ty_live" == *"Installed lightXDM shell hook ($ss_ty_shell) in $ss_ty_file."* && -f "$ss_ty_file" &&
+      "$ss_ty_dry$ss_ty_live" != *"Note: Login shell"* ]] || ss_ty_report+=" [recover: $ss_ty_live]"
+  elif [[ "$ss_ty_kind" == zshenv ]]; then
+    ss_ty_live="$(ss_ty_run --recover)" || ss_ty_report+=" [recover failed]"
+    [[ "$ss_ty_live" == *"Note: $setup_shell_home/.zshenv sets ZDOTDIR, "* && ! -e "$ss_ty_file" ]] || ss_ty_report+=" [recover: $ss_ty_live]"
+  fi
+  if [[ -z "$ss_ty_report" ]]; then
+    pass "an install without --setup-shell sets up the login shell ($ss_ty_row)"
+  else
+    fail "an install without --setup-shell ($ss_ty_row):$ss_ty_report"
+  fi
+done
+
+# The preview judges the user's own start line by the desktop that it previews.
+reset_setup_shell_fixture
+printf 'exec startx\n' >"$setup_shell_home/.zprofile"
+ss_ty_dry="$(FAKE_SHELL=/usr/bin/zsh run_setup_shell_cmd --de gnome --no-packages --dry-run 2>&1)" || ss_ty_dry+=" failed"
+if [[ "$ss_ty_dry" == *"WARNING: Login shell for testuser is "*"never runs ~/.wayland-session, which starts gnome"* && "$ss_ty_dry" != *" failed" ]]; then
+  pass "the preview of an install names an own start line that never runs the chosen desktop"
+else
+  fail "preview with an own start line for another desktop (out=$ss_ty_dry)"
+fi
+
+# A stopped install names the block among the steps that are done.
+reset_setup_shell_fixture
+mkdir -p "$setup_shell_dir/no_pam_bin"
+printf '%s\n' '#!/usr/bin/env bash' '[[ "$*" != *pam.d/login* || ! -e "$HOME/.zprofile" ]] || exit 1' "exec '$setup_shell_bin/sudo' \"\$@\"" \
+  >"$setup_shell_dir/no_pam_bin/sudo"
+chmod +x "$setup_shell_dir/no_pam_bin/sudo"
+ss_ty_rc=0
+ss_ty_live="$(SETUP_SHELL_PATH="$setup_shell_dir/no_pam_bin:$setup_shell_bin:/usr/bin:/bin" FAKE_SHELL=/usr/bin/zsh run_setup_shell_cmd --de i3 --no-packages 2>&1)" || ss_ty_rc=$?
+if [[ $ss_ty_rc -ne 0 && "$ss_ty_live" == *"Install stopped during configure_pam; already done: copy_dotfiles apply_shell_hook"$'\n'* ]] &&
+  grep -Fq '>>> lightXDM' "$setup_shell_home/.zprofile"; then
+  pass "a stopped install names the start block that it wrote among the steps that are done"
+else
+  fail "stopped install with a start block (rc=$ss_ty_rc out=$ss_ty_live)"
+fi
+
+# --setup-shell none only answers the question of an install.
+ss_ty_report=""
+for ss_ty_row in "--setup-shell none" "--setup-shell none --dry-run" "--recover --setup-shell none"; do
+  read -r -a ss_ty_args <<<"$ss_ty_row"
+  ss_ty_rc=0
+  ss_ty_live="$(FAKE_SHELL=/usr/bin/zsh run_setup_shell_cmd "${ss_ty_args[@]}" 2>&1)" || ss_ty_rc=$?
+  [[ $ss_ty_rc -eq 1 && "$ss_ty_live" == "=> --setup-shell none goes only with an install "*"--help" && "$ss_ty_live" != *$'\n'* ]] ||
+    ss_ty_report+=" [$ss_ty_row rc=$ss_ty_rc out=$ss_ty_live]"
+done
+if [[ -z "$ss_ty_report" ]]; then
+  pass "install.sh refuses --setup-shell none alone and with --recover"
+else
+  fail "--setup-shell none without an install:$ss_ty_report"
+fi
+
+# What an install changes without a question gets one line, the same in the preview: the end of a login without a password, and
+# a saved choice that the command leaves out. A command that changes neither says nothing.
+reset_setup_shell_fixture
+ss_ty_report=""
+mkdir -p "$setup_shell_dir/sddm.conf.d" "$setup_shell_dir/sddm_bin"
+sed -e 's/^    if .*getty@tty1.*/    [[ "${2:-}" != "${FAKE_DM:-}" ]] || { echo enabled; exit 0; }\n&/' \
+  -e 's/^  list-unit-files)$/&\n    echo "${FAKE_DM:-} enabled"/' "$setup_shell_bin/systemctl" >"$setup_shell_dir/sddm_bin/systemctl"
+chmod +x "$setup_shell_dir/sddm_bin/systemctl"
+ss_ty_pwless="Note: sddm logs testuser in without a password today, but TTY1 will ask for it. To keep the login without a password, install with: --no-keyring --autologin "
+ss_ty_dropped() { printf 'Note: the last install of %s used %s. This command does not, so that saved choice is dropped. To keep it, add: %s' "$1" "$2" "$2"; }
+while IFS='|' read -r ss_ty_user ss_ty_dm ss_ty_saved ss_ty_row ss_ty_want ss_ty_login; do
+  reset_setup_shell_fixture
+  mkdir -p "$setup_shell_state/lightxdm" "$setup_shell_home/.config/lightxdm"
+  printf 'exec i3\n' >"$setup_shell_home/.config/lightxdm/.xinitrc-mywm"
+  [[ -z "$ss_ty_saved" ]] || printf '%b' "$ss_ty_saved" >"$setup_shell_state/lightxdm/install-choices"
+  printf '[Autologin]\nUser=%s\n' "$ss_ty_user" >"$setup_shell_dir/sddm.conf.d/a.conf"
+  # A machine with an autologin file and no owner would leave the shared login alone, and so give no note anyway.
+  [[ -z "$ss_ty_login" ]] || printf '%s\n' "$setup_shell_owner_uid" >"$setup_shell_etc/lightxdm/owner-uid"
+  case "$ss_ty_login" in
+    tty1-autologin) printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser tty1\n' \
+      >"$setup_shell_etc/getty@tty1.service.d/lightxdm-autologin.conf" ;;
+    other-owner) printf '%s\n' "$((setup_shell_owner_uid + 1))" >"$setup_shell_etc/lightxdm/owner-uid" ;;
+  esac
+  read -r -a ss_ty_args <<<"$ss_ty_row"
+  for ss_ty_kind in "--dry-run" ""; do
+    # Live, a login change needs the real root, a missing --no-packages the real pacman and Plasma its programs.
+    [[ -n "$ss_ty_kind" || ( "$ss_ty_row" != *login* && "$ss_ty_row" == *--no-packages* && "$ss_ty_row" != *plasma* ) ||
+      "$ss_ty_row" == --update* ]] || continue
+    ss_ty_rc=0
+    ss_ty_live="$(MACHINE_OWNER_FILE="$setup_shell_etc/lightxdm/owner-uid" FAKE_DM="$ss_ty_dm" SDDM_CONF_DIRS="$setup_shell_dir/sddm.conf.d" SDDM_CONF="$setup_shell_dir/no.conf" \
+      SETUP_SHELL_PATH="$setup_shell_dir/sddm_bin:$setup_shell_bin:/usr/bin:/bin" \
+      run_setup_shell_cmd "${ss_ty_args[@]}" ${ss_ty_kind:+"$ss_ty_kind"} 2>&1)" || ss_ty_rc=$?
+    ss_ty_notes="$(grep -E '^=> Note: (sddm logs|the last install)' <<<"$ss_ty_live")" || :
+    case "$ss_ty_want" in
+      "") [[ $ss_ty_rc -eq 0 && -z "$ss_ty_notes" ]] ;;
+      login) [[ $ss_ty_rc -eq 0 && "$ss_ty_notes" == "=> $ss_ty_pwless"* && "$ss_ty_notes" != *$'\n'* ]] ;;
+      *) [[ $ss_ty_rc -eq 0 && "$ss_ty_notes" == "=> $(ss_ty_dropped "${ss_ty_args[1]}" "$ss_ty_want")" ]] ;;
+    esac || ss_ty_report+=" [$ss_ty_user|$ss_ty_dm|$ss_ty_saved|$ss_ty_row $ss_ty_kind rc=$ss_ty_rc notes=$ss_ty_notes out=$ss_ty_live]"
+  done
+done <<'EOF'
+testuser|sddm.service||--de i3 --no-packages|login
+testuser|||--de i3 --no-packages|
+other|sddm.service||--de i3 --no-packages|
+testuser|sddm.service||--de i3 --no-packages --password-login|
+testuser|sddm.service||--de i3 --no-packages --no-keyring --autologin|
+testuser|sddm.service||--de i3 --no-packages||tty1-autologin
+testuser|sddm.service||--de i3 --no-packages||other-owner
+testuser|sddm.service|de=i3\nno_packages=1\n|--update --non-interactive||owner
+other||de=i3\nno_packages=1\nno_keyring=1\n|--de i3 --no-packages|--no-keyring
+other||de=i3\nno_packages=1\nno_keyring=1\n|--de i3 --no-packages --no-keyring|
+other||de=i3\nno_packages=1\nno_keyring=1\n|--de i3|--no-packages --no-keyring
+other||de=mywm\nno_packages=1\nkeyring=kwallet\n|--de mywm --no-packages|--keyring kwallet
+other||de=mywm\nno_packages=1\nkeyring=kwallet\n|--de mywm --no-packages --keyring gnome|
+other||de=mywm\nno_packages=1\nkeyring=gnome\n|--de mywm --no-packages|
+other||de=plasma\nno_packages=1\nkeyring=kwallet\n|--de plasma --no-packages|
+other||de=xfce\nno_packages=0\nno_keyring=1\n|--de i3 --no-packages|
+other||de=i3\nno_packages=0\nno_keyring=0\n|--de i3 --no-packages|
+EOF
+if [[ -z "$ss_ty_report" ]]; then
+  pass "an install says that a login without a password ends and that a saved choice is dropped, and says nothing otherwise"
+else
+  fail "notes on what an install changes without a question:$ss_ty_report"
 fi
 
 # A hook written before XDG_STATE_HOME was set stands only in the default folder's record: --update refreshes it, and
@@ -1935,7 +2125,8 @@ run_upd_ss_cmd() {
 # 1) main, --recover, and --guided detect outdated managed zsh hook
 upd_rec_rc=0
 upd_rec_out="$(FAKE_SHELL=/usr/bin/zsh run_upd_ss_cmd --recover --dry-run 2>&1)" || upd_rec_rc=$?
-if [[ $upd_rec_rc -ne 0 || "$upd_rec_out" != *"older managed TTY1 hook"* || "$upd_rec_out" != *"--setup-shell zsh"* ]]; then
+if [[ $upd_rec_rc -ne 0 || "$upd_rec_out" != *"Shell hook (zsh): would update managed block in $upd_ss_home/.zprofile"* ||
+  "$upd_rec_out" == *"--setup-shell zsh"* ]]; then
   upd_ss_ok=0
   upd_ss_report+=" recover-stale rc=$upd_rec_rc out=[$upd_rec_out];"
 fi
@@ -1961,7 +2152,7 @@ if [[ $EUID -ne 0 && -f "$upd_ss_home/.zprofile" ]]; then
   fi
 fi
 upd_main_rc=0
-upd_main_out="$(FAKE_SHELL=/usr/bin/zsh run_upd_ss_cmd --de i3 --no-packages --no-keyring --non-interactive 2>&1)" || upd_main_rc=$?
+upd_main_out="$(FAKE_SHELL=/usr/bin/zsh run_upd_ss_cmd --de i3 --no-packages --no-keyring --setup-shell none --non-interactive 2>&1)" || upd_main_rc=$?
 if [[ $upd_main_rc -ne 0 || "$upd_main_out" != *"older lightXDM TTY1 auto-start block"* || "$upd_main_out" != *"--setup-shell zsh"* ]]; then
   upd_ss_ok=0
   upd_ss_report+=" main-stale rc=$upd_main_rc out=[$upd_main_out];"
@@ -1980,7 +2171,8 @@ upd_g_out="$(printf '9\n1\nn\n' | env -u SHELLOPTS -u SUDO_USER -u ZDOTDIR -u XD
   SETUP_SHELL_SUDO_LOG="$upd_ss_dir/sudo.log" \
   SESSION_ROOT="$upd_ss_dir/empty_sess" \
   bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || upd_g_rc=$?
-if [[ $upd_g_rc -ne 0 || "$upd_g_out" != *"Update older auto-start hook in ~/.zprofile (--setup-shell zsh)?"* ]]; then
+if [[ $upd_g_rc -ne 0 || "$upd_g_out" != *"Update older auto-start hook in ~/.zprofile (--setup-shell zsh)?"* ||
+  "$upd_g_out" != *"Equivalent command: "*" --setup-shell none"$'\n'* || "$upd_g_out" == *"would update managed block"* ]]; then
   upd_ss_ok=0
   upd_ss_report+=" guided-stale rc=$upd_g_rc out=[$upd_g_out];"
 fi
@@ -2013,7 +2205,8 @@ upd_dry_rc=0
 upd_dry_out="$(FAKE_SHELL=/usr/bin/zsh run_upd_ss_cmd --update --dry-run 2>&1)" || upd_dry_rc=$?
 if [[ $upd_dry_rc -ne 0 ||
   "$upd_dry_out" != *"Shell hook (zsh): would update managed block in $upd_ss_home/.zprofile"* ||
-  "$upd_dry_out" != *"Shell hook (fish): would update managed block in $upd_ss_home/.config/custom/hook.fish"* ]] ||
+  "$upd_dry_out" != *"Shell hook (fish): would update managed block in $upd_ss_home/.config/custom/hook.fish"* ||
+  "$upd_dry_out" == *"older lightXDM TTY1 auto-start block"* ]] ||
   grep -Fq 'startx-attempts' "$upd_ss_home/.zprofile" ||
   grep -Fq 'startx-attempts' "$upd_ss_home/.config/custom/hook.fish"; then
   upd_ss_ok=0

@@ -158,6 +158,17 @@ guided_uwsm_no_out="$(printf '1\nn\n2\n\n' | env HOME="$guided_case/home" USER=t
   bash "$REPO_ROOT/install.sh" --dry-run --guided 2>&1)"
 guided_uwsm_no_rc=$?
 rm -f "$guided_case/bin/uwsm"
+# The answer no stands in the equivalent command, which would write the block without it.
+guided_hook_no_out="$(printf '1\n2\nn\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin" \
+  GUIDED_SHELL=/usr/bin/zsh GUIDED_PKGS="" SESSION_ROOT="$guided_case/sess" \
+  DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
+  bash "$REPO_ROOT/install.sh" --dry-run --guided 2>&1)"
+guided_hook_no_rc=$?
+if [[ $guided_hook_no_rc -ne 0 || "$guided_hook_no_out" == *"Shell hook (zsh):"* ||
+  "$guided_hook_no_out" != *"Equivalent command:"*" --keyring kwallet --password-login --setup-shell none"$'\n'* ]]; then
+  guided_ok=0
+  guided_report+=" [start block declined rc=$guided_hook_no_rc out=$guided_hook_no_out]"
+fi
 if [[ $guided_uwsm_yes_rc -ne 0 ||
   "$guided_uwsm_yes_out" != *"Start the compositor through uwsm (--uwsm)? [y/N]:"* ||
   "$guided_uwsm_yes_out" != *"Equivalent command:"*"--install-session "*"hyprland.desktop --wayland --uwsm --keyring kwallet --password-login --setup-shell zsh"* ||

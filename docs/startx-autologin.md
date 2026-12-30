@@ -71,14 +71,16 @@ Tux is the Linux mascot by Larry Ewing. The Arch Linux name and logo are tradema
 
 Remove your own desktop start line first. lightXDM adds no block beside your own `exec startx`, which never starts a Wayland desktop. A line such as `exec sway` or `exec uwsm start ...` runs before lightXDM's block.
 
-If `~/.zshenv` or `/etc/zsh/zshenv` sets `ZDOTDIR`, `--status`, `--doctor` and `--preflight` report it when the variable is missing from the environment. Export it there and log in again so setup finds the right file. **For a linked login file or parent directory use the manual snippet below.** Otherwise run `lightxdm-install --setup-shell auto` or the first clone command below before your next login. Repeating it updates the same block.
+If `~/.zshenv` or `/etc/zsh/zshenv` sets `ZDOTDIR`, `--status`, `--doctor` and `--preflight` report it when the variable is missing from the environment. Export it there and log in again so setup finds the right file.
+
+**An install adds the block itself** to the login file of your zsh or fish login shell, and so does `--recover`. They leave alone a file with a start line of your own or incomplete markers, one that you cannot write, one outside `$HOME` and one that is linked or lies below a linked directory. They then say what to do unless your own line starts the desktop. **For a link use the manual snippet below.** `--setup-shell none` with an install leaves the file as it is. `lightxdm-update` renews a block but adds none. To change only the block, use these commands (`lightxdm-install` in the package).
 
 ```sh
 bash install.sh --setup-shell auto     # or pass zsh / fish explicitly (supports --dry-run and --recover)
 bash install.sh --setup-shell remove   # strip lightXDM's managed zsh/fish blocks without uninstalling (supports --dry-run, no sudo)
 ```
 
-**Keep personal lines outside `# >>> lightXDM TTY1 auto-start >>>` and `# <<< lightXDM TTY1 auto-start <<<`.** `lightxdm-update` or `bash install.sh --update` replaces the entire marked block, including your edits. `--setup-shell` and `--fix` can also replace it. [Uninstall](installation.md#uninstall) removes it and keeps surrounding lines.
+**Keep personal lines outside `# >>> lightXDM TTY1 auto-start >>>` and `# <<< lightXDM TTY1 auto-start <<<`.** `lightxdm-update` or `bash install.sh --update` replaces the entire marked block, including your edits. An install, `--setup-shell`, `--recover` and `--fix` can also replace it. [Uninstall](installation.md#uninstall) removes it and keeps surrounding lines.
 
 A manual update checks default, configured and recorded paths and preserves file permissions. It warns and continues past unwritable files, links and incomplete markers. The preview shows skipped files. The [package hook](installation.md#package-updates) renews only recognized older blocks.
 
@@ -94,7 +96,7 @@ You maintain a block added with `--shell-snippet`. `lightxdm-update`, `--setup-s
 
 An alias or function naming `startx` can stay outside a working block. Without one, `--doctor` and `--setup-shell` may report an ambiguous trigger. Remove your start command or move the function to `~/.zshrc` or `~/.config/fish/functions/<name>.fish` before adding the block.
 
-`--setup-shell` refuses linked paths. Edit the file behind the link. `--status` and `--doctor` accept a working block there as your own. `--fix` handles the current login shell and requires real `~/.config` and `~/.config/lightxdm` directories. For a linked `~/.bash_profile` merge `~/.bash_profile.lightxdm-new` by hand.
+An install, `--recover` and `--setup-shell` write to no linked path. Edit the file behind the link. `--status` and `--doctor` accept a working block there as your own. `--fix` handles the current login shell and requires real `~/.config` and `~/.config/lightxdm` directories. For a linked `~/.bash_profile` merge `~/.bash_profile.lightxdm-new` by hand.
 
 The zsh block belongs in `~/.zprofile` or `$ZDOTDIR/.zprofile`.
 ```zsh

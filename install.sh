@@ -675,7 +675,7 @@ login_file_lacks_setting() {
     [[ ! -L "$SHELL_HOOK_STATUS_PATH" ]] ||
       remedy="compare and merge $SCRIPT_DIR/dotfiles/.bash_profile by hand, then choose keep for any pending update in $install_cmd --dotfile-updates interactive."
   else
-    # lightXDM writes no zsh or fish file unasked: one that starts nothing has nothing to remove.
+    # A zsh or fish file that starts nothing has nothing to remove.
     shell_has_tty1_hook "$SHELL_HOOK_STATUS_KIND" || [[ $? -eq 2 ]] || return 1
     local remove="remove the start block there, then "
     [[ "$SHELL_HOOK_STATUS_STATE" != managed ]] || remove=""
@@ -858,6 +858,7 @@ Sets up a desktop from a TTY1 login instead of a display manager: X11 desktops s
 A default run, as your regular user, asks for your sudo password up front (again only if the package download outlasts sudo's timeout):
   - installs the packages for the desktop (detected, chosen from a menu, or --de)
   - copies ~/.bash_profile and ~/.xinitrc (or ~/.wayland-session for Wayland sessions), saving your own versions first
+  - adds the TTY1 start block to the login file of a zsh or fish login shell that has none (see --setup-shell)
   - appends keyring unlock lines to /etc/pam.d/login (backup at /etc/pam.d/login.lightxdm.bak)
   - for GNOME, adds a TTY1-only PAM line to register the login session as Wayland
   - disables installed display managers (uninstall.sh re-enables them)
@@ -949,9 +950,11 @@ Options:
                     check executables, and suggest --init-template --from-session commands without sudo or changes (use alone, or with --json)
   --shell-snippet <zsh|fish> print the non-bash TTY1 auto-start block for ~/.zprofile ($ZDOTDIR/.zprofile) or
                     ~/.config/fish/config.fish ($XDG_CONFIG_HOME/fish/config.fish) without sudo or changes (use alone)
-  --setup-shell <zsh|fish|auto|remove> install, update, or remove the managed TTY1 auto-start hook in ~/.zprofile ($ZDOTDIR/.zprofile)
+  --setup-shell <zsh|fish|auto|none|remove> install, update, or remove the managed TTY1 auto-start hook in ~/.zprofile ($ZDOTDIR/.zprofile)
                     or ~/.config/fish/config.fish ($XDG_CONFIG_HOME/fish/config.fish), when inside $HOME
                     (alone with optional --dry-run, or pair zsh/fish/auto with --de <id>, --install-session or --recover)
+                    An install and --recover write a missing or older block of your login shell without this option;
+                    none, only with --de <id> or --install-session, leaves the file as it is
   --setup-gpg <gnome|kwallet|auto|remove> configure (or remove) a fenced keyring-backed pinentry-program block in
                     ~/.gnupg/gpg-agent.conf ($GNUPGHOME/gpg-agent.conf when inside $HOME) and reload gpg-agent
                     (standalone with optional --gpg-ssh, --gpg-replace-pinentry and --dry-run, or combined with install);
@@ -990,7 +993,8 @@ Options:
                     and systemd boot health without sudo or changes, with fix commands (use alone, or with --json)
   --recover         restore broken or paused home session dotfiles from validated templates without sudo or
                     package/PAM/systemd changes, saving any edits as *.lightxdm-edited* and clearing
-                    ~/.config/lightxdm/no-autostart (optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>)
+                    ~/.config/lightxdm/no-autostart; also writes a missing or older zsh or fish start block
+                    of your login shell (optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>)
   --resume-autostart check the active TTY1 launcher and, if it passes, clear ~/.config/lightxdm/no-autostart
                     and crash-loop attempt counters without sudo or rewriting home dotfiles (optional --dry-run)
   --fix             automatically diagnose and repair broken home dotfiles, a paused TTY1 auto-start (lifted without
@@ -1059,12 +1063,12 @@ EOF
         ;;
       --setup-shell)
         if [[ $# -lt 2 || -z "$2" || "$2" == -* ]]; then
-          refuse_options "Missing argument for --setup-shell (valid options: zsh fish auto remove)"
+          refuse_options "Missing argument for --setup-shell (valid options: zsh fish auto none remove)"
         fi
         case "$2" in
-          zsh | fish | auto | remove) setup_shell="$2" ;;
+          zsh | fish | auto | none | remove) setup_shell="$2" ;;
           *)
-            refuse_options "Invalid option for --setup-shell: $2 (valid options: zsh fish auto remove)"
+            refuse_options "Invalid option for --setup-shell: $2 (valid options: zsh fish auto none remove)"
             ;;
         esac
         shift 2
@@ -1516,6 +1520,116 @@ EOF
   fi
 }
 
+# Warn when the login shell starts no desktop on TTY1, and set install_main's login_shell, shell_profile, shell_hint and
+# SHELL_HOOK_STATUS_* for the summary. $1 is the session template, $2 the shell whose start block this run writes.
+note_login_shell_start() {
+  local shell_hook_configured=0
+  local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_DISPLAY=""
+  inspect_shell_hook_status "$real_user"
+  login_shell="$SHELL_HOOK_STATUS_LOGIN_SHELL"
+  local main_mode=x11
+  [[ "${1##*/}" != .wayland-session-* ]] || main_mode=wayland
+  if [[ "$login_shell" == *bash ]]; then
+    # --update keeps an edited ~/.bash_profile. The summary shows this note.
+    shell_hint="$(own_start_block_note "$de" "$main_mode" "$(script_cmd install.sh) --recover")" || :
+  elif [[ -n "$login_shell" && "$SHELL_HOOK_STATUS_STATE" != ambiguous ]]; then
+    local main_hook_kind="" main_env_outside=0 main_hook_problem=0
+    case "$login_shell" in
+      *zsh) main_hook_kind="zsh" ;;
+      *fish) main_hook_kind="fish" ;;
+    esac
+    if [[ -n "$main_hook_kind" ]]; then
+      # Asked first, because --setup-shell leaves such a block alone.
+      if shell_hint="$(own_start_block_note "$de" "$main_mode")"; then
+        shell_profile="$SHELL_HOOK_STATUS_DISPLAY"
+      elif [[ "$main_hook_kind" == zsh ]] && shell_hint="$(unseen_zdotdir_note)"; then
+        shell_profile="\$ZDOTDIR/.zprofile"
+        main_env_outside=1
+      elif [[ "$2" == "$main_hook_kind" ]]; then
+        shell_hook_configured=1
+      else
+        case "$SHELL_HOOK_STATUS_STATE" in
+          outside-home)
+            main_env_outside=1
+            case "$main_hook_kind" in
+              zsh) shell_profile="\$ZDOTDIR/.zprofile" ;;
+              fish) shell_profile="\$XDG_CONFIG_HOME/fish/config.fish" ;;
+            esac
+            shell_hint="configured shell directory is outside \$HOME; move it inside \$HOME or add the TTY1 snippet manually with '$(script_cmd install.sh) --shell-snippet $main_hook_kind'"
+            ;;
+          custom)
+            shell_hook_configured=1
+            ;;
+          managed)
+            shell_hook_configured=1
+            if ! managed_shell_hook_is_current "$main_hook_kind" "$SHELL_HOOK_STATUS_PATH"; then
+              log "WARNING: $SHELL_HOOK_STATUS_DISPLAY has an older lightXDM TTY1 auto-start block; update it with '$(script_cmd install.sh) --setup-shell $main_hook_kind'."
+            fi
+            ;;
+          symlink | refused-symlink-dir)
+            main_hook_problem=1
+            shell_profile="$SHELL_HOOK_STATUS_DISPLAY"
+            shell_hint="$(shell_hook_link_remedy)"
+            log "WARNING: Login shell for $real_user is $login_shell, and shell hook at $shell_profile cannot be trusted or read ($SHELL_HOOK_STATUS_STATE). Inspect $shell_profile and $shell_hint."
+            ;;
+          malformed | not-regular | unreadable | unsearchable)
+            main_hook_problem=1
+            shell_profile="$SHELL_HOOK_STATUS_DISPLAY"
+            shell_hint="run '$(script_cmd install.sh) --setup-shell $main_hook_kind' or '$(script_cmd install.sh) --shell-snippet $main_hook_kind' (see $(doc_path startx-autologin.md))"
+            log "WARNING: Login shell for $real_user is $login_shell, and shell hook at $shell_profile cannot be trusted or read ($SHELL_HOOK_STATUS_STATE). Inspect $shell_profile and update with $shell_hint."
+            ;;
+          *)
+            shell_profile="$SHELL_HOOK_STATUS_DISPLAY"
+            shell_hint="run '$(script_cmd install.sh) --setup-shell $main_hook_kind' or '$(script_cmd install.sh) --shell-snippet $main_hook_kind' (see $(doc_path startx-autologin.md))"
+            ;;
+        esac
+      fi
+    else
+      # shellcheck disable=SC2088 # literal home-relative display path for user instructions
+      shell_profile="~/.profile"
+      shell_hint="see \"Other login shells\" in $(doc_path startx-autologin.md)"
+    fi
+    if [[ $shell_hook_configured -eq 0 && $main_hook_problem -eq 0 ]]; then
+      if [[ $main_env_outside -eq 1 ]]; then
+        log "WARNING: Login shell for $real_user is $login_shell, which does not read ~/.bash_profile ($shell_hint)."
+      else
+        log "WARNING: Login shell for $real_user is $login_shell, which does not read ~/.bash_profile. Add the TTY1 auto-start block to $shell_profile ($shell_hint)."
+      fi
+    fi
+  fi
+}
+
+# Say what this install changes without a question: the end of a login without a password, and a saved choice that the
+# command leaves out. Reads install_main's and main's locals through dynamic scope.
+note_unasked_changes() {
+  local dm dm_user="" dropped=""
+  local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
+  # An update repeats the saved choices and leaves an enabled display manager alone.
+  [[ "${UPDATE_RUN:-0}" != 1 ]] || return 0
+  if [[ $shared_login -eq 1 && -z "$install_login" ]]; then
+    for dm in "${DM_LIST[@]}"; do
+      dm_autologin_user "$dm" dm_user && [[ "$dm_user" == "$real_user" ]] || continue
+      grep -Fxq -- "$dm" <<<"$(detect_enabled_dms)" || continue
+      # lightXDM's own autologin stays on, so TTY1 asks for nothing.
+      check_active_autologin_dropin >/dev/null ||
+        log "Note: $dm logs $real_user in without a password today, but TTY1 will ask for it. To keep the login without a password, install with: --no-keyring --autologin (the keyring will not unlock by itself)"
+      break
+    done
+  fi
+  read_install_choices && [[ "$SAVED_CHOICES_DE" == "$de" ]] || return 0
+  [[ "$SAVED_CHOICES_NO_PACKAGES" != 1 || $no_packages -eq 1 ]] || dropped+=" --no-packages"
+  if [[ $no_keyring -eq 0 && -z "$keyring" ]]; then
+    if [[ "$SAVED_CHOICES_NO_KEYRING" == 1 ]]; then
+      dropped+=" --no-keyring"
+    elif [[ "$SAVED_CHOICES_KEYRING" == kwallet ]] && ! is_builtin_de_id "$de"; then
+      # A custom desktop gets GNOME Keyring without the option.
+      dropped+=" --keyring kwallet"
+    fi
+  fi
+  [[ -z "$dropped" ]] ||
+    log "Note: the last install of $de used$dropped. This command does not, so that saved choice is dropped. To keep it, add:$dropped"
+}
+
 # Run the live installation steps and own the EXIT trap lifecycle, reading and writing
 # install_main's and main's locals through dynamic scope. Declares only scratch locals.
 apply_install() {
@@ -1597,80 +1711,7 @@ apply_install() {
     apply_session_journal "$session_journal" 0 || exit 1
     completed_steps+=("$install_step")
   fi
-  local shell_hook_configured=0
-  local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_DISPLAY=""
-  inspect_shell_hook_status "$real_user"
-  login_shell="$SHELL_HOOK_STATUS_LOGIN_SHELL"
-  local main_mode=x11
-  [[ $is_wayland -eq 0 ]] || main_mode=wayland
-  if [[ "$login_shell" == *bash ]]; then
-    # --update keeps an edited ~/.bash_profile. The summary shows this note.
-    shell_hint="$(own_start_block_note "$de" "$main_mode" "$(script_cmd install.sh) --recover")" || :
-  elif [[ -n "$login_shell" && "$SHELL_HOOK_STATUS_STATE" != ambiguous ]]; then
-    local main_hook_kind="" main_env_outside=0 main_hook_problem=0
-    case "$login_shell" in
-      *zsh) main_hook_kind="zsh" ;;
-      *fish) main_hook_kind="fish" ;;
-    esac
-    if [[ -n "$main_hook_kind" ]]; then
-      # Asked first, because --setup-shell leaves such a block alone.
-      if shell_hint="$(own_start_block_note "$de" "$main_mode")"; then
-        shell_profile="$SHELL_HOOK_STATUS_DISPLAY"
-      elif [[ "$main_hook_kind" == zsh ]] && shell_hint="$(unseen_zdotdir_note)"; then
-        shell_profile="\$ZDOTDIR/.zprofile"
-        main_env_outside=1
-      elif [[ "$resolved_setup_shell" == "$main_hook_kind" ]]; then
-        shell_hook_configured=1
-      else
-        case "$SHELL_HOOK_STATUS_STATE" in
-          outside-home)
-            main_env_outside=1
-            case "$main_hook_kind" in
-              zsh) shell_profile="\$ZDOTDIR/.zprofile" ;;
-              fish) shell_profile="\$XDG_CONFIG_HOME/fish/config.fish" ;;
-            esac
-            shell_hint="configured shell directory is outside \$HOME; move it inside \$HOME or add the TTY1 snippet manually with '$(script_cmd install.sh) --shell-snippet $main_hook_kind'"
-            ;;
-          custom)
-            shell_hook_configured=1
-            ;;
-          managed)
-            shell_hook_configured=1
-            if ! managed_shell_hook_is_current "$main_hook_kind" "$SHELL_HOOK_STATUS_PATH"; then
-              log "WARNING: $SHELL_HOOK_STATUS_DISPLAY has an older lightXDM TTY1 auto-start block; update it with '$(script_cmd install.sh) --setup-shell $main_hook_kind'."
-            fi
-            ;;
-          symlink | refused-symlink-dir)
-            main_hook_problem=1
-            shell_profile="$SHELL_HOOK_STATUS_DISPLAY"
-            shell_hint="$(shell_hook_link_remedy)"
-            log "WARNING: Login shell for $real_user is $login_shell, and shell hook at $shell_profile cannot be trusted or read ($SHELL_HOOK_STATUS_STATE). Inspect $shell_profile and $shell_hint."
-            ;;
-          malformed | not-regular | unreadable | unsearchable)
-            main_hook_problem=1
-            shell_profile="$SHELL_HOOK_STATUS_DISPLAY"
-            shell_hint="run '$(script_cmd install.sh) --setup-shell $main_hook_kind' or '$(script_cmd install.sh) --shell-snippet $main_hook_kind' (see $(doc_path startx-autologin.md))"
-            log "WARNING: Login shell for $real_user is $login_shell, and shell hook at $shell_profile cannot be trusted or read ($SHELL_HOOK_STATUS_STATE). Inspect $shell_profile and update with $shell_hint."
-            ;;
-          *)
-            shell_profile="$SHELL_HOOK_STATUS_DISPLAY"
-            shell_hint="run '$(script_cmd install.sh) --setup-shell $main_hook_kind' or '$(script_cmd install.sh) --shell-snippet $main_hook_kind' (see $(doc_path startx-autologin.md))"
-            ;;
-        esac
-      fi
-    else
-      # shellcheck disable=SC2088 # literal home-relative display path for user instructions
-      shell_profile="~/.profile"
-      shell_hint="see \"Other login shells\" in $(doc_path startx-autologin.md)"
-    fi
-    if [[ $shell_hook_configured -eq 0 && $main_hook_problem -eq 0 ]]; then
-      if [[ $main_env_outside -eq 1 ]]; then
-        log "WARNING: Login shell for $real_user is $login_shell, which does not read ~/.bash_profile ($shell_hint)."
-      else
-        log "WARNING: Login shell for $real_user is $login_shell, which does not read ~/.bash_profile. Add the TTY1 auto-start block to $shell_profile ($shell_hint)."
-      fi
-    fi
-  fi
+  note_login_shell_start "$template" "$resolved_setup_shell"
   if [[ $shared_login -eq 1 ]]; then
     # The PAM steps put a changed file in place by a rename, some of them in a subshell that can leave no note.
     local login_stamp gnome_stamp
@@ -1807,6 +1848,8 @@ run_install_mode() {
     fi
     if [[ "$setup_shell" == "remove" ]]; then
       refuse_options "--setup-shell remove must be run standalone (not combined with --recover)."
+    elif [[ "$setup_shell" == none ]]; then
+      refuse_options "--setup-shell none goes only with an install (--de <id> or --install-session <path>)."
     fi
     if [[ $de_specified -eq 1 && -z "$de" ]]; then
       refuse_options "--de requires a desktop id."
@@ -2111,6 +2154,9 @@ run_install_mode() {
   fi
 
   if [[ -n "$setup_shell" && $de_specified -eq 0 ]]; then
+    if [[ "$setup_shell" == none ]]; then
+      refuse_options "--setup-shell none goes only with an install (--de <id> or --install-session <path>)."
+    fi
     if ! only_options_seen --setup-shell --dry-run; then
       refuse_options "Standalone --setup-shell takes only optional --dry-run (or combine zsh/fish/auto with --recover or --de <id>)."
     fi
@@ -2292,7 +2338,7 @@ install_main() {
   local login_mode="" picture=""
   local dotfile_updates=""
   local usage
-  usage="Usage: $(packaged_cmd install.sh || printf 'bash %s' "$0") [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--gpg-replace-pinentry] [--dry-run]] [--autostart-delay <seconds|off> [--dry-run]] [--crash-window <seconds|default> [--dry-run]] [--session-journal <on|off> [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--resume-autostart [--dry-run]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|preset-user|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring] [--picture <tux|arch>]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json] | --verify-session --sync-env [--dry-run]] [--session-log] [--no-keyring] [--autologin|--password-login [--picture <tux|arch>]] [--update [--dry-run] [--non-interactive] [--dotfile-updates <diff|accept|dismiss|interactive>]] [--pam-only [--take-pacnew]] [--set-owner <user> [--dry-run]]"
+  usage="Usage: $(packaged_cmd install.sh || printf 'bash %s' "$0") [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|none|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--gpg-replace-pinentry] [--dry-run]] [--autostart-delay <seconds|off> [--dry-run]] [--crash-window <seconds|default> [--dry-run]] [--session-journal <on|off> [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--resume-autostart [--dry-run]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|preset-user|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring] [--picture <tux|arch>]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json] | --verify-session --sync-env [--dry-run]] [--session-log] [--no-keyring] [--autologin|--password-login [--picture <tux|arch>]] [--update [--dry-run] [--non-interactive] [--dotfile-updates <diff|accept|dismiss|interactive>]] [--pam-only [--take-pacnew]] [--set-owner <user> [--dry-run]]"
   local login_shell="" shell_profile="" shell_hint=""
   local SHELL_HOOK_STATUS_PATH="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
   local mode_rc=0 mode_dispatch=0 saved_args=() update_dotfile_action=""
@@ -2472,6 +2518,13 @@ install_main() {
       return 0
     fi
   fi
+  # As --setup-shell would: zsh and fish read no ~/.bash_profile. An update renews a block and adds none.
+  if [[ "$setup_shell" == none ]]; then
+    setup_shell=""
+  elif [[ -z "$setup_shell" && "${UPDATE_RUN:-0}" != 1 ]]; then
+    setup_shell="$(missing_hook_option)"
+    setup_shell="${setup_shell##* }"
+  fi
   if [[ $dry_run -eq 1 ]]; then
     if [[ $pam_only -eq 1 ]]; then
       local pam_only_keyring="$keyring"
@@ -2510,8 +2563,11 @@ install_main() {
     else
       preview_install "$de" "$no_packages" "$no_keyring" "$install_login" "$keyring" "$real_user" || return $?
     fi
+    note_unasked_changes
+    local preview_setup_shell="" preview_template="$install_session_dest"
     if [[ -n "$setup_shell" ]]; then
       apply_shell_hook "$setup_shell" 1 || return $?
+      preview_setup_shell="$(resolve_setup_shell "$setup_shell")" || return 1
     fi
     if [[ -n "$setup_gpg" ]]; then
       apply_gpg_setup gpg_edit 1 || return $?
@@ -2524,6 +2580,13 @@ install_main() {
     fi
     if [[ -n "$session_journal" ]]; then
       apply_session_journal "$session_journal" 1 || return $?
+    fi
+    # The preview of an update has named the block that it renews.
+    if [[ "${UPDATE_RUN:-0}" != 1 ]]; then
+      [[ -n "$preview_template" ]] || preview_template="$(xinitrc_template "$de")" || return 1
+      note_login_shell_start "$preview_template" "$preview_setup_shell"
+      # The summary of the live run shows this one.
+      [[ "$login_shell" == *bash || "$SHELL_HOOK_STATUS_STATE" != ambiguous ]] || log "Note: $SHELL_HOOK_STATUS_TEXT"
     fi
     return 0
   fi
@@ -2733,6 +2796,7 @@ install_main() {
   check_template_not_self "$de" "$template" || exit 1
   [[ ! -r "$template" ]] || check_session_command_present "$template" || exit 1
 
+  note_unasked_changes
   apply_install
   print_install_summary
 }

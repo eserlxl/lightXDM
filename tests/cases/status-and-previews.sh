@@ -942,7 +942,7 @@ rm -- "$status_cmd_dir/sh_zsh_link"
 rm -- "$status_cmd_dir/sh_zsh_home/.zshenv"
 
 # 3b) Managed shell hook and managed GPG block in --status: Reproduce line and reproduce_args append
-# --setup-shell <zsh|fish> and --setup-gpg <backend> [--gpg-ssh].
+# --setup-shell <zsh|fish|none> and --setup-gpg <backend> [--gpg-ssh].
 cat >"$status_cmd_dir/plasma_login" <<'EOF'
 #%PAM-1.0
 auth       include      system-local-login
@@ -1000,7 +1000,11 @@ pinentry-program $status_cmd_dir/pinentry_bin/pinentry-gnome3
 # <<< lightXDM GPG setup <<<
 EOF
 
+mkdir -p "$status_cmd_dir/no_block_home/.local/state/lightxdm"
+printf '%s\n' 'de=i3' 'no_packages=1' >"$status_cmd_dir/no_block_home/.local/state/lightxdm/install-choices"
+
 for status_m_case in \
+  "no-block|$status_cmd_dir/no_block_home|/usr/bin/fish|$status_cmd_dir/active_login|$status_cmd_dir/state/pam-keyring|--de i3 --no-packages --setup-shell none|--de i3 --no-packages --setup-shell none" \
   "gnome|$status_cmd_dir/managed_home|/usr/bin/zsh|$status_cmd_dir/active_login|$status_cmd_dir/state/pam-keyring|--de gnome --no-packages --setup-shell zsh --setup-gpg gnome|--de gnome --no-packages --setup-shell zsh --setup-gpg gnome" \
   "kwallet-ssh|$status_cmd_dir/managed_ssh_home|/usr/bin/zsh|$status_cmd_dir/plasma_login|$status_cmd_dir/state/pam-keyring-kwallet|--de plasma --no-packages --setup-shell zsh --setup-gpg kwallet --gpg-ssh|--de plasma --no-packages --setup-shell zsh --setup-gpg kwallet --gpg-ssh" \
   "fish-gnome|$status_cmd_dir/managed_fish_home|/usr/bin/fish|$status_cmd_dir/active_login|$status_cmd_dir/state/pam-keyring|--de i3 --no-packages --setup-shell fish --setup-gpg gnome|--de i3 --no-packages --setup-shell fish --setup-gpg gnome"; do

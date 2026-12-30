@@ -879,7 +879,8 @@ status_reproduce_args() {
   # The install command that makes the saved choices again: the arguments --update reruns with
   # (read-only preview, no sudo), plus the owner's preset user or --autologin when this user's
   # lightXDM autologin drop-in is active and keyring unlock is off,
-  # --setup-shell <zsh|fish> when the shell hook state is managed, --setup-gpg <backend>
+  # --setup-shell <zsh|fish> when the shell hook state is managed (none when an install would add
+  # the block that is missing), --setup-gpg <backend>
   # (plus --gpg-ssh when ssh support is on) when the GPG block is lightXDM-managed,
   # --autostart-delay <seconds> when ~/.config/lightxdm/autostart-delay holds a valid delay,
   # --crash-window <seconds> when ~/.config/lightxdm/crash-window holds a valid window,
@@ -917,6 +918,8 @@ status_reproduce_args() {
     fi
     if [[ "$SHELL_HOOK_STATUS_STATE" == "managed" && ( "$SHELL_HOOK_STATUS_KIND" == "zsh" || "$SHELL_HOOK_STATUS_KIND" == "fish" ) ]]; then
       reproduce_args+=(--setup-shell "$SHELL_HOOK_STATUS_KIND")
+    elif [[ "$SHELL_HOOK_STATUS_STATE" == missing* && -n "$(missing_hook_option)" ]]; then
+      reproduce_args+=(--setup-shell none)
     fi
     if [[ "$GPG_SETUP_STATUS_STATE" == "managed" && -n "$GPG_SETUP_STATUS_BACKEND" ]]; then
       reproduce_args+=(--setup-gpg "$GPG_SETUP_STATUS_BACKEND")

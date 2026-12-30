@@ -4991,20 +4991,23 @@ if [[ $rec_rc -ne 0 || "$rec_out" == *"mv "* || "$rec_out" == *".broken"* || "$r
   recover_report+=" healthy-user-template-extra-msg rc=$rec_rc out=[$rec_out];"
 fi
 
-# Non-bash shell reminder does not alter user shell rc
+# A zsh or fish login gets its start block as well; where --setup-shell refuses the file, a note names the way on.
 reset_doctor_gnome_fixture
 rec_rc=0
 rec_out="$(FAKE_SHELL=/usr/bin/zsh run_doctor_cmd --recover 2>&1)" || rec_rc=$?
-if [[ $rec_rc -ne 0 || "$rec_out" != *"without a TTY1 trigger in ~/.zprofile; run:"*"--setup-shell zsh"* || "$rec_out" == *"--shell-snippet"* || -e "$doctor_home/.zprofile" ]]; then
+if [[ $rec_rc -ne 0 || "$rec_out" != *"Installed lightXDM shell hook (zsh) in $doctor_home/.zprofile."* || "$rec_out" == *"Note: Login shell"* ||
+  ! -s "$doctor_home/.zprofile" ]]; then
   recover_ok=0
   recover_report+=" zsh-note rc=$rec_rc out=[$rec_out];"
 fi
 rec_rc=0
 rec_out="$(FAKE_SHELL=/usr/bin/fish run_doctor_cmd --recover 2>&1)" || rec_rc=$?
-if [[ $rec_rc -ne 0 || "$rec_out" != *"without a TTY1 trigger in ~/.config/fish/config.fish; run:"*"--setup-shell fish"* || "$rec_out" == *"--shell-snippet"* || -e "$doctor_home/.config/fish" ]]; then
+if [[ $rec_rc -ne 0 || "$rec_out" != *"Installed lightXDM shell hook (fish) in $doctor_home/.config/fish/config.fish."* ||
+  "$rec_out" == *"Note: Login shell"* || ! -s "$doctor_home/.config/fish/config.fish" ]]; then
   recover_ok=0
   recover_report+=" fish-note rc=$rec_rc out=[$rec_out];"
 fi
+reset_doctor_gnome_fixture
 rec_rc=0
 # shellcheck disable=SC2016 # $1 is intentionally evaluated by the inner bash -c process
 rec_out="$(env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY \

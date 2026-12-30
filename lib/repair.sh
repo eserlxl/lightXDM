@@ -127,6 +127,11 @@ run_recover() {
   local REPAIR_TARGET_DE="" REPAIR_TEMPLATE=""
   validate_repair_target_de "--recover" "$target_de" || return 1
   target_de="$REPAIR_TARGET_DE"
+  # Like --fix. missing_hook_option leaves out what --setup-shell refuses, where a note below names the way on.
+  if [[ -z "$setup_shell" ]]; then
+    setup_shell="$(missing_hook_option)"
+    setup_shell="${setup_shell##* }"
+  fi
   if [[ -n "$setup_shell" ]]; then
     if [[ "$setup_shell" == "remove" ]]; then
       log "--setup-shell remove must be run standalone (not combined with --recover)."
@@ -198,8 +203,9 @@ run_recover() {
         log "Note: Login shell is $login_shell and shell hook at $SHELL_HOOK_STATUS_DISPLAY cannot be trusted or read ($SHELL_HOOK_STATUS_STATE); inspect it and update with: $(script_cmd install.sh) --setup-shell $SHELL_HOOK_STATUS_KIND"
         ;;
       *)
-        if validate_setup_shell "$SHELL_HOOK_STATUS_KIND" 0 >/dev/null 2>&1; then
-          log "Note: Login shell is $login_shell without a TTY1 trigger in $SHELL_HOOK_STATUS_DISPLAY; run: $(script_cmd install.sh) --setup-shell $SHELL_HOOK_STATUS_KIND"
+        local zdotdir_note=""
+        if [[ "$SHELL_HOOK_STATUS_KIND" == zsh ]] && zdotdir_note="$(unseen_zdotdir_note)"; then
+          log "Note: $zdotdir_note"
         else
           log "Note: Login shell is $login_shell without a TTY1 trigger in $SHELL_HOOK_STATUS_DISPLAY; add the block printed by: $(script_cmd install.sh) --shell-snippet $SHELL_HOOK_STATUS_KIND"
         fi

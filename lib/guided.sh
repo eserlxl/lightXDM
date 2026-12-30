@@ -388,7 +388,7 @@ run_guided_wizard() {
           fi
           case "$reply" in
             "" | y | Y | yes | YES) chosen_setup_shell="$hook_kind"; break ;;
-            n | N | no | NO) chosen_setup_shell=""; break ;;
+            n | N | no | NO) chosen_setup_shell=none; break ;;
             q | Q | quit | QUIT)
               log "Cancelled by user; no changes were made."
               return 0
