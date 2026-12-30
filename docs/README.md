@@ -1,6 +1,6 @@
 # lightXDM technical reference
 
-Start with [Quick start](../README.md#quick-start) or [follow a password from the console to the keyring](article.md).
+Start with [Quick start](../README.md#quick-start), read [why lightXDM exists](article.md#motivation-and-design-philosophy) or [follow a password from the console to the desktop](article.md#from-the-password-to-the-desktop).
 
 For the AUR package substitute `lightxdm-install` for `bash install.sh`. Run clone commands from the repository root. See [all four package commands](installation.md#install-from-the-aur).
 

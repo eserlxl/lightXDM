@@ -4,6 +4,8 @@
 
 lightXDM starts a desktop at [TTY1 login](startx-autologin.md#how-it-works) on Arch Linux and compatible derivatives. [PAM](installation.md#keyring-unlock) can unlock your keyring with the login password.
 
+It was written to replace the display manager, with less complexity and less memory use. The [article](article.md#motivation-and-design-philosophy) says how far it gets. It is meant for people who always start the same desktop on their own computer and want to be able to read what their login does.
+
 ## Why not SDDM/LightDM?
 
 TTY1 needs no graphical greeter. You can inspect the session commands in your home directory. The [VM comparison](measurements/README.md) measures memory and process counts before and after login. With Xfce on X11, lightXDM and Ly showed no clear difference in time and used about the same memory. SDDM used 164 MiB more at the login prompt but showed the desktop half a second sooner, mainly because its X server is already running. After login little of the memory difference was left.

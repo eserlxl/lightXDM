@@ -4,7 +4,13 @@ With lightXDM, you type your password on TTY1, the first virtual console, and yo
 
 ## Motivation and design philosophy
 
-Suppose your desktop closes as soon as you log in. You switch to TTY2 and find a login prompt. The same account and password should get you a shell there, even if every login on TTY1 starts the broken desktop. Where should those two logins take different paths?
+lightXDM began in June 2025 with two goals: to get rid of the complexity that a display manager brings, and of the memory it uses. If one person always starts the same desktop on a computer, the console already has what a login needs. A program there checks the password, and the shell it opens can start the desktop.
+
+During a normal login the first goal is largely met. In the [VM comparison](measurements/README.md) a plain console and lightXDM ran the same 14 processes at the login prompt, SDDM 21. With Bash as login shell, a login then passes through fewer than 300 lines of code in your home directory, which you can read and change. The optional picture before the password prompt adds a script of about 360 lines. The scripts behind all this are far larger. Setup, login modes, checks, repair, updates and removal come to more than 20,000 lines of code. None of them runs during a normal login.
+
+The second goal is met only in part. In the same comparison lightXDM used 164 MiB less than SDDM at the prompt, but only 6 MiB less on the open desktop. Ly, a display manager for the text console, used about as little as lightXDM.
+
+A simple login should also be easy to repair. Suppose your desktop closes as soon as you log in. You switch to TTY2 and find a login prompt. The same account and password should get you a shell there, even if every login on TTY1 starts the broken desktop. Where should those two logins take different paths?
 
 The login shell already knows the account and terminal. If you usually type `startx` at the prompt, the shell's profile is a natural place to automate that command. [1, 2]
 
@@ -157,6 +163,8 @@ Custom sessions need their programs installed separately. The importer accepts a
 Automatic updates depend on the account's files being accessible. A home directory mounted only at login can miss a package update without any warning.
 
 ## Conclusion
+
+lightXDM set out to make the login less complex and to save memory. No program of its own waits for the next login, and the files that start the desktop are short enough to read. The memory saved beside SDDM matters mostly until the desktop opens.
 
 Consider the broken desktop again. If TTY2 has a getty, PAM can check your password on either console. The login file starts graphics only on TTY1, so TTY2 gives you a shell to repair it. That division of work suits a machine where the same login usually leads to the same desktop.
 

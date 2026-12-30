@@ -9,6 +9,8 @@
 
 lightXDM replaces the graphical display manager on Arch Linux with Bash scripts. At TTY1 login, PAM can unlock your keyring with your password. Your login shell starts the desktop.
 
+Its goals are a simpler login and less memory use than with a display manager. With Xfce in a [virtual machine](docs/measurements/README.md), SDDM used 164 MiB more at the login prompt and 6 MiB more on the desktop, but showed the desktop half a second sooner. lightXDM suits a computer where one person always starts the same desktop. Keep your display manager if you switch users or choose a session at login.
+
 - Detect or install a desktop.
 - Preview the changes with `--guided --dry-run`.
 - Import a custom X11 or Wayland session from a `.desktop` file.
