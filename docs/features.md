@@ -61,7 +61,7 @@ By default, if the previous 30 seconds include three launches, the next login pa
 
 - **Autologin supplies no password. A fingerprint can also leave the keyring locked.** [GNOME's PAM block](installation.md#gnome-session-requirements) applies even with `--no-keyring`.
 - [Polkit](polkit-support.md#-power-actions-use-systemds-defaults) uses system defaults for power actions and USB mounting.
-- The [GPG helper](gpg-agent.md#how-it-works) selects `gpg-agent`'s SSH socket when `gpg-agent.conf` enables SSH support. Otherwise `gpg` starts the agent when it needs it. [Pinentry setup](gpg-agent.md#automated-setup---setup-gpg) preserves existing `pinentry-program` settings outside its block by default.
+- The [GPG helper](gpg-agent.md#how-it-works) selects `gpg-agent`'s SSH socket when `gpg-agent.conf` enables SSH support. Otherwise `gpg` starts the agent when it needs it. With the passphrase saved in the keyring, [your login password opens your keys too](gpg-agent.md#let-the-login-password-open-your-keys). [Pinentry setup](gpg-agent.md#automated-setup---setup-gpg) preserves existing `pinentry-program` settings outside its block by default.
 
 ### Feature Overview
 

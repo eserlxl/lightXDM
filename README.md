@@ -117,7 +117,7 @@ Read the [technical reference](docs/README.md) or the [architecture article](doc
 | [Features](docs/features.md) | Desktop commands, keyrings and Polkit agents |
 | [TTY1 and autologin](docs/startx-autologin.md) | Login modes, shells, logs and recovery |
 | [KWallet](docs/kwallet-autounlock.md) | Unlock on Plasma and custom desktops |
-| [GPG agent](docs/gpg-agent.md) | Passphrase prompts and SSH |
+| [GPG agent](docs/gpg-agent.md) | Passphrase prompts, SSH and keys that open with your login |
 | [Polkit](docs/polkit-support.md) | Authentication dialogs and power actions |
 
 | Maintainer document | What it covers |

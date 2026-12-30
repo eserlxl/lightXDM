@@ -5525,6 +5525,7 @@ sg_conf="$sg_case/home/.gnupg/gpg-agent.conf"
 if [[ $sg_cr_rc -ne 0 || ! -f "$sg_conf" ||
   "$(stat -c %a "$sg_case/home/.gnupg")" != "700" ||
   "$(stat -c %a "$sg_conf")" != "600" ||
+  "$sg_cr_out" != *"saves in the password manager"*/docs/gpg-agent.md* ||
   "$(wc -l <"$sg_case/gpgconf.log")" -ne 1 ]] ||
   ! grep -Fxq "pinentry-program $sg_case/bin/pinentry-gnome3" "$sg_conf" ||
   grep -Fq "enable-ssh-support" "$sg_conf"; then
@@ -5536,7 +5537,7 @@ set +e
 sg_idem_out="$(run_sg_cmd --setup-gpg gnome 2>&1)"
 sg_idem_rc=$?
 set -e
-if [[ $sg_idem_rc -ne 0 || "$sg_idem_out" != *"already up to date"* || "$(wc -l <"$sg_case/gpgconf.log")" -ne 1 ]]; then
+if [[ $sg_idem_rc -ne 0 || "$sg_idem_out" != *"already up to date"* || "$sg_idem_out" == *"password manager"* || "$(wc -l <"$sg_case/gpgconf.log")" -ne 1 ]]; then
   sg_ok=0
   sg_report+=" [idempotent rc=$sg_idem_rc out=$sg_idem_out]"
 fi

@@ -298,6 +298,13 @@ validate_setup_gpg() {
   return 0
 }
 
+# After the block is written ($1: what was done): restart the agent and name the box that lets the login password open the keys.
+_gpg_setup_done() {
+  _reload_gpg_agent
+  log "$1"
+  log "Tick the box of a passphrase window that saves in the password manager, and your keyring supplies this passphrase from then on: $(doc_path gpg-agent.md)"
+}
+
 # Status 3 from a live run: the passphrase program lacks a library, so nothing was changed.
 apply_gpg_setup() {
   local -n gpg_plan="$1"
@@ -518,8 +525,7 @@ apply_gpg_setup() {
       return 1
     fi
     rm -f -- "$tmp"
-    _reload_gpg_agent
-    log "Commented out $replaced_count unmanaged pinentry-program line(s) and configured lightXDM GPG setup ($resolved: $pinentry_bin${ssh_note}) in $target."
+    _gpg_setup_done "Commented out $replaced_count unmanaged pinentry-program line(s) and configured lightXDM GPG setup ($resolved: $pinentry_bin${ssh_note}) in $target."
     return 0
   fi
 
@@ -558,8 +564,7 @@ apply_gpg_setup() {
         return 1
       fi
       rm -f -- "$block_file" "$tmp"
-      _reload_gpg_agent
-      log "Updated lightXDM GPG setup ($resolved: $pinentry_bin${ssh_note}) in $target."
+      _gpg_setup_done "Updated lightXDM GPG setup ($resolved: $pinentry_bin${ssh_note}) in $target."
       return 0
     fi
 
@@ -584,8 +589,7 @@ apply_gpg_setup() {
       return 1
     fi
     rm -f -- "$block_file"
-    _reload_gpg_agent
-    log "Configured lightXDM GPG setup ($resolved: $pinentry_bin${ssh_note}) in $target."
+    _gpg_setup_done "Configured lightXDM GPG setup ($resolved: $pinentry_bin${ssh_note}) in $target."
     return 0
   fi
 
@@ -616,7 +620,6 @@ apply_gpg_setup() {
     return 1
   fi
   rm -f -- "$block_file"
-  _reload_gpg_agent
-  log "Configured lightXDM GPG setup ($resolved: $pinentry_bin${ssh_note}) in $target."
+  _gpg_setup_done "Configured lightXDM GPG setup ($resolved: $pinentry_bin${ssh_note}) in $target."
   return 0
 }

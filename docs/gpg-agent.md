@@ -59,6 +59,20 @@ Arch's `pinentry` lists some required libraries as optional dependencies. The GN
 
 The X11 launchers and the Wayland launchers for GNOME, Budgie and custom sessions source the same helper under the name `~/.gpg-agent-gnome`.
 
+## Let the Login Password Open Your Keys
+
+A key keeps its own passphrase, but you type it only once. The keyring can store it, and [your login password opens the keyring](startx-autologin.md#keyring-unlock-trade-off).
+
+1. Set up the graphical prompt with `bash install.sh --setup-gpg auto`. Add `--gpg-ssh` for keys that you use with SSH.
+2. Sign something in the desktop. The passphrase window has a box for saving in the password manager. Tick it and type the passphrase.
+3. From the next login on, signing a commit or using the SSH key asks for nothing.
+
+**Whoever sits at your open desktop can then sign and log in as you, so lock the screen when you leave.** Do not tick the box for a key that must ask every time.
+
+To forget a passphrase, delete its `GnuPG:` entry in Seahorse or KWalletManager. The line `no-allow-external-cache` in `gpg-agent.conf` removes the box from every prompt. If the box is missing on Plasma, set `PINENTRY_KDE_USE_WALLET=1` in [`environment.d`](installation.md#session-files-and-backups) and log in again.
+
+This needs the keyring lines of the default setup. After an autologin or with `--no-keyring` the keyring asks for its own password first.
+
 ## Configuration Notes
 
 - For manual setup put `pinentry-program` with either path above in `${GNUPGHOME:-~/.gnupg}/gpg-agent.conf`. Run `gpgconf --kill gpg-agent` to apply it on restart.
