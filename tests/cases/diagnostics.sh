@@ -193,11 +193,8 @@ auth       include      system-local-login
 session    include      system-local-login
 EOF
 }
-# The update command the doctor's remedies name: lightxdm-update when its PATH has the package's command.
+# The update command the doctor's remedies name.
 doctor_update_cmd="$CMD_INSTALL --update"
-if PATH="$doctor_bin:/usr/bin:/bin" command -v lightxdm-update >/dev/null 2>&1; then
-  doctor_update_cmd=lightxdm-update
-fi
 
 doctor_ok=1
 doctor_report=""

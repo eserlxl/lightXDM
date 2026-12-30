@@ -206,82 +206,38 @@ if [[ $status_active_rc -ne 0 || -s "$status_sudo_log" ||
   status_cmd_report+=" [active: rc=$status_active_rc, sudo=$(cat "$status_sudo_log"), out=$status_active_out]"
 fi
 
-# 2b) The .pacnew line names lightxdm-update only when it is on PATH; a git clone gets install.sh --update.
+# 2b) The .pacnew line names the update command of this checkout, although the package's lightxdm-update is on PATH.
 mkdir -p "$status_cmd_dir/update_bin"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$status_cmd_dir/update_bin/lightxdm-update"
 chmod +x "$status_cmd_dir/update_bin/lightxdm-update"
-# Set status_no_update_path to the PATH $1 without lightxdm-update, shadowing directories in $2.
-status_set_no_update_path() {
-  local status_nolxu_dir="$2" status_path_dir status_path_entry status_path_name
-  local -a status_path_dirs status_nolxu_links
-  status_no_update_path=""
-  mkdir -p "$status_nolxu_dir"
-  IFS=':' read -r -a status_path_dirs <<<"$1"
-  for status_path_dir in "${status_path_dirs[@]}"; do
-    [[ -n "$status_path_dir" ]] || continue
-    if [[ -e "$status_path_dir/lightxdm-update" ]]; then
-      # The AUR package installs lightxdm-update in /usr/bin (= /bin), next to bash and coreutils:
-      # shadow the directory without it instead of dropping it. -L skips a dangling link seen twice.
-      status_nolxu_links=()
-      for status_path_entry in "$status_path_dir"/*; do
-        status_path_name="${status_path_entry##*/}"
-        [[ $status_path_name == lightxdm-update || -e "$status_nolxu_dir/$status_path_name" || -L "$status_nolxu_dir/$status_path_name" ]] || status_nolxu_links+=("$status_path_entry")
-      done
-      [[ ${#status_nolxu_links[@]} -eq 0 ]] || ln -s -t "$status_nolxu_dir" -- "${status_nolxu_links[@]}"
-      status_path_dir="$status_nolxu_dir"
-    fi
-    status_no_update_path+="${status_no_update_path:+:}$status_path_dir"
-  done
-}
-# A packaged host: one directory, on PATH twice like /usr/bin and /bin, holds lightxdm-update, a
-# dangling link and the only bash and coreutils. rm -f keeps cp from writing through a host link.
-status_pkg_bin="$status_cmd_dir/pkg_bin"
-mkdir -p "$status_pkg_bin"
-ln -s -t "$status_pkg_bin" -- "$(dirname "$(type -P bash)")"/*
-rm -f "$status_pkg_bin/lightxdm-update"
-cp "$status_cmd_dir/update_bin/lightxdm-update" "$status_pkg_bin/"
-ln -s "$status_cmd_dir/missing-tool" "$status_pkg_bin/lightxdm-dangling"
-ln -s "$status_pkg_bin" "$status_cmd_dir/pkg_bin_alias"
-status_set_no_update_path "$status_cmd_dir/bin:$STUB_BIN:$status_pkg_bin:$status_cmd_dir/pkg_bin_alias" "$status_cmd_dir/pkg_nolxu_bin"
-status_pkg_no_update_path="$status_no_update_path"
-status_set_no_update_path "$status_cmd_dir/bin:$STUB_BIN:$PATH" "$status_cmd_dir/nolxu_bin"
-printf -v status_install_cmd 'bash %q --update' "$REPO_ROOT/install.sh"
+status_install_cmd="$CMD_INSTALL --update"
 # A login file that the package has replaced: its row names the update command.
 printf '# packaged login\n' >"$status_cmd_dir/replaced_login"
 printf '# login before lightXDM\n' >"$status_cmd_dir/replaced_login.lightxdm.bak"
 : >"$status_cmd_dir/replaced_login.pacnew"
-for status_update_case in "with-update|$status_cmd_dir/update_bin:$status_no_update_path|lightxdm-update" \
-  "without-update|$status_no_update_path|$status_install_cmd" \
-  "packaged-with-update|$status_cmd_dir/update_bin:$status_pkg_no_update_path|lightxdm-update" \
-  "packaged-without-update|$status_pkg_no_update_path|$status_install_cmd"; do
-  IFS='|' read -r status_update_name status_update_path status_update_expect <<<"$status_update_case"
-  set +e
-  status_update_out="$(
-    env -u XDG_STATE_HOME -u STATUS_GETTY_STATE -u STATUS_DM_STATE \
-      HOME="$status_cmd_dir/active_home" \
-      USER=statususer \
-      PATH="$status_update_path" \
-      STATUS_SUDO_LOG="$status_sudo_log" \
-      LOGIN_FILE="$status_cmd_dir/replaced_login" \
-      GNOME_SESSION_TYPE_DEST="$status_cmd_dir/state/gnome-session-type.conf" \
-      PAM_KEYRING_STATE="$status_cmd_dir/state/pam-keyring" \
-      PAM_LOGIN_BASE_STATE="$status_cmd_dir/state/pam-login-base" \
-      DM_STATE_FILE="$status_cmd_dir/state/disabled-display-managers" \
-      AUTOLOGIN_DROPIN_DIR="$status_cmd_dir/getty.d" \
-      STUB_PACMAN_OWNER=util-linux \
-      STUB_PACMAN_BACKUP="$status_cmd_dir/replaced_login [unmodified]" \
-      bash "$REPO_ROOT/install.sh" --status 2>&1
-  )"
-  status_update_rc=$?
-  set -e
-  if [[ $status_update_rc -ne 0 ||
-    "$status_update_out" != *"PAM pacnew: $status_cmd_dir/replaced_login.pacnew waiting; $status_cmd_dir/replaced_login looks package-replaced (run $status_update_expect)"* ]]; then
-    status_cmd_report+=" [pacnew $status_update_name: rc=$status_update_rc, out=$status_update_out]"
-  fi
-  if [[ "$status_update_name" == *without-update && "$status_update_out" == *"run lightxdm-update"* ]]; then
-    status_cmd_report+=" [pacnew $status_update_name still names lightxdm-update: out=$status_update_out]"
-  fi
-done
+set +e
+status_update_out="$(
+  env -u XDG_STATE_HOME -u STATUS_GETTY_STATE -u STATUS_DM_STATE \
+    HOME="$status_cmd_dir/active_home" \
+    USER=statususer \
+    PATH="$status_cmd_dir/update_bin:$status_cmd_dir/bin:$STUB_BIN:$PATH" \
+    STATUS_SUDO_LOG="$status_sudo_log" \
+    LOGIN_FILE="$status_cmd_dir/replaced_login" \
+    GNOME_SESSION_TYPE_DEST="$status_cmd_dir/state/gnome-session-type.conf" \
+    PAM_KEYRING_STATE="$status_cmd_dir/state/pam-keyring" \
+    PAM_LOGIN_BASE_STATE="$status_cmd_dir/state/pam-login-base" \
+    DM_STATE_FILE="$status_cmd_dir/state/disabled-display-managers" \
+    AUTOLOGIN_DROPIN_DIR="$status_cmd_dir/getty.d" \
+    STUB_PACMAN_OWNER=util-linux \
+    STUB_PACMAN_BACKUP="$status_cmd_dir/replaced_login [unmodified]" \
+    bash "$REPO_ROOT/install.sh" --status 2>&1
+)"
+status_update_rc=$?
+set -e
+if [[ $status_update_rc -ne 0 ||
+  "$status_update_out" != *"PAM pacnew: $status_cmd_dir/replaced_login.pacnew waiting; $status_cmd_dir/replaced_login looks package-replaced (run $status_install_cmd)"* ]]; then
+  status_cmd_report+=" [pacnew with lightxdm-update on PATH: rc=$status_update_rc, out=$status_update_out]"
+fi
 # While no desktop is saved the preview stops, so the line names the desktop of an unfinished install, else <id>.
 status_nochoice_dir="$status_cmd_dir/nochoice_state/lightxdm"
 mkdir -p "$status_nochoice_dir"
@@ -294,7 +250,7 @@ for status_nochoice_case in "|--de <id>" "de=i3|--de i3"; do
       HOME="$status_cmd_dir/active_home" \
       XDG_STATE_HOME="${status_nochoice_dir%/*}" \
       USER=statususer \
-      PATH="$status_update_path" \
+      PATH="$status_cmd_dir/bin:$STUB_BIN:$PATH" \
       STATUS_SUDO_LOG="$status_sudo_log" \
       LOGIN_FILE="$status_cmd_dir/active_login" \
       GNOME_SESSION_TYPE_DEST="$status_cmd_dir/state/gnome-session-type.conf" \
@@ -413,7 +369,7 @@ for status_pac_case in \
       env -u XDG_STATE_HOME -u STATUS_GETTY_STATE -u STATUS_DM_STATE \
         HOME="$status_pac_home" \
         USER=statususer \
-        PATH="$status_no_update_path" \
+        PATH="$status_cmd_dir/bin:$STUB_BIN:$PATH" \
         STATUS_SUDO_LOG="$status_sudo_log" \
         LOGIN_FILE="$status_cmd_dir/pacnew_login" \
         GNOME_SESSION_TYPE_DEST="$status_cmd_dir/missing-gnome.conf" \
@@ -466,23 +422,23 @@ PY
   fi
 done
 
-# When lightxdm-update is on PATH (with or without a waiting .pacnew), the replaced-login line names it. A waiting .pacnew
-# counts with the saved no_keyring=1 too.
+# The replaced-login line names the update command with and without a waiting .pacnew. A waiting .pacnew counts with the
+# saved no_keyring=1 too.
 for status_rep_case in "0 pacnew_home" "1 pacnew_home" "1 pacnew_off_home"; do
   read -r status_rep_pacnew status_rep_home <<<"$status_rep_case"
   if [[ $status_rep_pacnew -eq 1 ]]; then
     : >"$status_cmd_dir/pacnew_login.pacnew"
-    status_rep_expect="PAM pacnew: $status_cmd_dir/pacnew_login.pacnew waiting; $status_cmd_dir/pacnew_login looks package-replaced (run lightxdm-update)"
+    status_rep_expect="PAM pacnew: $status_cmd_dir/pacnew_login.pacnew waiting; $status_cmd_dir/pacnew_login looks package-replaced (run $status_install_cmd)"
   else
     rm -f "$status_cmd_dir/pacnew_login.pacnew"
-    status_rep_expect="PAM pacnew: $status_cmd_dir/pacnew_login looks package-replaced (run lightxdm-update)"
+    status_rep_expect="PAM pacnew: $status_cmd_dir/pacnew_login looks package-replaced (run $status_install_cmd)"
   fi
   set +e
   status_rep_out="$(
     env -u XDG_STATE_HOME -u STATUS_GETTY_STATE -u STATUS_DM_STATE \
       HOME="$status_cmd_dir/$status_rep_home" \
       USER=statususer \
-      PATH="$status_cmd_dir/update_bin:$status_no_update_path" \
+      PATH="$status_cmd_dir/bin:$STUB_BIN:$PATH" \
       STATUS_SUDO_LOG="$status_sudo_log" \
       LOGIN_FILE="$status_cmd_dir/pacnew_login" \
       GNOME_SESSION_TYPE_DEST="$status_cmd_dir/missing-gnome.conf" \
@@ -499,7 +455,7 @@ for status_rep_case in "0 pacnew_home" "1 pacnew_home" "1 pacnew_off_home"; do
     env -u XDG_STATE_HOME -u STATUS_GETTY_STATE -u STATUS_DM_STATE \
       HOME="$status_cmd_dir/$status_rep_home" \
       USER=statususer \
-      PATH="$status_cmd_dir/update_bin:$status_no_update_path" \
+      PATH="$status_cmd_dir/bin:$STUB_BIN:$PATH" \
       STATUS_SUDO_LOG="$status_sudo_log" \
       LOGIN_FILE="$status_cmd_dir/pacnew_login" \
       GNOME_SESSION_TYPE_DEST="$status_cmd_dir/missing-gnome.conf" \
@@ -539,7 +495,7 @@ status_refuse_run() {
     HOME="$status_cmd_dir/refuse_home" \
     XDG_STATE_HOME="$status_cmd_dir/refuse_state" \
     USER=statususer \
-    PATH="$status_cmd_dir/refuse_bin:$status_cmd_dir/update_bin:$status_no_update_path" \
+    PATH="$status_cmd_dir/refuse_bin:$status_cmd_dir/bin:$STUB_BIN:$PATH" \
     STATUS_SUDO_LOG="$status_sudo_log" \
     LOGIN_FILE="$status_cmd_dir/pacnew_login" \
     GNOME_SESSION_TYPE_DEST="$status_cmd_dir/missing-gnome.conf" \
@@ -567,7 +523,7 @@ for status_refuse_case in \
   [[ -z "$status_refuse_saved" ]] || printf '%s\n' "${status_refuse_saved// /$'\n'}" >"$status_cmd_dir/refuse_state/lightxdm/install-choices"
   [[ -z "$status_refuse_pending" ]] || printf '%s\n' "${status_refuse_pending// /$'\n'}" >"$status_cmd_dir/refuse_state/lightxdm/install-pending"
   status_refuse_cmd="${status_refuse_args:+$CMD_INSTALL $status_refuse_args}"
-  status_refuse_cmd="${status_refuse_cmd:-lightxdm-update}"
+  status_refuse_cmd="${status_refuse_cmd:-$status_install_cmd}"
   for status_refuse_text in "waiting; $status_cmd_dir/pacnew_login looks package-replaced (run $status_refuse_cmd)" \
     "looks package-replaced (run $status_refuse_cmd)" "waiting (merge carefully without dropping lightXDM PAM lines, or preview "; do
     # With keyring unlock off, --status reports a replaced file only while the .pacnew is there.
@@ -600,8 +556,8 @@ for status_refuse_case in "no desktop saved||" "switch|de=xfce|de=i3 update=0" "
   rm -f "$status_cmd_dir/refuse_state/lightxdm"/install-*
   [[ -z "$status_refuse_saved" ]] || printf '%s\n' "${status_refuse_saved// /$'\n'}" >"$status_cmd_dir/refuse_state/lightxdm/install-choices"
   [[ -z "$status_refuse_pending" ]] || printf '%s\n' "${status_refuse_pending// /$'\n'}" >"$status_cmd_dir/refuse_state/lightxdm/install-pending"
-  for status_refuse_text in ".pacnew waiting; $status_cmd_dir/pacnew_login looks package-replaced ($status_second_for: run lightxdm-update)" \
-    " looks package-replaced ($status_second_for: run lightxdm-update)" \
+  for status_refuse_text in ".pacnew waiting; $status_cmd_dir/pacnew_login looks package-replaced ($status_second_for: run $status_install_cmd)" \
+    " looks package-replaced ($status_second_for: run $status_install_cmd)" \
     ".pacnew waiting ($status_second_for: merge carefully without dropping lightXDM PAM lines, or preview automatic takeover with: $CMD_INSTALL --pam-only --take-pacnew --dry-run)"; do
     status_refuse_backup="unmodified"
     printf '# packaged login.pacnew\n' >"$status_cmd_dir/pacnew_login.pacnew"
@@ -638,7 +594,7 @@ for status_skip_pac_case in \
       env -u XDG_STATE_HOME -u STATUS_GETTY_STATE -u STATUS_DM_STATE \
         HOME="$status_skip_home" \
         USER=statususer \
-        PATH="$status_no_update_path" \
+        PATH="$status_cmd_dir/bin:$STUB_BIN:$PATH" \
         STATUS_SUDO_LOG="$status_sudo_log" \
         STUB_LOG="$status_pacman_log" \
         LOGIN_FILE="$status_skip_login" \

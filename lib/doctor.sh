@@ -2121,11 +2121,7 @@ run_doctor() {
   local LC_ALL=C issues=0 warnings=0 diag_msg=""
   local install_cmd update_cmd recover_cmd
   install_cmd="$(script_cmd install.sh)"
-  if command -v lightxdm-update >/dev/null 2>&1; then
-    update_cmd="lightxdm-update"
-  else
-    update_cmd="$(script_cmd install.sh --update)"
-  fi
+  update_cmd="$(script_cmd install.sh --update)"
 
   local real_user
   real_user="$(desktop_user)" || real_user=""

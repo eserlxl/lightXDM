@@ -1233,7 +1233,6 @@ status_print_prose() {
   printf 'PAM keyring (%s): %s\n' "$LOGIN_FILE" "$keyring_status"
   printf 'PAM GNOME session type: %s\n' "$gnome_status"
   if [[ $pacnew_waiting -eq 1 || $pacnew_replaced -eq 1 ]]; then
-    # Name lightxdm-update only where the AUR package installed it; a git clone runs install.sh --update.
     local pacnew_update_cmd pacnew_de="$de" pacnew_backend="" pacnew_for=""
     [[ "$MACHINE_OWNER_STATUS_CALLER" != secondary ]] || printf -v pacnew_for 'for the machine login owner (UID %s): ' "$MACHINE_OWNER_UID"
     if [[ "$MACHINE_OWNER_STATUS_CALLER" != secondary &&
@@ -1245,8 +1244,6 @@ status_print_prose() {
       fi
       [[ "$pam_record_kind" != @(gnome|kwallet) || -n "$(keyring_off_opt)" ]] || pacnew_backend="$pam_record_kind"
       pacnew_update_cmd="$(script_cmd install.sh) $(pam_restore_hint "$pacnew_de" "$pacnew_backend")"
-    elif command -v lightxdm-update >/dev/null 2>&1; then
-      pacnew_update_cmd="lightxdm-update"
     else
       pacnew_update_cmd="$(script_cmd install.sh --update)"
     fi

@@ -231,7 +231,7 @@ rm -rf "$TMP_DIR/status_owner_reproduce"
 
 # ---------------------------------------------------------------------------
 # --fix --de xfce without saved install-choices or against a different saved
-# desktop names --de xfce in every remedy and drops lightxdm-update, while
+# desktop names --de xfce in every remedy and drops --update, while
 # runs against a matching saved desktop keep existing output
 # ---------------------------------------------------------------------------
 fix_no_choices_remedies_case() (
@@ -314,9 +314,8 @@ if [[ "${1:-}" == "-a" ]]; then
 fi
 exit 1
 EOF
-  printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/lightxdm-update"
   chmod +x "$bin/id" "$bin/sudo" "$bin/systemctl" "$bin/getent" "$bin/pacman" \
-    "$bin/startx" "$bin/startxfce4" "$bin/homectl" "$bin/locale" "$bin/lightxdm-update"
+    "$bin/startx" "$bin/startxfce4" "$bin/homectl" "$bin/locale"
 
   restore_nonmatching_choices() {
     if [[ -n "$foreign_saved_de" ]]; then
@@ -441,7 +440,7 @@ EOF
 
   # 1. End-to-end --fix --de xfce without matching install-choices: session template, outdated dotfiles,
   #    symlinked helper, enabled DM, and systemd-homed autologin all print remedies with --de xfce (never
-  #    bare --fix, --recover, --login-mode password, or lightxdm-update). The rows about the login file name
+  #    bare --fix, --recover, --login-mode password, or --update). The rows about the login file name
   #    no desktop: this is a secondary user, and for the owner the owner's saved desktop decides.
   reset_fix_nc_fixture
   printf '\n# older recorded bundled bash_profile version\n' >>"$home/.bash_profile"
@@ -469,7 +468,7 @@ EOF
     "$out" != *"PAM GNOME session type: WARN (configured for testuser on de=xfce ($gnome_conf) — fix with: $CMD_INSTALL --fix$owner_scope)"* ||
     "$out" != *"Display managers: FAIL (sddm enabled — disable with: $CMD_INSTALL --fix --de xfce (or: sudo systemctl disable sddm.service)$owner_scope)"* ||
     "$out" != *"Autologin: WARN (enabled for testuser — "*"managed by systemd-homed; its home may not unlock with passwordless autologin — switch with: $CMD_INSTALL --login-mode password --de xfce$owner_scope)"* ||
-    "$out" == *"lightxdm-update"* || "$out" == *"--update"* || "$out" == *"--de <id>"* ||
+    "$out" == *"--update"* || "$out" == *"--de <id>"* ||
     "$out" == *"--fix)"* || "$out" == *"--fix ("* ||
     "$out" == *"--recover)"* || "$out" == *"--login-mode password)"* ||
     ( -n "$foreign_saved_de" && ( "$out" != *"Install choices: ok (de=$foreign_saved_de, --no-packages)"* || "$out" == *"--de $foreign_saved_de"* ) ) ]]; then
@@ -502,13 +501,13 @@ EOF
     return 1
   fi
 
-  # Same fixture with saved install-choices keeps the existing bare commands and lightxdm-update.
+  # Same fixture with saved install-choices keeps the existing bare commands and --update.
   printf 'de=xfce\nno_packages=1\n' >"$state/lightxdm/install-choices"
   rc=0
   out="$(FIX_NC_SDDM_STATE=enabled FIX_NC_HOMED=1 run_fix_nc --fix --de xfce 2>&1)" || rc=$?
   if [[ $rc -ne 1 || -s "$sudo_log" ||
-    "$out" != *"Session template: WARN ($home/.config/lightxdm/.xinitrc-xfce differs from $home/.xinitrc — apply with: lightxdm-update)"* ||
-    "$out" != *"Outdated dotfiles: WARN ($home/.bash_profile — refresh with: lightxdm-update)"* ||
+    "$out" != *"Session template: WARN ($home/.config/lightxdm/.xinitrc-xfce differs from $home/.xinitrc — apply with: $CMD_INSTALL --update)"* ||
+    "$out" != *"Outdated dotfiles: WARN ($home/.bash_profile — refresh with: $CMD_INSTALL --update)"* ||
     "$out" != *"Helper dotfiles: WARN ($home/.gpg-agent-gnome is a symlink; lightXDM skips symlinks — inspect or restore with: $CMD_INSTALL --recover)"* ||
     "$out" != *"PAM GNOME session type: WARN (configured for testuser on de=xfce ($gnome_conf) — fix with: $CMD_INSTALL --fix$owner_scope)"* ||
     "$out" != *"Display managers: FAIL (sddm enabled — disable with: $CMD_INSTALL --fix (or: sudo systemctl disable sddm.service)$owner_scope)"* ||
@@ -579,7 +578,7 @@ EOF
   out="$(run_fix_nc --fix --de xfce 2>&1)" || rc=$?
   if [[ $rc -ne 1 ||
     "$out" != *"PAM .pacnew: FAIL ($login_file appears replaced by package upgrade while $login_file.pacnew exists — restore with: $CMD_INSTALL --pam-only$owner_scope)"* ||
-    "$out" == *"lightxdm-update"* || "$out" == *"--update"* ]]; then
+    "$out" == *"--update"* ]]; then
     echo "pacnew $case_label failed (rc=$rc): $out"
     return 1
   fi
@@ -596,7 +595,7 @@ EOF
   rc=0
   out="$(run_fix_nc --fix --de xfce 2>&1)" || rc=$?
   if [[ $rc -ne 1 ||
-    "$out" != *"PAM .pacnew: FAIL ($login_file appears replaced by package upgrade while $login_file.pacnew exists — restore with: lightxdm-update or $CMD_INSTALL --pam-only$owner_scope)"* ]]; then
+    "$out" != *"PAM .pacnew: FAIL ($login_file appears replaced by package upgrade while $login_file.pacnew exists — restore with: $CMD_INSTALL --update or $CMD_INSTALL --pam-only$owner_scope)"* ]]; then
     echo "pacnew with choices failed (rc=$rc): $out"
     return 1
   fi
@@ -693,7 +692,7 @@ fi
 rm -rf "$TMP_DIR/fix_no_choices_remedies"
 
 if fix_override_out="$(fix_no_choices_remedies_case "gnome" 2>&1)"; then
-  pass "install.sh --fix --de xfce against saved de=gnome names --de xfce in every remedy, drops lightxdm-update, and keeps matching-desktop output unchanged"
+  pass "install.sh --fix --de xfce against saved de=gnome names --de xfce in every remedy, drops --update, and keeps matching-desktop output unchanged"
 else
   fail "install.sh --fix --de xfce against saved de=gnome remedies: $fix_override_out"
 fi

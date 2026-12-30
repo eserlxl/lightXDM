@@ -3307,13 +3307,13 @@ cp "$REPO_ROOT"/bin/* "$pkg_names_dir/bin/"
 sed -i "s#/usr/share/lightxdm\b#$pkg_names_dir/share#; s#/usr/bin/\\\$name#$pkg_names_dir/bin/\$name#" \
   "$pkg_names_dir/share/lib/common.sh"
 pkg_names_report=""
-pkg_names_check() { # share folder | launcher and options | status | stream that has the text | text
+pkg_names_check() { # share folder | launcher and options | status | stream that has the text | text; then VAR=value ...
   local share cmdline want_rc stream want rc=0 other=err
   IFS='|' read -r share cmdline want_rc stream want <<<"$1"
   local -a words
   read -r -a words <<<"$cmdline"
-  HOME="$pkg_names_dir/home" XDG_CONFIG_HOME="$pkg_names_dir/home/.config" XDG_STATE_HOME="$pkg_names_dir/home/.state" \
-    LIGHTXDM_DIR="$share" "$pkg_names_dir/bin/${words[0]}" "${words[@]:1}" \
+  env HOME="$pkg_names_dir/home" XDG_CONFIG_HOME="$pkg_names_dir/home/.config" XDG_STATE_HOME="$pkg_names_dir/home/.state" \
+    LIGHTXDM_DIR="$share" "${@:2}" "$pkg_names_dir/bin/${words[0]}" "${words[@]:1}" \
     >"$pkg_names_dir/out" 2>"$pkg_names_dir/err" </dev/null || rc=$?
   if [[ $stream == err ]]; then
     other=out
@@ -3336,6 +3336,21 @@ for pkg_names_case in \
   "$REPO_ROOT|lightxdm-install --bogus|1|err|=> Unknown option: --bogus. See $(LC_ALL=C.UTF-8 printf 'bash %q' "$REPO_ROOT/install.sh") --help" \
   "$REPO_ROOT|lightxdm-update --bogus|1|err|=> Unknown option: --bogus. See $(LC_ALL=C.UTF-8 printf 'bash %q' "$REPO_ROOT/install.sh") --update --help"; do
   pkg_names_check "$pkg_names_case"
+done
+# The reports name the package's update command too.
+mkdir -p "$pkg_names_dir/home/.state/lightxdm"
+printf 'de=i3\nno_packages=1\n' >"$pkg_names_dir/home/.state/lightxdm/install-choices"
+printf 'de=i3\nupdate=1\nstarted=1700000000\n' >"$pkg_names_dir/home/.state/lightxdm/install-pending"
+printf 'gnome\n' >"$pkg_names_dir/pam-keyring"
+printf '# packaged login\n' >"$pkg_names_dir/login"
+printf '# login before lightXDM\n' >"$pkg_names_dir/login.lightxdm.bak"
+: >"$pkg_names_dir/login.pacnew"
+for pkg_names_case in \
+  "--doctor|1|out|Install state: FAIL (lightxdm-update did not finish" \
+  "--status|0|out|$pkg_names_dir/login looks package-replaced (run lightxdm-update)"; do
+  pkg_names_check "$pkg_names_dir/share|lightxdm-install $pkg_names_case" LOGIN_FILE="$pkg_names_dir/login" \
+    PAM_KEYRING_STATE="$pkg_names_dir/pam-keyring" STUB_PACMAN_OWNER=util-linux \
+    STUB_PACMAN_BACKUP="$pkg_names_dir/login [unmodified]"
 done
 pkg_names_hint="$(
   # shellcheck source=lib/common.sh disable=SC1091

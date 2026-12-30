@@ -3670,7 +3670,7 @@ doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Session template: WARN"* ||
   "$doc_out" != *"$doc_user_tmpl"* ||
   "$doc_out" != *"$doctor_home/.wayland-session"* ||
-  ( "$doc_out" != *"--update"* && "$doc_out" != *"lightxdm-update"* ) ||
+  "$doc_out" != *"apply with: $doctor_update_cmd)"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
   doc_user_tmpl_ok=0
   doc_user_tmpl_report+=" unapplied-user-tmpl rc=$doc_rc out=[$doc_out];"
@@ -3707,7 +3707,7 @@ doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Session template: WARN"* ||
   "$doc_out" != *"$doc_user_tmpl"* ||
   "$doc_out" != *"$doctor_home/.wayland-session"* ||
-  ( "$doc_out" != *"--update"* && "$doc_out" != *"lightxdm-update"* ) ||
+  "$doc_out" != *"apply with: $doctor_update_cmd)"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
   doc_user_tmpl_ok=0
   doc_user_tmpl_report+=" recorded-unchanged-launcher-warn rc=$doc_rc out=[$doc_out];"
@@ -3927,20 +3927,13 @@ reset_doctor_gnome_fixture
 } >"$doctor_home/.bash_profile"
 old_bp_sum="$(sha256sum <"$doctor_home/.bash_profile")"
 printf '%s  .bash_profile\n' "${old_bp_sum%% *}" >"$doctor_state/lightxdm/installed-dotfiles"
-# The hint names lightxdm-update only when this PATH has it; pin that form so the git-clone
-# install.sh --update branch stays tested on a host without the AUR package.
-doc_update_hint="install.sh --update)"
-if PATH="$doctor_bin:/usr/bin:/bin" command -v lightxdm-update >/dev/null 2>&1; then
-  doc_update_hint="lightxdm-update)"
-fi
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 doc_js_bp="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_bp_outdated.err")" || doc_rc=$?
 if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_bp_outdated.err" ||
-  "$doc_out" != *"Outdated dotfiles: WARN ($doctor_home/.bash_profile — "* ||
-  "$doc_out" != *"$doc_update_hint"* ||
+  "$doc_out" != *"Outdated dotfiles: WARN ($doctor_home/.bash_profile — refresh with: $doctor_update_cmd)"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]] ||
-  ! JSON_OUT="$doc_js_bp" BP_PATH="$doctor_home/.bash_profile" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+  ! JSON_OUT="$doc_js_bp" BP_PATH="$doctor_home/.bash_profile" UPDATE_CMD="$doctor_update_cmd" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
 d = json.loads(os.environ["JSON_OUT"])
 assert d["healthy"] is True and d["status"] == "warn", d
@@ -3949,7 +3942,7 @@ outdated = [c for c in d["checks"] if c["name"] == "Outdated dotfiles"]
 assert len(outdated) == 1, outdated
 assert outdated[0]["status"] == "warn", outdated[0]
 assert os.environ["BP_PATH"] in outdated[0]["detail"], outdated[0]
-assert ("--update" in outdated[0]["detail"] or "lightxdm-update" in outdated[0]["detail"]), outdated[0]
+assert os.environ["UPDATE_CMD"] in outdated[0]["detail"], outdated[0]
 PY
 then
   doc_outdated_ok=0
@@ -3968,7 +3961,7 @@ if [[ "$doc_out" != *"Outdated dotfiles: WARN ($doctor_home/.bash_profile — re
 fi
 
 # 4) Multiple outdated bundled dotfiles (launcher, active GPG helper for plasma, autostart entry) emit one combined warning;
-# lightxdm-update on PATH is named as update_cmd
+# it names the update command of this checkout, although the package's lightxdm-update is on PATH
 reset_doctor_gnome_fixture
 rm -f "$doctor_etc/lightxdm/gnome-session-type.conf"
 printf 'de=plasma\nno_packages=1\n' >"$doctor_state/lightxdm/install-choices"
@@ -4013,7 +4006,7 @@ doc_rc=0
 doc_js_multi="$(run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_js_multi_outdated.err")" || doc_rc=$?
 rm -f "$doctor_bin/lightxdm-update"
 if [[ $doc_rc -ne 0 || -s "$doctor_dir/doc_js_multi_outdated.err" ]] ||
-  ! JSON_OUT="$doc_js_multi" DOC_HOME="$doctor_home" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+  ! JSON_OUT="$doc_js_multi" DOC_HOME="$doctor_home" UPDATE_CMD="$doctor_update_cmd" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
 d = json.loads(os.environ["JSON_OUT"])
 h = os.environ["DOC_HOME"]
@@ -4024,7 +4017,7 @@ assert len(outdated) == 1, outdated
 detail = outdated[0]["detail"]
 expected_paths = f"{h}/.wayland-session {h}/.gpg-agent-kwallet {h}/.config/autostart/lightxdm-gpg-agent-tty.desktop"
 assert expected_paths in detail, detail
-assert "lightxdm-update" in detail, detail
+assert detail.endswith("refresh with: " + os.environ["UPDATE_CMD"]), detail
 PY
 then
   doc_outdated_ok=0
@@ -4045,9 +4038,7 @@ reset_doctor_gnome_fixture
 past_bp_sum="$(sha256sum <"$doctor_home/.bash_profile")"
 printf '%s  dotfiles/.bash_profile\n' "${past_bp_sum%% *}" >>"$doc_past_repo/dotfiles/template-history.sha256"
 rm -f "$doctor_state/lightxdm/installed-dotfiles"
-# lightxdm-update on PATH, as on a host with the AUR package: the hint names it instead of install.sh --update
-printf '#!/usr/bin/env bash\nexit 0\n' >"$doctor_bin/lightxdm-update"
-chmod +x "$doctor_bin/lightxdm-update"
+LC_ALL=C.UTF-8 printf -v doc_past_cmd 'bash %q' "$doc_past_repo/install.sh"
 doc_rc=0
 doc_out="$(
   env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY \
@@ -4079,10 +4070,8 @@ doc_out="$(
     bash "$doc_past_repo/install.sh" --doctor 2>&1
 )" || doc_rc=$?
 rm -rf "$doc_past_repo"
-rm -f "$doctor_bin/lightxdm-update"
 if [[ $doc_rc -ne 0 ||
-  "$doc_out" != *"Outdated dotfiles: WARN ($doctor_home/.bash_profile — "* ||
-  ( "$doc_out" != *"install.sh --update)"* && "$doc_out" != *"lightxdm-update)"* ) ||
+  "$doc_out" != *"Outdated dotfiles: WARN ($doctor_home/.bash_profile — refresh with: $doc_past_cmd --update)"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
   doc_outdated_ok=0
   doc_outdated_report+=" past-template-bp rc=$doc_rc out=[$doc_out];"
