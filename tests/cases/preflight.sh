@@ -2714,8 +2714,9 @@ for pf_trace_dm in lightdm sddm gdm lxdm; do
   if [[ $pf_trace_rc -ne 0 ]]; then
     pf_dm_trace_report+=" [$pf_trace_dm: rc=$pf_trace_rc]"
   fi
-  if grep -Eq -- '(\[\[|stat) .* /etc/(lightxdm|systemd/system)([/ ]|$)' "$pf_dm_trace_file"; then
-    pf_dm_trace_report+=" [$pf_trace_dm: looked below /etc/lightxdm or /etc/systemd/system]"
+  # A test of a real path, not a comparison with its name.
+  if pf_trace_look="$(grep -Em1 -- '(\[\[( !)? -[a-zA-Z]|stat .*) /etc/(lightxdm|systemd/system)([/ ]|$)' "$pf_dm_trace_file")"; then
+    pf_dm_trace_report+=" [$pf_trace_dm: $pf_trace_look]"
   fi
   if [[ "$pf_trace_dm" == lightdm ]]; then
     if ! grep -Fxq -- "+ [[ ! -L $pf_dm_trace_state ]]" "$pf_dm_trace_file" ||
