@@ -3482,6 +3482,7 @@ preset_user_case() (
   local original="$lm_case" part="$1" lm_case="$TMP_DIR/preset-user-$1" out="" rc=0 item="" args="" cmd="" want="" argv=()
   local dropins="$lm_case/getty.d" state="$lm_case/etc/lightxdm" login="$lm_case/etc/pam.d/login" lm_sudo_log="$lm_case/sudo.log"
   local dropin="$dropins/lightxdm-autologin.conf" picture="$state/tty1.issue" start="$state/tty1-login" json="" files=""
+  local cache="$state/tty1-cache"
   local choices="$lm_case/home/.local/state/lightxdm/install-choices"
   # shellcheck disable=SC2016  # systemd expands $TERM.
   local legacy=$'[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin legacy --noclear %I $TERM'
@@ -3489,7 +3490,7 @@ preset_user_case() (
   mkdir -p "$dropins" "$state" "${login%/*}" "${choices%/*}" "$lm_case/home/.config/lightxdm" "$lm_case/systemd_run"
   chmod 755 "$state"
   ln -s "$original/bin" "$lm_case/bin"
-  if [[ "$part" == script || "$part" == installer ]]; then
+  if [[ "$part" == script || "$part" == installer || "$part" == cache-uninstall ]]; then
     cp -a -- "$original/sim" "$lm_case/sim"
   else
     ln -s "$original/sim" "$lm_case/sim"
@@ -3504,12 +3505,17 @@ preset_user_case() (
     out="$(env -u SUDO_USER SUDO_UID="$lm_owner_uid" PATH="$lm_case/bin:$PATH" OVERRIDE_DIR="$dropins" LOGIN_FILE="$login" \
       SYSTEMD_RUN_DIR="${LM_RUN_DIR:-$lm_case/systemd_run}" bash "$lm_case/sim/enable-autologin.sh" "$@" 2>&1)" || rc=$?
   }
-  uninstall_preview() {
+  uninstall_fixture() {
+    local uninstall_script="$1"
+    shift
     rc=0
     out="$(env -u SUDO_USER HOME="$lm_case/home" USER=testuser PATH="$lm_case/bin:$PATH" OVERRIDE_DIR="$dropins" LOGIN_FILE="$login" \
       PAM_KEYRING_STATE="$state/pam-keyring" PAM_LOGIN_BASE_STATE="$state/pam-login-base" \
       GNOME_SESSION_TYPE_DEST="$state/gnome-session-type.conf" DM_STATE_FILE="$state/disabled-display-managers" \
-      POLKIT_RULE="$lm_case/etc/polkit-1/rules.d/49-nopasswd.rules" bash "$REPO_ROOT/uninstall.sh" --dry-run "$@" 2>&1)" || rc=$?
+      POLKIT_RULE="$lm_case/etc/polkit-1/rules.d/49-nopasswd.rules" bash "$uninstall_script" "$@" 2>&1)" || rc=$?
+  }
+  uninstall_preview() {
+    uninstall_fixture "$REPO_ROOT/uninstall.sh" --dry-run "$@"
   }
   broken() {
     printf '%s: rc=%s out=%s sudo=%s\n' "$1" "$rc" "$out" "$(<"$lm_sudo_log")"
@@ -3539,6 +3545,15 @@ preset_user_case() (
 
 EOF
   }
+
+  if [[ "$part" == screen || "$part" == screen-cache ]]; then
+    # The framebuffer and cache belong to the test. Allow more time on a busy test host.
+    sed "s|^exec /usr/bin/login |exec printf '<%s>' |; s|sys=/sys/class fb=/dev/fb0 |sys='$lm_case/sys' fb='$lm_case/fb0' |; s|cache=/var/cache/lightxdm |cache='$lm_case/cache' |; s/ timeout 3 / timeout \"\${fb_limit:-20}\" /" \
+      "$REPO_ROOT/lib/tty1-login.sh" >"$lm_case/arch"
+    [[ "$(grep -cF -e "$lm_case/sys" -e fb_limit "$lm_case/arch")" -eq 2 ]] || broken "stand-ins"
+    sed 's/^picture=arch$/picture=tux/' "$lm_case/arch" >"$lm_case/tux"
+    chmod 755 -- "$lm_case/tux" "$lm_case/arch"
+  fi
 
   case "$part" in
     script)
@@ -3603,16 +3618,20 @@ EOF
         cmp -s -- "$lm_case/edited" "$start.lightxdm-edited.~1~"; } || broken "switch did not keep both TTY1 edits"
       getty --picture tux --preset-user testuser
       { [[ $rc -eq 0 ]] && is_preset tux; } || broken "--picture before --preset-user"
+      mkdir -- "$cache"
+      touch -- "$cache/frame"
       getty testuser
       [[ $rc -eq 0 && "$out" == *"Autologin enabled for user testuser on tty1."* && "$out" == *"Removing the TTY1 picture $picture..."* && ! -e "$picture" && ! -e "$start" &&
-        "$(<"$dropin")" == *"--autologin testuser "* ]] || broken "switch to autologin"
+        ! -e "$cache" && "$(<"$dropin")" == *"--autologin testuser "* ]] || broken "switch to autologin"
       getty --preset-user testuser
       is_preset || broken "switch from autologin"
       printf 'mine\n' >"$picture"
       printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --login-program %s.old tty1\n' "$start" >"$dropins/10-other.conf"
+      mkdir -- "$cache"
+      touch -- "$cache/frame"
       getty --disable
       [[ $rc -eq 0 && "$out" == "Removing the preset user testuser from the TTY1 login..."$'\n'"Removing the TTY1 picture $picture..."$'\n'"TTY1 asks for the user name again."* &&
-        ! -e "$dropin" && ! -e "$picture" && ! -e "$start" ]] || broken "switch off"
+        ! -e "$dropin" && ! -e "$picture" && ! -e "$start" && ! -e "$cache" ]] || broken "switch off"
       printf 'mine\n' >"$picture"
       getty --disable
       [[ $rc -eq 0 && "$out" == *"Removing the TTY1 picture $picture..."* && ! -e "$picture" ]] || broken "switch off with nothing but a picture"
@@ -3649,6 +3668,8 @@ EOF
       getty --preset-user testuser
       { [[ $rc -eq 0 ]] && is_preset; } || broken "switch on"
       printf 'mine\n' >"$picture"
+      mkdir -- "$cache"
+      touch -- "$cache/frame"
       local custom="$dropins/override.conf"
       # The command goes on in the next line, as systemd allows, before the path and right after it.
       sed "s/-- testuser/-- otheruser/; s| --login-program $start | \\\\\n  --login-program $start\\\\\n  |" "$dropin" >"$custom"
@@ -3667,7 +3688,7 @@ EOF
             rc=0
             out="$(run_lm_cmd "${argv[@]}" --dry-run 2>&1)" || rc=$?
             [[ $rc -eq 0 && "$out" == *"keep $start $want"* && "$out" == *"keep $picture $want"* &&
-              "$out" != *"ask for the user name again"* &&
+              "$out" == *"keep $cache $want"* && "$out" != *"ask for the user name again"* &&
               "$out" != *"TTY1 picture: remove"* ]] || broken "$args"
           done
           ;;
@@ -3677,12 +3698,13 @@ EOF
             [[ $rc -eq 0 && "$out" == *"Would remove the TTY1 preset-user drop-in $dropin."* &&
               "$out" == *"Would keep the TTY1 picture $start $want"* &&
               "$out" == *"Would keep the TTY1 picture $picture $want"* &&
+              "$out" == *"Would keep the TTY1 picture $cache $want"* &&
               "$out" != *"ask for the user name again"* && "$out" != *"Would remove the TTY1 picture"* ]] ||
               broken "uninstall preview $item"
           done
           json="$(tr -d ' \n' <<<"$out")"
           [[ "$json" == *'"remove_files":["'"$dropin"'"]'* &&
-            "$json" == *'"keep_files":["'"$start"'","'"$picture"'","'"$custom"'"]'* ]] || broken "kept files in the JSON preview"
+            "$json" == *'"keep_files":["'"$start"'","'"$picture"'","'"$cache"'","'"$custom"'"]'* ]] || broken "kept files in the JSON preview"
           ;;
         missing-uninstall)
           rm -- "$start"
@@ -3696,7 +3718,7 @@ EOF
       case "$part" in
         keep-disable|keep-password|keep-autologin)
           [[ $rc -eq 0 && "$out" == *"$want"* && "$out" != *"asks for the user name again"* &&
-            -x "$start" && -f "$picture" && -f "$custom" ]] || broken "retained TTY1 files"
+            -x "$start" && -f "$picture" && -f "$custom" && -f "$cache/frame" ]] || broken "retained TTY1 files"
           if [[ "$part" == keep-autologin ]]; then
             [[ "$(<"$dropin")" == *"--autologin testuser "* ]] || broken "managed autologin"
           else
@@ -3957,10 +3979,15 @@ EOF
       cp -p -- "$lm_case/edited" "$start"
       # Every switch says before it what happens to an edited picture.
       printf 'mine\n' >"$picture"
+      mkdir -- "$cache"
+      touch -- "$cache/frame"
       for item in "password|remove $picture" "preset-user|keep $picture if you edited it" "autologin|remove $picture"; do
         installer --login-mode "${item%%|*}" --dry-run
         [[ "$out" == *"(saved as $dropin.lightxdm-edited if you edited it)"* ]] || broken "drop-in preview for ${item%%|*}"
         [[ $rc -eq 0 && "$out"$'\n' == *$'\n'"TTY1 picture: ${item#*|}"$'\n'* ]] || broken "picture in the preview of ${item%%|*}"
+        if [[ "${item%%|*}" != preset-user ]]; then
+          [[ "$out" == *"TTY1 picture: remove $cache"* && -f "$cache/frame" ]] || broken "cache in the preview of ${item%%|*}"
+        fi
       done
       # Both ways back remove the drop-in, so a later one no longer matters.
       printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty tty1\n' >"$dropins/zz-later.conf"
@@ -3971,10 +3998,11 @@ EOF
         uninstall_preview ${item:+"$item"}
         [[ $rc -eq 0 && "$out" == *"Would make TTY1 ask for the user name again (remove $dropin)."* &&
           "$out" == *"Would first save $dropin as $dropin.lightxdm-edited if you edited it."* &&
-          "$out" == *"Would remove the TTY1 picture $picture."* && "$out" != *"later ExecStart="* ]] ||
+          "$out" == *"Would remove the TTY1 picture $picture."* && "$out" == *"Would remove the TTY1 picture $cache."* &&
+          -f "$cache/frame" && "$out" != *"later ExecStart="* ]] ||
           broken "uninstall preview $item"
       done
-      [[ "$(tr -d ' \n' <<<"$out")" == *'"remove_files":["'"$dropin"'","'"$start"'","'"$picture"'"]'* ]] || broken "removed files in the JSON preview"
+      [[ "$(tr -d ' \n' <<<"$out")" == *'"remove_files":["'"$dropin"'","'"$start"'","'"$picture"'","'"$cache"'"]'* ]] || broken "removed files in the JSON preview"
       rm -- "$dropins/zz-later.conf" "$picture"
       installer --login-mode preset-user --picture tux --dry-run
       { [[ $rc -eq 0 && "$out" == *"TTY1 start script: replace $start (saved as $start.lightxdm-edited if you edited it)"* &&
@@ -3988,7 +4016,8 @@ EOF
       installer --status
       [[ $rc -eq 0 && "$out" == *$'\n'"Reproduce with: bash install.sh --de xfce --no-packages --no-keyring --password-login --picture tux"$'\n'* ]] || broken "--status without a keyring"
       installer --login-mode password --non-interactive
-      [[ $rc -eq 0 && "$out" == *"Login mode switched to password login with gnome keyring unlock for xfce "* && ! -e "$dropin" && ! -e "$start" ]] ||
+      [[ $rc -eq 0 && "$out" == *"Login mode switched to password login with gnome keyring unlock for xfce "* &&
+        ! -e "$dropin" && ! -e "$start" && ! -e "$cache" ]] ||
         broken "live switch back"
       for item in "1|0|arch" "|0|arch" "x\n2|0|tux" "q|1|"; do
         IFS='|' read -r args cmd want <<<"$item"
@@ -4005,13 +4034,6 @@ EOF
       ;;
     screen)
       # "<rows>|<columns>|<picture>|<lines of the picture>|<column of the prompt>"
-      # The framebuffer and its description are files of the test, and at first there are none. A busy machine needs more
-      # than the three seconds of a login for the smooth picture, so only the gawk that hangs meets a short limit.
-      sed "s|^exec /usr/bin/login |exec printf '<%s>' |; s|sys=/sys/class fb=/dev/fb0 |sys='$lm_case/sys' fb='$lm_case/fb0' |; s/ timeout 3 / timeout \"\${fb_limit:-20}\" /" \
-        "$REPO_ROOT/lib/tty1-login.sh" >"$lm_case/arch"
-      [[ "$(grep -cF -e "$lm_case/sys" -e fb_limit "$lm_case/arch")" -eq 2 ]] || broken "stand-ins"
-      sed 's/^picture=arch$/picture=tux/' "$lm_case/arch" >"$lm_case/tux"
-      chmod 755 -- "$lm_case/tux" "$lm_case/arch"
       for item in "56|180|tux|36|77" "56|180|arch|36|77" "112|360|tux|72|167" "48|64|tux|36|19" "47|180|tux|18|77" "48|71|arch|18|23" "25|32|tux|18|3" \
         "24|80|tux|0|27" "24|80|arch|0|27" "56|31|tux|0|3" "24|20|tux|0|1"; do
         IFS='|' read -r -a argv <<<"$item"
@@ -4051,6 +4073,7 @@ EOF
         blank="$lm_case/blank.$stride"
         [[ -f "$blank" ]] || head -c $((stride * yres)) /dev/zero | tr '\0' '\252' >"$blank"
         cp -- "$blank" "$lm_case/fb0"
+        rm -rf -- "$lm_case/cache"
         printf '%s\n' "$stride" >"$lm_case/sys/graphics/fb0/stride"
         printf 'U:%sx%s%s-0\n' "${argv[7]}" "$yres" "${argv[9]:-p}" >"$lm_case/sys/graphics/fb0/modes"
         printf '%s\n' "${argv[2]}" >"$lm_case/sys/graphics/fb0/bits_per_pixel"
@@ -4095,6 +4118,88 @@ EOF
       out="$(script -qec "stty rows 56 cols 180; exec '$lm_case/tux' -- testuser" /dev/null </dev/null)" || rc=$?
       [[ "$rc $out" == "0 <--><testuser>" ]] || broken "own picture"
       ;;
+    cache-uninstall)
+      getty --preset-user testuser
+      { [[ $rc -eq 0 ]] && is_preset; } || broken "switch on"
+      mkdir -- "$cache"
+      touch -- "$cache/frame"
+      # Keep home discovery active in the non-root simulation.
+      # shellcheck disable=SC2016  # Match the literal variable names in the script.
+      sed -i '/if \[\[ -z "${TARGET_HOME:-}" && \$EUID -lt 0 \]\]; then/s/-lt 0/-ne 0/' "$lm_case/sim/uninstall.sh"
+      SYSTEMD_RUN_DIR="$lm_case/systemd_run" uninstall_fixture "$lm_case/sim/uninstall.sh" --keyring-only
+      [[ $rc -eq 0 && -f "$cache/frame" && -x "$start" ]] || broken "keyring-only uninstall"
+      SYSTEMD_RUN_DIR="$lm_case/systemd_run" uninstall_fixture "$lm_case/sim/uninstall.sh"
+      [[ $rc -eq 0 && "$out" == *"Uninstall complete."* && ! -e "$cache" && ! -e "$start" ]] || broken "full uninstall"
+      ;;
+    screen-cache)
+      cache="$lm_case/cache"
+      local sys="$lm_case/sys" bin="$lm_case/fb-bin" blank="$lm_case/blank" frame
+      mkdir -p -- "$sys/graphics/fb0" "$sys/graphics/fbcon" "$sys/tty/tty0" "$bin"
+      printf '3072\n' >"$sys/graphics/fb0/stride"
+      printf 'U:720x448p-0\n' >"$sys/graphics/fb0/modes"
+      printf '32\n' >"$sys/graphics/fb0/bits_per_pixel"
+      printf '0\n' >"$sys/graphics/fbcon/rotate"
+      printf 'tty1\n' >"$sys/tty/tty0/active"
+      truncate -s $((3072 * 448)) -- "$blank"
+      printf '#!/bin/sh\necho "56 180"\n' >"$bin/stty"
+      printf '#!/bin/sh\necho /dev/tty1\n' >"$bin/tty"
+      printf '#!/bin/sh\necho render >>"%s"\nexec /usr/bin/gawk "$@"\n' "$lm_case/renders" >"$bin/gawk"
+      chmod 755 -- "$bin/"*
+      start_screen() {
+        cp -- "$blank" "$lm_case/fb0"
+        rc=0
+        # shellcheck disable=SC2016  # The worker inherits the lock, even after login starts.
+        out="$(PATH="$bin:$PATH" bash -c 'exec 9>"$1/lock"; flock 9; exec "$1/$2" -- testuser' bash "$lm_case" "$1" 2>&1)" || rc=$?
+        flock -w 30 "$lm_case/lock" true || broken "$*: background drawing"
+        [[ $rc -eq 0 && "$out" == *$'\e'"[77G<--><testuser>" && "$out" != *"tee:"* ]] || broken "$*: login"
+      }
+      start_screen arch
+      frame="$(echo "$cache"/*)"
+      [[ "$frame" == "$cache"/arch-720-3072-36-8-72-* && "$(stat -c %s -- "$frame")" -eq $((3072 * 36 * 8)) &&
+        "$(<"$lm_case/renders")" == render ]] || broken "first start did not store the complete frame"
+      cmp -s -n $((3072 * 36 * 8)) -i "0:$((3072 * 32))" "$frame" "$lm_case/fb0" || broken "stored pixels"
+      cp -- "$lm_case/fb0" "$lm_case/arch.before"
+      start_screen arch
+      { [[ "$(<"$lm_case/renders")" == render ]] && cmp -s -- "$lm_case/arch.before" "$lm_case/fb0"; } || broken "warm start"
+      printf 'tty2\n' >"$sys/tty/tty0/active"
+      start_screen arch
+      { [[ "$(<"$lm_case/renders")" == render ]] && cmp -s -- "$blank" "$lm_case/fb0"; } || broken "warm start on another console"
+      printf 'tty1\n' >"$sys/tty/tty0/active"
+      # An update puts a new script in place by rename.
+      cp -p -- "$lm_case/arch" "$lm_case/arch.new"
+      mv -- "$lm_case/arch.new" "$lm_case/arch"
+      start_screen arch
+      { [[ "$(wc -l <"$lm_case/renders")" -eq 2 && ! -e "$frame" ]] && cmp -s -- "$lm_case/arch.before" "$lm_case/fb0"; } || broken "renewed script"
+      truncate -s 1 -- "$cache"/arch-*
+      start_screen arch
+      { [[ "$(wc -l <"$lm_case/renders")" -eq 3 ]] && cmp -s -- "$lm_case/arch.before" "$lm_case/fb0"; } || broken "truncated frame"
+      start_screen tux
+      [[ "$(ls -A -- "$cache")" == tux-720-3072-36-8-64-* ]] || broken "another picture"
+      printf 'U:900x448p-0\n' >"$sys/graphics/fb0/modes"
+      printf '4096\n' >"$sys/graphics/fb0/stride"
+      truncate -s $((4096 * 448)) -- "$blank"
+      start_screen tux
+      [[ "$(ls -A -- "$cache")" == tux-900-4096-36-8-64-* ]] || broken "another screen"
+      cp -- "$lm_case/fb0" "$lm_case/tux.before"
+      rm -- "$cache"/tux-*
+      # The disk is full: only tee's file is cut short, not its pipe to the framebuffer.
+      cat >"$bin/tee" <<'EOF'
+#!/bin/bash
+trap '' XFSZ
+ulimit -f 1
+exec /usr/bin/tee "$@"
+EOF
+      chmod 755 -- "$bin/tee"
+      start_screen tux
+      cmp -s -- "$lm_case/tux.before" "$lm_case/fb0" || broken "full disk"
+      rm -- "$bin/tee"
+      start_screen tux
+      { [[ "$(stat -c %s -- "$cache"/*)" -eq $((4096 * 36 * 8)) ]] && cmp -s -- "$lm_case/tux.before" "$lm_case/fb0"; } || broken "start after the full disk"
+      rm -r -- "$cache"
+      : >"$cache"
+      start_screen tux
+      cmp -s -- "$lm_case/tux.before" "$lm_case/fb0" || broken "no cache folder"
+      ;;
   esac
 )
 for lm_preset_spec in \
@@ -4112,7 +4217,9 @@ for lm_preset_spec in \
   "order|TTY1 never names a start script that is missing or incomplete" \
   "refusals|--preset-user refuses bad arguments and unusable accounts without changing the TTY1 login" \
   "installer|install.sh --login-mode preset-user previews, switches on and off, and shows in --status, --doctor and the uninstall preview" \
-  "screen|the start script of a preset user centers the picture that fits the screen and always starts login"; do
+  "cache-uninstall|full uninstall removes the preset-user frame cache and keyring-only uninstall keeps it" \
+  "screen|the start script of a preset user centers the picture that fits the screen and always starts login" \
+  "screen-cache|the preset-user framebuffer cache reuses only a complete frame of the same script and screen, and a full disk or a missing folder costs only the cache"; do
   if output="$(preset_user_case "${lm_preset_spec%%|*}" 2>&1)"; then
     pass "${lm_preset_spec#*|}"
   else

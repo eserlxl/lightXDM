@@ -458,7 +458,7 @@ In `/etc/lightxdm/disabled-display-managers`, each linked unit has one line cont
 
 ### What uninstall keeps
 
-Uninstall keeps `/etc/lightxdm/tty1-login` and `/etc/lightxdm/tty1.issue` when another TTY1 drop-in still references the start script. The preview names the drop-in.
+Uninstall keeps `/etc/lightxdm/tty1-login`, `/etc/lightxdm/tty1.issue` and `/var/cache/lightxdm` when another TTY1 drop-in still references the start script. The preview names the drop-in.
 
 `uninstall.sh` leaves `~/.config/lightxdm` and its contents alone, regardless of `XDG_CONFIG_HOME`. It reads templates to identify edited launchers. It checks recorded [GPG autostart](gpg-agent.md#how-it-works) paths and `~/.config/autostart` for cleanup, including with a custom state directory.
 

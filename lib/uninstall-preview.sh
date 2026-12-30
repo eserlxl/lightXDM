@@ -338,7 +338,7 @@ preview_shared_uninstall() {
         dry_note "Would first save $override_file as $override_file.lightxdm-edited if you edited it."
       fi
       local tty1_picture
-      for tty1_picture in "$tty1_login" "${MACHINE_OWNER_FILE%/*}"/tty1.issue; do
+      for tty1_picture in "$tty1_login" "${MACHINE_OWNER_FILE%/*}"/tty1.issue "$TTY1_CACHE_DIR"; do
         [[ -e "$tty1_picture" || -L "$tty1_picture" ]] || continue
         if [[ -n "$login_dropin" ]]; then
           dry_action "Would keep the TTY1 picture $tty1_picture because $login_dropin still uses $tty1_login."

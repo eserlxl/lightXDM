@@ -466,7 +466,7 @@ the bundled X11 launchers (`dotfiles/.xinitrc-*`), has no section of its own.
   (`lib/login-mode.sh`) sources `uninstall.sh` and `enable-autologin.sh` together in one privileged
   shell, so `lib/common.sh` can be sourced more than once in the same shell.
 - **Shared settings & constants:** Declares `MACHINE_OWNER_FILE` (env-overridable,
-  default `/etc/lightxdm/owner-uid`), `LIGHTXDM_OLD_POLKIT_HASHES` and `AUTOLOGIN_EXEC_RE` (systemd `ExecStart=` autologin regex) without
+  default `/etc/lightxdm/owner-uid`), `TTY1_CACHE_DIR`, `LIGHTXDM_OLD_POLKIT_HASHES` and `AUTOLOGIN_EXEC_RE` (systemd `ExecStart=` autologin regex) without
   `readonly` so re-sourcing `lib/common.sh` stays safe. Exports `SYSTEMD_OFFLINE=1` inside a chroot
   (`system_is_offline`), so that an ordinary user's `systemctl` reads the units of the disk too. Also reads `SCRIPT_DIR`, `LOGIN_FILE`,
   `EUID`, `SUDO_UID`, `SUDO_USER`, `PWD`, and test seam `LIGHTXDM_TRUSTED_ROOT`.
@@ -492,7 +492,7 @@ the bundled X11 launchers (`dotfiles/.xinitrc-*`), has no section of its own.
 | `check_tty1_getty` | `preview_install` and `install_main` (`install.sh`), `fix_apply_system` (`lib/repair.sh`), `run_login_mode` (`lib/login-mode.sh`), `change_autologin` (`enable-autologin.sh`) | None (calls `tty1_getty_ready`, `log`) |
 | `is_legacy_autologin_override` | `machine_login_is_fresh` (`lib/owner.sh`), `configure_pam` (`lib/pam.sh`), `preview_autologin_dropins` and `preview_password_getty` (`lib/login-mode.sh`), `preview_shared_uninstall` (`lib/uninstall-preview.sh`), `shared_login_state_present` (`uninstall.sh`), `show_status`, `disable_autologin` and `publish_autologin` (`enable-autologin.sh`) | None |
 | `tty1_login_dropin` | `preview_tty1_picture`, `disable_autologin` and `publish_autologin` (`enable-autologin.sh`), `preview_password_getty` (`lib/login-mode.sh`), `preview_shared_uninstall` (`lib/uninstall-preview.sh`) | Reads `MACHINE_OWNER_FILE` and the drop-ins of the directory in `$1` |
-| `preview_tty1_picture` | `preview_install` (`install.sh`, `--autologin`), `run_login_mode` and `configure_password_login` (`lib/login-mode.sh`, previews) | Reads `MACHINE_OWNER_FILE` and passes the drop-in directory from `$1` to `tty1_login_dropin` |
+| `preview_tty1_picture` | `preview_install` (`install.sh`, `--autologin`), `run_login_mode` and `configure_password_login` (`lib/login-mode.sh`, previews) | Reads `MACHINE_OWNER_FILE` and `TTY1_CACHE_DIR` and passes the drop-in directory from `$1` to `tty1_login_dropin` |
 | `dropin_preset_user` | `preview_password_getty` (`lib/login-mode.sh`), `preview_shared_uninstall` (`lib/uninstall-preview.sh`), `show_status`, `disable_autologin` and `refresh_tty1_login` (`enable-autologin.sh`) | None |
 | `dropin_enables_autologin` | `configure_pam` (`lib/pam.sh`), `show_status` and `disable_autologin` (`enable-autologin.sh`) | Reads `AUTOLOGIN_EXEC_RE` (also read directly by `verify_tty1_login` and `show_status` in `enable-autologin.sh`) |
 | `autologin_account_problem` | `check_autologin_account` (`lib/login-mode.sh`), `show_status` and `change_autologin` (`enable-autologin.sh`) | Writes caller variables named in `$2` and optional `$3` (`printf -v`) |
@@ -2114,8 +2114,11 @@ whether TTY1 logs in without a password keeps answering no, and the PAM keyring 
   owner record. It draws the picture for the size of the screen, puts the cursor where the prompt belongs and
   replaces itself with `/usr/bin/login`. It never reads input, and has no `set -e`, because nothing in it may keep `login` from starting.
   The row `the start script of a preset user` in `tests/cases/login.sh` runs it on pseudo terminals of several sizes.
-- **The smooth picture:** `smooth` in the start script draws the same picture again from outlines, with `gawk`, and
-  `dd` writes it to `/dev/fb0` over the lines of the blocks. This runs in the background: `login` starts at once and
+- **The smooth picture:** `smooth` draws the same picture again from outlines, with `gawk`, and `dd` writes it to
+  `/dev/fb0` over the lines of the blocks. `tee` keeps the finished frame in `/var/cache/lightxdm` for the next prompt.
+  Its name records the picture, the screen and the start script (inode and time), so an update of the script or another
+  screen draws anew and removes the older frame. A frame of the wrong size is never used, and a full disk costs only
+  the cache. This runs in the background: `login` starts at once and
   turns the echo off. It draws only while TTY1 is the console on the screen (`/sys/class/tty/tty0/active`), because the
   framebuffer is shared by all text consoles and an idle TTY1 starts over every minute. The blocks stay without a
   framebuffer of 32 bits a pixel, on a rotated console, when its size does not match the rows and columns of the
@@ -2131,7 +2134,8 @@ whether TTY1 logs in without a password keeps answering no, and the PAM keyring 
 - **The user's own picture** is `tty1.issue`. While it exists, agetty shows it and the script draws nothing. v1.4.0 wrote
   its picture there; `remove_old_issue` knows it by its checksum and removes it. On leaving the mode,
   `disable_autologin` and `publish_autologin` pass the result of `tty1_login_dropin` to `remove_tty1_picture`.
-  It keeps both files when a surviving TTY1 drop-in names the start script.
+  They remove the cache with the start script and keep it when a surviving TTY1 drop-in names the script. The
+  login-mode and uninstall previews use the same check.
 - **The check of the loaded command:** `verify_tty1_login --preset <user>` needs
   `--skip-login`, one `-o -- <user>` (or `-o -p -- <user>`) and otherwise only harmless options. It refuses `-f`,
   `\u`, `--autologin`, the short `-n` and every `--login-program` except lightXDM's own start script while it is an executable

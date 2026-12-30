@@ -175,6 +175,11 @@ check_state_file_parents() {
 }
 
 MACHINE_OWNER_FILE="${MACHINE_OWNER_FILE:-/etc/lightxdm/owner-uid}"
+# Keep tests of login-mode changes beside their stand-in owner record.
+TTY1_CACHE_DIR=/var/cache/lightxdm
+if [[ "${MACHINE_OWNER_FILE%/*}" != /etc/lightxdm ]]; then
+  TTY1_CACHE_DIR="${MACHINE_OWNER_FILE%/*}/tty1-cache"
+fi
 
 # Read only a root-controlled directory and record. A missing or unreadable record
 # never grants access. The installer alone may claim a clean machine.
@@ -343,11 +348,11 @@ tty1_login_dropin() {
 
 AUTOLOGIN_EXEC_RE='^[[:space:]]*ExecStart[[:space:]]*=.*([[:space:]]--autologin([[:space:]]+|=)|[[:space:]]-a[[:space:]]+)([^-[:space:]][^[:space:]]*)'
 
-# Show what a switch of the TTY1 login does with the start script and the user's own picture.
+# Show what a switch of the TTY1 login does with its picture files.
 preview_tty1_picture() {
   local file login_dropin tty1_login="${MACHINE_OWNER_FILE%/*}/tty1-login"
   login_dropin="$(tty1_login_dropin "$1")" || true
-  for file in "$tty1_login" "${MACHINE_OWNER_FILE%/*}"/tty1.issue; do
+  for file in "$tty1_login" "${MACHINE_OWNER_FILE%/*}"/tty1.issue "$TTY1_CACHE_DIR"; do
     [[ -e "$file" || -L "$file" ]] || continue
     if [[ -n "$login_dropin" ]]; then
       printf 'TTY1 picture: keep %s because %s still uses %s\n' "$file" "$login_dropin" "$tty1_login"

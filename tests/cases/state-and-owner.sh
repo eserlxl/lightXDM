@@ -4304,8 +4304,9 @@ EOF
 
   # 13. The owner's update renews the start script of a preset user by rename and keeps its picture.
   local ps="$root/preset" start="$etc/lightxdm/tty1-login" dropin="$getty_dir/lightxdm-autologin.conf" kept="" ps_item ps_dropin
-  local ps_fail="$root/fail_bin" ps_old="$root/tty1-login.old" ps_new="$root/tty1-login.new"
-  mkdir -p "$ps/.config" "$ps/.local/state" "$ps_fail"
+  local ps_fail="$root/fail_bin" ps_old="$root/tty1-login.old" ps_new="$root/tty1-login.new" ps_repo="$root/preset-repo" ps_sum
+  mkdir -p "$ps/.config" "$ps/.local/state" "$ps_fail" "$ps_repo"
+  cp -R -- "$REPO_ROOT"/{install.sh,enable-autologin.sh,lib,dotfiles,pam} "$ps_repo/"
   run_uls "$ps" "$ps/.config" "$ps/.local/state" "$with_startx" "$owner_file" /bin/bash \
     --de i3 --no-packages --no-keyring
   [[ $rc -eq 0 ]] || { echo "preset seed failed (rc=$rc, out=$out)"; return 1; }
@@ -4315,8 +4316,10 @@ EOF
   ps_dropin="$(<"$dropin")"
   printf 'mine\n' >"$etc/lightxdm/tty1.issue"
   sed 's/^picture=arch$/picture=tux/' "$REPO_ROOT/lib/tty1-login.sh" >"$ps_new"
-  # The version before smooth set LC_ALL=C shipped with the Arch logo.
-  sed '/^  local LC_ALL=C$/d' "$ps_new" >"$ps_old"
+  # Model an older release of the Arch template without depending on the current script's internals.
+  sed '2i# older Arch template' "$ps_new" >"$ps_old"
+  ps_sum="$(sed 's/^picture=tux$/picture=arch/' "$ps_old" | sha256sum)"
+  printf '%s  lib/tty1-login.sh\n' "${ps_sum%% *}" >>"$ps_repo/dotfiles/template-history.sha256"
   install -m 755 -- "$ps_old" "$start"
   kept="$(cat -- "$dropin" "$etc/lightxdm/tty1.issue")"
   preset_update() {
@@ -4327,11 +4330,11 @@ EOF
   }
   ps_bad() { echo "start script, $1 (rc=$rc, out=$out, sudo=$(<"$root/sudo.log"))"; }
 
-  preset_update "$with_startx" "$owner_file" --dry-run && cmp -s -- "$ps_old" "$start" && [[ ! -s "$root/sudo.log" &&
+  REPO_ROOT="$ps_repo" preset_update "$with_startx" "$owner_file" --dry-run && cmp -s -- "$ps_old" "$start" && [[ ! -s "$root/sudo.log" &&
     "$(grep -cFx -- "TTY1 start script: renew $start (picture tux)" <<<"$out")" -eq 1 ]] || { ps_bad "preview"; return 1; }
-  preset_update "$with_startx" "$other_owner_file" --dry-run && [[ "$out" != *"$start"* ]] ||
+  REPO_ROOT="$ps_repo" preset_update "$with_startx" "$other_owner_file" --dry-run && [[ "$out" != *"$start"* ]] ||
     { ps_bad "preview of a secondary account"; return 1; }
-  preset_update "$with_startx" "$other_owner_file" && cmp -s -- "$ps_old" "$start" && [[ "$out" != *"$start"* ]] ||
+  REPO_ROOT="$ps_repo" preset_update "$with_startx" "$other_owner_file" && cmp -s -- "$ps_old" "$start" && [[ "$out" != *"$start"* ]] ||
     { ps_bad "secondary account"; return 1; }
 
   # The new script is complete but cannot take its place.
@@ -4341,13 +4344,13 @@ EOF
 exec "$base_bin/mv" "\$@"
 EOF
   chmod +x "$ps_fail/mv"
-  preset_update "$ps_fail:$with_startx" "$owner_file" && cmp -s -- "$ps_old" "$start" &&
+  REPO_ROOT="$ps_repo" preset_update "$ps_fail:$with_startx" "$owner_file" && cmp -s -- "$ps_old" "$start" &&
     [[ "$out" == *"WARNING: Could not renew $start"* && "$out" == *"- i3 will auto-start on TTY1 for testuser"* ]] ||
     { ps_bad "failed publish"; return 1; }
 
   # The old file stays complete for a login that is reading it.
   ln -- "$start" "$root/tty1-login.open"
-  preset_update "$with_startx" "$owner_file" && cmp -s -- "$ps_new" "$start" && cmp -s -- "$ps_old" "$root/tty1-login.open" &&
+  REPO_ROOT="$ps_repo" preset_update "$with_startx" "$owner_file" && cmp -s -- "$ps_new" "$start" && cmp -s -- "$ps_old" "$root/tty1-login.open" &&
     [[ "$out" == *"Renewed the TTY1 start script $start (picture tux)."* && "$(stat -c %a -- "$start")" == 755 ]] ||
     { ps_bad "stale script"; return 1; }
   for ps_item in "" --dry-run; do
@@ -4367,9 +4370,6 @@ EOF
   done
 
   # This copy's older template shipped with Tux, but the owner chose the Arch logo.
-  local ps_repo="$root/preset-repo" ps_sum
-  mkdir -p "$ps_repo"
-  cp -R -- "$REPO_ROOT"/{install.sh,enable-autologin.sh,lib,dotfiles,pam} "$ps_repo/"
   sed '2i# older' "$ps_new" >"$ps/old-tux"
   ps_sum="$(sha256sum <"$ps/old-tux")"
   printf '%s  lib/tty1-login.sh\n' "${ps_sum%% *}" >>"$ps_repo/dotfiles/template-history.sha256"

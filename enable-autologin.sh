@@ -433,6 +433,11 @@ validate_override_paths() {
   fi
 }
 
+remove_tty1_start() {
+  rm -f -- "$TTY1_LOGIN" || return 1
+  rm -rf -- "$TTY1_CACHE_DIR" || true
+}
+
 # Say it for tty1.issue, because that can be the user's own picture.
 remove_tty1_picture() {
   local login_dropin="$1"
@@ -440,7 +445,7 @@ remove_tty1_picture() {
     echo "Keeping the TTY1 picture because $login_dropin still uses $TTY1_LOGIN."
     return 0
   fi
-  rm -f -- "$TTY1_LOGIN" || return 1
+  remove_tty1_start || return 1
   [[ -e "$ISSUE_FILE" || -L "$ISSUE_FILE" ]] || return 0
   echo "Removing the TTY1 picture $ISSUE_FILE..."
   rm -f -- "$ISSUE_FILE"
@@ -645,7 +650,7 @@ finish_autologin_switch() {
       echo "Error: Autologin rollback failed to reload the previous getty configuration." >&2
       return
     fi
-    [[ -n "${snapshots[0]}" ]] || rm -f -- "$TTY1_LOGIN" || restored=0
+    [[ -n "${snapshots[0]}" ]] || remove_tty1_start || restored=0
     if [[ $restored -eq 1 && "$mode" == --preset-user ]]; then
       echo "The switch to a preset user did not complete; everything it had changed is back as it was." >&2
     elif [[ $restored -eq 1 ]]; then

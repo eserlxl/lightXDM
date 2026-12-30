@@ -313,6 +313,7 @@ EOF
 smooth() {
   local LC_ALL=C
   local above="$1" lines="$2" rows="$3" cols="$4" width="$5" sys=/sys/class fb=/dev/fb0 mode bits rotate stride xres yres cell console
+  local cache=/var/cache/lightxdm active frame new="" old
   { read -r mode <"$sys/graphics/fb0/modes" && read -r bits <"$sys/graphics/fb0/bits_per_pixel" &&
     read -r stride <"$sys/graphics/fb0/stride" && read -r rotate <"$sys/graphics/fbcon/rotate"; } 2>/dev/null || return 0
   [[ "$bits $rotate" == "32 0" && "$stride" =~ ^[1-9][0-9]{2,5}$ && -w "$fb" ]] || return 0
@@ -323,11 +324,23 @@ smooth() {
   # picture would cover the prompt.
   cell=$((yres / rows))
   [[ $((yres / cell)) -eq $rows && $((xres / (xres / cols))) -eq $cols ]] || return 0
-  console="$(tty)" && console="${console#/dev/}" && [[ "$(<"$sys/tty/tty0/active")" == "$console" ]] || return 0
+  active="$sys/tty/tty0/active"
+  console="$(tty)" && console="${console#/dev/}" && [[ "$(<"$active")" == "$console" ]] || return 0
   trap '' HUP TSTP
-  "${picture}_outline" | LC_ALL=C timeout 3 gawk -b -v xres="$xres" -v stride="$((stride / 4))" -v width="$width" \
-    -v height="$((lines * cell))" -v active="$sys/tty/tty0/active" -v console="$console" "$(render)" 2>/dev/null |
-    dd of="$fb" bs="$stride" seek="$((above * cell))" iflag=fullblock conv=notrunc >/dev/null 2>&1 &
+  # The next prompt takes the finished picture from here. Its name says for which screen it was made, and by which script.
+  frame="$cache/$picture-$xres-$stride-$lines-$cell-$width-$(stat -Lc %i-%Y -- "$0")"
+  {
+    if [[ "$(stat -c %s -- "$frame")" == $((lines * cell * stride)) ]]; then
+      cat -- "$frame"
+    else
+      mkdir -p -- "$cache" && new="$(mktemp -- "$cache/new.XXXXXX")"
+      # tee goes on writing to the screen when the disk is full.
+      "${picture}_outline" | LC_ALL=C timeout 3 gawk -b -v xres="$xres" -v stride="$((stride / 4))" -v width="$width" \
+        -v height="$((lines * cell))" -v active="$active" -v console="$console" "$(render)" | tee -- ${new:+"$new"}
+      for old in "$cache"/*; do [[ "$old" == "$new" ]] || rm -f -- "$old"; done
+      [[ -z "$new" ]] || mv -T -- "$new" "$frame"
+    fi | dd of="$fb" bs="$stride" seek="$((above * cell))" iflag=fullblock conv=notrunc
+  } </dev/null >/dev/null 2>&1 &
 }
 draw() {
   local rows cols size width=64 art=() height=0 step=1 repeat=1 row col i top bottom key style last line glyph one pad=""
