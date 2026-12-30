@@ -266,15 +266,25 @@ _resolve_password_keyring_backend() {
   printf 'gnome\n'
 }
 
-# Name the drop-ins that the switch to autologin, or to a preset user ($1), would remove, cannot read or would lose to.
+# Name the drop-ins that the switch to autologin, or to a preset user ($1), would write, remove, cannot read or would lose to.
 preview_autologin_dropins() {
   local LC_ALL=C override_file="$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf"
+  local prompt_override="$AUTOLOGIN_DROPIN_DIR/10-lightxdm-prompt.conf"
   if [[ -f "$override_file" && ! -L "$override_file" ]]; then
     printf 'TTY1 drop-in: replace %s (saved as %s.lightxdm-edited if you edited it)\n' "$override_file" "$override_file"
   fi
   if [[ -d "$AUTOLOGIN_DROPIN_DIR" && ! ( -r "$AUTOLOGIN_DROPIN_DIR" && -x "$AUTOLOGIN_DROPIN_DIR" ) ]]; then
     printf 'TTY1 autologin overrides: unknown (needs root — inspect %s with sudo)\n' "$AUTOLOGIN_DROPIN_DIR"
   else
+    if [[ ! -e "$prompt_override" && ! -L "$prompt_override" ]]; then
+      printf 'TTY1 prompt drop-in: write %s\n' "$prompt_override"
+    elif [[ -f "$prompt_override" && ! -L "$prompt_override" && ! -r "$prompt_override" ]]; then
+      printf 'TTY1 prompt drop-in %s: unknown (needs root — inspect with sudo)\n' "$prompt_override"
+    elif is_lightxdm_prompt_dropin "$prompt_override"; then
+      printf 'TTY1 prompt drop-in: keep %s\n' "$prompt_override"
+    else
+      printf 'TTY1 prompt drop-in: keep %s (not written by lightXDM)\n' "$prompt_override"
+    fi
     local legacy_override="$AUTOLOGIN_DROPIN_DIR/override.conf" drop_in="" remove_legacy=0
     if [[ -f "$legacy_override" && ! -L "$legacy_override" ]]; then
       if [[ ! -r "$legacy_override" ]]; then
@@ -289,7 +299,9 @@ preview_autologin_dropins() {
       [[ $remove_legacy -eq 1 && "$drop_in" == "$legacy_override" ]] && continue
       if [[ -f "$drop_in" ]]; then
         if [[ ! -r "$drop_in" ]]; then
-          if [[ ( "$drop_in" != "$legacy_override" || -L "$drop_in" ) && "$drop_in" != "$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf" ]]; then
+          if [[ ( "$drop_in" != "$legacy_override" || -L "$drop_in" ) &&
+            ( "$drop_in" != "$prompt_override" || -L "$drop_in" ) &&
+            "$drop_in" != "$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf" ]]; then
             printf 'TTY1 autologin override %s: unknown (needs root — inspect with sudo)\n' "$drop_in"
           fi
         elif [[ "$drop_in" > "$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf" ]] &&
@@ -487,14 +499,21 @@ preview_password_getty() {
   local LC_ALL=C
   local auto_status_out="" auto_line="" auto_needs_root=0
   local override_file="$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf"
+  local prompt_override="$AUTOLOGIN_DROPIN_DIR/10-lightxdm-prompt.conf"
   local legacy_override="$AUTOLOGIN_DROPIN_DIR/override.conf"
-  local override_broken=0 remove_legacy=0
+  local override_broken=0 remove_legacy=0 keep_prompt=0
   local -a auto_remove_files=() auto_warnings=() auto_notes=()
   if [[ -L "$override_file" && ! -e "$override_file" ]]; then
     override_broken=1
     auto_remove_files+=("$override_file")
   elif [[ -f "$override_file" || -L "$override_file" ]]; then
     auto_remove_files+=("$override_file")
+  fi
+  if is_lightxdm_prompt_dropin "$prompt_override"; then
+    auto_remove_files+=("$prompt_override")
+  elif [[ ( -e "$prompt_override" || -L "$prompt_override" ) &&
+    ! ( -f "$prompt_override" && ! -L "$prompt_override" && ! -r "$prompt_override" ) ]]; then
+    keep_prompt=1
   fi
   if is_legacy_autologin_override "$legacy_override"; then
     remove_legacy=1
@@ -549,6 +568,9 @@ preview_password_getty() {
       ' bash "$SCRIPT_DIR" 2>&1)" ||
         printf 'TTY1 password login: the live run would stop here\n%s\n' "$login_check_out"
     fi
+  fi
+  if [[ $keep_prompt -eq 1 ]]; then
+    printf 'TTY1 prompt drop-in: keep %s (not written by lightXDM)\n' "$prompt_override"
   fi
   local note_item=""
   for note_item in "${auto_notes[@]}"; do

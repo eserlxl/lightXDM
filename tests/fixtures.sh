@@ -306,6 +306,13 @@ cat >"$STUB_BIN/homectl" <<'EOF'
 exit 1
 EOF
 
+# Never send SetShowStatus or other bus calls to the host's systemd.
+cat >"$STUB_BIN/busctl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${STUB_BUSCTL_LOG:-/dev/null}"
+exit "${STUB_BUSCTL_EXIT:-0}"
+EOF
+
 # The scripts take the desktop user's login shell and, in a root run for SUDO_USER, the home folder they change from
 # the account database. So every passwd answer about the account that runs the suite (by name, by UID, in the whole
 # list) gets the shell bash, or a verdict would depend on the host account's shell, and the caller's $HOME as its home,
@@ -348,7 +355,7 @@ EOF
 
 # lib/common.sh compares the / of PID 1 with its own to notice a chroot; keep every run off the one the suite runs in.
 printf '#!/usr/bin/env bash\necho "0:30 /"\n' >"$STUB_BIN/findmnt"
-chmod +x "$STUB_BIN/findmnt" "$STUB_BIN/sudo" "$STUB_BIN/pacman" "$STUB_BIN/systemctl" "$STUB_BIN/id" "$STUB_BIN/chown" "$STUB_BIN/homectl" "$STUB_BIN/getent" "$STUB_BIN/stat" "$STUB_BIN/setpriv" "$STUB_BIN/dbus-update-activation-environment"
+chmod +x "$STUB_BIN/findmnt" "$STUB_BIN/sudo" "$STUB_BIN/pacman" "$STUB_BIN/systemctl" "$STUB_BIN/id" "$STUB_BIN/chown" "$STUB_BIN/homectl" "$STUB_BIN/busctl" "$STUB_BIN/getent" "$STUB_BIN/stat" "$STUB_BIN/setpriv" "$STUB_BIN/dbus-update-activation-environment"
 for startup_command in startx X startxfce4 startlxqt startlxde mate-session cinnamon-session i3 dwm; do
   cp "$STUB_BIN/chown" "$STUB_BIN/$startup_command"
 done

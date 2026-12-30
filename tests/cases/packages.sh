@@ -3844,6 +3844,10 @@ EOF
         ;;
       tty)
         sed 's/^picture=arch$/picture=tux/' "$REPO_ROOT/lib/tty1-login.sh" >"$want/etc/lightxdm/tty1-login"
+        ;;&
+      tty | autologin)
+        tty1_prompt_dropin_text >"$want/etc/getty.d/10-lightxdm-prompt.conf"
+        echo 'systemctl daemon-reload' >>"$want/tools.log"
         ;;
     esac
     if [[ "$step" == accounts || "$step" == zsh ]]; then
@@ -3996,7 +4000,7 @@ EOF
       fi
       ;;
     tty)
-      local tty_failed="lightXDM: could not renew the TTY1 start script, so TTY1 keeps the older one."
+      local tty_failed="lightXDM: could not renew the files of the TTY1 login, so TTY1 starts as before."
       tty_failed+=" Run as the machine login owner: lightxdm-update"
       printf "ExecStart=-/usr/bin/agetty --skip-login --login-program %s -o '-- amy' --noclear\n" "$tty" >"$dropin"
       sed 's/^picture=arch$/picture=tux/' "$REPO_ROOT/lib/tty1-login.sh" >"$tty"
@@ -4008,10 +4012,17 @@ EOF
       chmod +x "$bin/mv"
       expect_hook failure "$renewed" "$tty_failed"
       rm -- "$bin/mv"
-      expect_hook tty "lightXDM: renewed the TTY1 start script."
+      local added="lightXDM: added $etc/getty.d/10-lightxdm-prompt.conf, so TTY1 no longer waits for other services."
+      expect_hook tty "lightXDM: renewed the TTY1 start script." "$added"
       expect_hook current
       echo '# mine' >>"$tty"
       expect_hook edited
+      ln -sfn /dev/null "$etc/getty.d/10-lightxdm-prompt.conf"
+      expect_hook masked
+      rm -- "$etc/getty.d/10-lightxdm-prompt.conf"
+      # shellcheck disable=SC2016  # systemd expands $TERM.
+      printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin amy --noclear %%I $TERM\n' >"$dropin"
+      expect_hook autologin "$added"
       ;;
     notices)
       rm -- "$etc/lightxdm/owner-uid"

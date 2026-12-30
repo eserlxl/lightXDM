@@ -302,6 +302,7 @@ preview_shared_uninstall() {
   else
 
     local override_file="$override_dir/lightxdm-autologin.conf"
+    local prompt_override="$override_dir/10-lightxdm-prompt.conf"
     local legacy_override="$override_dir/override.conf"
     local autologin_seen=0
     # enable-autologin.sh --disable refuses these paths (validate_override_paths 0), and the live run's
@@ -316,7 +317,7 @@ preview_shared_uninstall() {
     elif [[ -d "$clean_override_dir" && -d "$override_file" && ! -L "$override_file" ]]; then
       preview_autologin_refused "$override_file is a directory; expected a systemd drop-in file; uninstall would stop at the autologin step, after the PAM restore."
       return 0
-    elif path_needs_sudo "$override_file" || path_needs_sudo "$legacy_override"; then
+    elif path_needs_sudo "$override_file" || path_needs_sudo "$prompt_override" || path_needs_sudo "$legacy_override"; then
       autologin_status="unknown-needs-root"
       DRY_NEEDS_ROOT=true
       dry_action "TTY1 autologin ($override_dir): unknown (needs root)."
@@ -339,6 +340,16 @@ preview_shared_uninstall() {
       fi
       if [[ -f "$override_file" && ! -L "$override_file" ]]; then
         dry_note "Would first save $override_file as $override_file.lightxdm-edited if you edited it."
+      fi
+      if [[ -e "$prompt_override" || -L "$prompt_override" ]]; then
+        if is_lightxdm_prompt_dropin "$prompt_override"; then
+          dry_action "Would remove TTY1 prompt drop-in: $prompt_override."
+          autologin_remove_files+=("$prompt_override")
+          autologin_seen=1
+        else
+          dry_action "Would keep $prompt_override (not written by lightXDM)."
+          autologin_keep_files+=("$prompt_override")
+        fi
       fi
       local tty1_picture
       for tty1_picture in "$tty1_login" "${MACHINE_OWNER_FILE%/*}"/tty1.issue "$TTY1_CACHE_DIR"; do

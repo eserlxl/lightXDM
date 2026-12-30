@@ -53,9 +53,9 @@ machine_login_is_fresh() {
       needs_sudo=1
     fi
   fi
-  # Administrators also use these paths. Check for the exact files older lightXDM versions wrote.
-  local override="$AUTOLOGIN_DROPIN_DIR/override.conf" legacy_copy legacy_rc
-  for file in "$override" "$polkit_rule"; do
+  # Administrators also use these paths. Check for the exact files lightXDM writes.
+  local override="$AUTOLOGIN_DROPIN_DIR/override.conf" prompt_dropin="$AUTOLOGIN_DROPIN_DIR/10-lightxdm-prompt.conf" legacy_copy legacy_rc
+  for file in "$override" "$prompt_dropin" "$polkit_rule"; do
     legacy_copy=""
     if [[ ! -r "$file" ]]; then
       pam_path_needs_sudo "$file" 2 || continue
@@ -76,6 +76,8 @@ machine_login_is_fresh() {
     legacy_rc=0
     if [[ "$file" == "$override" ]]; then
       is_legacy_autologin_override "${legacy_copy:-$file}" || legacy_rc=$?
+    elif [[ "$file" == "$prompt_dropin" ]]; then
+      is_lightxdm_prompt_dropin "${legacy_copy:-$file}" || legacy_rc=$?
     else
       is_lightxdm_polkit_rule "${legacy_copy:-$file}" || legacy_rc=$?
     fi

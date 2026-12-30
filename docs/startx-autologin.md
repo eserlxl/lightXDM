@@ -55,7 +55,27 @@ Only a live interactive switch asks which picture to show. Without `--picture` a
 - A package update or the owner's `--update` renews a recognized older script and keeps the chosen picture. An edited script stays in place. When it recognizes the drop-in and picture, `--update` prints the command for the current version. Switching the preset user on again saves an edited script as `/etc/lightxdm/tty1-login.lightxdm-edited` first.
 - **For your own picture**, put text in `/etc/lightxdm/tty1.issue`. See `man agetty` for color and system information escapes. The password line starts at the left edge. Updates and re-enabling the mode keep the file. **Leaving the mode removes it, `/etc/lightxdm/tty1-login` and `/var/cache/lightxdm`** unless another TTY1 drop-in names the script on a non-comment line. In that case all three stay and lightXDM names the drop-in.
 - If you upgraded from 1.4.0, switching the mode on again replaces that version's picture unless you edited it.
-- A preset user and autologin use the same file under `/etc/systemd/system/getty@tty1.service.d/`. Switching one on switches the other off. lightXDM checks the command systemd loaded or, [before first boot](installation.md#quick-install-arch-linux), the command on disk. If it differs from the expected command, lightXDM tries to restore the old one.
+- A preset user and autologin both write their login command to `/etc/systemd/system/getty@tty1.service.d/lightxdm-autologin.conf`, so switching one on switches the other off. In either mode, lightXDM also writes `/etc/systemd/system/getty@tty1.service.d/10-lightxdm-prompt.conf` so TTY1 starts at once instead of waiting up to five seconds under systemd's default `Type=idle` (see [Immediate TTY1 prompt](#immediate-tty1-prompt)). lightXDM checks the command systemd loaded or, [before first boot](installation.md#quick-install-arch-linux), the command on disk. If it differs from the expected command, lightXDM tries to restore the old one.
+
+### Immediate TTY1 prompt
+
+The stock `getty@.service` uses `Type=idle`, so systemd can hold the TTY1 prompt back for up to five seconds while other services finish starting. In preset-user and autologin modes — never in plain password mode, where the distribution's unit stays untouched — lightXDM writes `/etc/systemd/system/getty@tty1.service.d/10-lightxdm-prompt.conf`:
+
+- Sets `Type=simple` so the prompt (or autologin desktop) comes up at once.
+- Runs `udevadm settle --timeout=5` in `ExecStartPre` so a graphics driver that is still loading does not take the picture away.
+- Holds systemd's start and stop status lines back on the console with `busctl ... SetShowStatus s no` while the login or desktop owns TTY1, and restores them with `SetShowStatus s ""` in `ExecStopPost`.
+
+Its early name lets any later drop-in of your own (`99-x.conf`, `override.conf`) take precedence. Leaving preset-user or autologin mode (`--disable`, `--login-mode password` or full uninstall) removes lightXDM's unmodified `10-lightxdm-prompt.conf` and restores systemd's status display once directly (skipped when no systemd is running, as in `arch-chroot`). An existing preset-user or autologin setup gets the file from the [package update hook](installation.md#package-updates), or from `bash install.sh --update` in a checkout.
+
+**To switch this drop-in off**, mask it with a symlink to `/dev/null` and reload systemd:
+
+```sh
+sudo mkdir -p /etc/systemd/system/getty@tty1.service.d
+sudo ln -sf /dev/null /etc/systemd/system/getty@tty1.service.d/10-lightxdm-prompt.conf
+sudo systemctl daemon-reload
+```
+
+Any `10-lightxdm-prompt.conf` that is a symlink or has text different from what lightXDM writes is treated as your own: lightXDM never overwrites or removes it, and `--update` notes that it leaves it alone.
 
 ### Larger text on the console
 
@@ -563,7 +583,7 @@ In a clone, replace `YOURUSER` with the machine login owner's name.
 bash enable-autologin.sh YOURUSER
 ```
 
-The helper saves an edited regular `lightxdm-autologin.conf` as `lightxdm-autologin.conf.lightxdm-edited` before replacement or removal. Backup failure leaves the file intact. **A symlink can be removed or replaced without that backup.** The helper refuses a linked override directory. Only the [machine login owner](installation.md#shared-login-settings) or root can change the login. Transfer ownership with `sudo bash install.sh --set-owner <user>`.
+The helper saves an edited regular `lightxdm-autologin.conf` as `lightxdm-autologin.conf.lightxdm-edited` before replacement or removal. Backup failure leaves the file intact. **A symlink can be removed or replaced without that backup.** It also writes `/etc/systemd/system/getty@tty1.service.d/10-lightxdm-prompt.conf` for autologin and preset-user modes (unless a symlink or a file with different text is already there) and removes only its own exact copy on `--disable`, restoring systemd's status display when systemd is running. The helper refuses a linked override directory. Only the [machine login owner](installation.md#shared-login-settings) or root can change the login. Transfer ownership with `sudo bash install.sh --set-owner <user>`.
 
 When enabling autologin or a preset user, a persistent mask or disabled `getty@tty1.service` stops setup. Follow the advice to run `sudo systemctl unmask getty@tty1.service` or `sudo systemctl enable getty@tty1.service`. **For `systemd-homed` the helper warns on standard error but still enables autologin. An encrypted home may stay locked.**
 

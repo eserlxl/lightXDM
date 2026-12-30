@@ -37,9 +37,10 @@ tty1="$(env OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" bash -c '
 ' bash "$SCRIPT_DIR" 2>/dev/null)" || tty1_rc=$?
 
 # What is left for a user comes after what was renewed, so that it is the last thing pacman prints.
-[[ $tty1_rc -ne 0 || -z "$tty1" ]] || echo "lightXDM: renewed the TTY1 start script."
+[[ "$tty1" != *"Renewed the TTY1 start script "* ]] || echo "lightXDM: renewed the TTY1 start script."
+[[ "$tty1" != *"Added the TTY1 prompt drop-in "* ]] || echo "lightXDM: added $AUTOLOGIN_DROPIN_DIR/10-lightxdm-prompt.conf, so TTY1 no longer waits for other services."
 [[ -z "$renewed" ]] || echo "lightXDM: renewed the login files of ${renewed#, }."
-[[ $tty1_rc -eq 0 ]] || echo "lightXDM: could not renew the TTY1 start script, so TTY1 keeps the older one. Run as the machine login owner: lightxdm-update"
+[[ $tty1_rc -eq 0 ]] || echo "lightXDM: could not renew the files of the TTY1 login, so TTY1 starts as before. Run as the machine login owner: lightxdm-update"
 
 fresh_rc=0
 [[ "$MACHINE_OWNER_UID" != none ]] || machine_login_is_fresh 0 || fresh_rc=$?

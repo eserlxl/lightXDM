@@ -84,7 +84,8 @@ Read all messages. Check the release notes even if the hook is silent. The hook 
 |---|---|
 | `renewed the login files of` or `renewed the TTY1 start script.` | Use the new files at the next login. |
 | `some login files of` | As each named user, run `lightxdm-update --dry-run`. Finish any interrupted install, restore missing custom templates and check the [zsh or fish block](startx-autologin.md#zsh-and-fish-users) before running `lightxdm-update`. |
-| `could not renew the TTY1 start script` | Run `lightxdm-update` as the machine login owner. |
+| `added` a file `10-lightxdm-prompt.conf` | Nothing: [TTY1 comes up sooner](startx-autologin.md#immediate-tty1-prompt) from the next start on. |
+| `could not renew the files of the TTY1 login` | Run `lightxdm-update` as the machine login owner. |
 | `no account is recorded as the machine login owner` or `has a keyring line of an older lightXDM` | From an older installation, [run the update in a terminal](#upgrading-an-existing-installation) as the account that set up lightXDM. **The old keyring line can accept a wrong password when no other rule decides.** |
 
 The hook can time out or skip files. It silently skips launchers from your own templates, linked zsh or fish login files and unmounted homes. Run `lightxdm-update` when the home is available. [Maintain a start block behind a link yourself](startx-autologin.md#zsh-and-fish-users) when the release notes announce a change. A later template change can bring back the reminder for an edited file.
@@ -335,7 +336,7 @@ Normally the template reads [session variables](#session-files-and-backups) and 
 | Before replacement | lightXDM saves the first unfamiliar original as `*.lightxdm.bak` or marks absence with `*.lightxdm.absent`. It can replace or remove recognized shipped copies without a backup. |
 | During setup | `install-pending` records the desktop, update flag and start time if writable. `installed-dotfiles` records paths and checksums. `installed-shell-hooks` records non-default zsh and fish paths. |
 | After setup | `install-choices` in the [state directory](#uninstall) records the desktop, package and keyring choices and any package list. A successful run tries to clear `install-pending`. |
-| Shared login | The [machine login owner](#shared-login-settings) controls PAM, TTY1 and display managers. Under `/etc/lightxdm`, `owner-uid` identifies that account, `pam-keyring` records the backend, `pam-login-base` identifies the packaged login file and `disabled-display-managers` records what to restore. |
+| Shared login | The [machine login owner](#shared-login-settings) controls PAM, TTY1 and display managers. Under `/etc/lightxdm`, `owner-uid` identifies that account, `pam-keyring` records the backend, `pam-login-base` identifies the packaged login file and `disabled-display-managers` records what to restore. Preset-user and autologin modes also write `/etc/systemd/system/getty@tty1.service.d/lightxdm-autologin.conf` and `10-lightxdm-prompt.conf`. |
 | Repeat install or recovery | **The installer replaces edited login files.** It saves distinct later edits as `*.lightxdm-edited`, then numbered copies. |
 | [Package update](#package-updates) | The hook renews older unedited copies of bundled templates and unedited managed shell blocks. It skips launchers made from your templates. |
 | [Manual update](cli-reference.md#update) | `--update` renews unchanged copies whose text or mode differs from the current template, including copies from your templates. Beside edited files it offers `*.lightxdm-new` for template text it has yet to install or offer. It **replaces entire [managed shell blocks](startx-autologin.md#zsh-and-fish-users)** when they differ from the current blocks. |
@@ -483,7 +484,7 @@ Uninstall also keeps the following files and packages.
 
 - All packages installed by `install.sh`.
 - The [GPG setup block and commented pinentry lines](gpg-agent.md#automated-setup---setup-gpg) in `gpg-agent.conf`.
-- Existing `*.lightxdm-edited*` copies of home files, the TTY1 drop-in, its start script and GNOME's settings file.
+- Existing `*.lightxdm-edited*` copies of home files, the TTY1 drop-in, its start script and GNOME's settings file, plus any symlinked or user-edited `/etc/systemd/system/getty@tty1.service.d/10-lightxdm-prompt.conf`.
 - `/etc/pam.d/login.lightxdm.bak` if `/etc/pam.d/login` had other edits. **While the backup exists, a new install treats it as shared settings without an owner and skips shared setup. The next uninstall stops.** Compare the files before removing the backup with `sudo rm -- /etc/pam.d/login.lightxdm.bak`.
 - `/etc/pam.d/login.lightxdm-pre-pacnew` after `--pam-only --take-pacnew`. A failed takeover can leave this copy if the restore failed or only removal of the `.pacnew` remained. Remove it with `sudo rm -- /etc/pam.d/login.lightxdm-pre-pacnew` only once the new login file works.
 - `display-manager.service.lightxdm-moved` and unresolved state records needed for another attempt.

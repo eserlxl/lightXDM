@@ -9,6 +9,7 @@ SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/lib/common.sh"
 OVERRIDE_DIR="${OVERRIDE_DIR:-/etc/systemd/system/getty@tty1.service.d}"
 OVERRIDE_FILE="$OVERRIDE_DIR/lightxdm-autologin.conf"
+PROMPT_OVERRIDE_FILE="$OVERRIDE_DIR/10-lightxdm-prompt.conf"
 LEGACY_OVERRIDE_FILE="$OVERRIDE_DIR/override.conf"
 LOGIN_FILE="${LOGIN_FILE:-/etc/pam.d/login}"
 # The start script of --preset-user, which draws the picture, and the user's own picture, which goes before it
@@ -477,28 +478,57 @@ publish_tty1_login() {
   mv -Tf -- "$staged_login" "$TTY1_LOGIN"
 }
 
-# Only a renewal goes to stdout in the preview, because that is what makes the installer call sudo.
+# Only a renewal or addition goes to stdout in the preview, because that is what makes the installer call sudo.
 refresh_tty1_login() (
-  local user picture match staged_login=""
-  user="$(dropin_preset_user "$OVERRIDE_FILE")" || return 0
-  grep -Fq -- "--login-program $TTY1_LOGIN " "$OVERRIDE_FILE" || return 0
-  [[ -f "$TTY1_LOGIN" && ! -L "$TTY1_LOGIN" && -r "$TTY1_LOGIN" ]] || return 0
-  picture="$(sed -n 's/^picture=//p' "$TTY1_LOGIN")"
-  [[ "$picture" == arch || "$picture" == tux ]] || return 0
-  if ! match="$(tty1_login_matches_template)"; then
-    echo "$TTY1_LOGIN has your own edits, so --update leaves it alone." >&2
-    printf 'Install the current script with %s --preset-user %q --picture %s\n' \
-      "$(script_cmd enable-autologin.sh)" "$user" "$picture" >&2
+  local preview=0 user="" picture="" match="" has_mode=0 do_script=0 do_prompt=0 staged_login="" staged_prompt=""
+  [[ "${1:-}" != --preview ]] || preview=1
+  if user="$(dropin_preset_user "$OVERRIDE_FILE")"; then
+    has_mode=1
+    if grep -Fq -- "--login-program $TTY1_LOGIN " "$OVERRIDE_FILE" &&
+      [[ -f "$TTY1_LOGIN" && ! -L "$TTY1_LOGIN" && -r "$TTY1_LOGIN" ]]; then
+      picture="$(sed -n 's/^picture=//p' "$TTY1_LOGIN")"
+      if [[ "$picture" == arch || "$picture" == tux ]]; then
+        if ! match="$(tty1_login_matches_template)"; then
+          if [[ $preview -eq 1 ]]; then
+            echo "$TTY1_LOGIN has your own edits, so --update leaves it alone." >&2
+            printf 'Install the current script with %s --preset-user %q --picture %s\n' \
+              "$(script_cmd enable-autologin.sh)" "$user" "$picture" >&2
+          fi
+        elif [[ "$match" != current ]]; then
+          do_script=1
+        fi
+      fi
+    fi
+  elif dropin_enables_autologin "$OVERRIDE_FILE" || is_legacy_autologin_override "$LEGACY_OVERRIDE_FILE"; then
+    has_mode=1
+  fi
+  if [[ $has_mode -eq 1 ]]; then
+    if [[ ! -e "$PROMPT_OVERRIDE_FILE" && ! -L "$PROMPT_OVERRIDE_FILE" ]]; then
+      do_prompt=1
+    elif ! is_lightxdm_prompt_dropin "$PROMPT_OVERRIDE_FILE"; then
+      [[ $preview -eq 0 ]] || echo "$PROMPT_OVERRIDE_FILE was not written by lightXDM, so --update leaves it alone." >&2
+    fi
+  fi
+  if [[ $preview -eq 1 ]]; then
+    [[ $do_script -eq 0 ]] || echo "TTY1 start script: renew $TTY1_LOGIN (picture $picture)"
+    [[ $do_prompt -eq 0 ]] || echo "TTY1 prompt drop-in: add $PROMPT_OVERRIDE_FILE"
     return 0
   fi
-  [[ "$match" != current ]] || return 0
-  if [[ "${1:-}" == --preview ]]; then
-    echo "TTY1 start script: renew $TTY1_LOGIN (picture $picture)"
-    return 0
+  trap '[[ -z "$staged_login" ]] || rm -f -- "$staged_login"; [[ -z "$staged_prompt" ]] || rm -f -- "$staged_prompt"' EXIT
+  if [[ $do_script -eq 1 ]]; then
+    publish_tty1_login "$picture" || return 1
+    echo "Renewed the TTY1 start script $TTY1_LOGIN (picture $picture)."
   fi
-  trap '[[ -z "$staged_login" ]] || rm -f -- "$staged_login"' EXIT
-  publish_tty1_login "$picture" || return 1
-  echo "Renewed the TTY1 start script $TTY1_LOGIN (picture $picture)."
+  if [[ $do_prompt -eq 1 ]]; then
+    validate_override_paths 0 || return 1
+    staged_prompt="$(mktemp "$OVERRIDE_DIR/.10-lightxdm-prompt.conf.XXXXXX")" || return 1
+    tty1_prompt_dropin_text >"$staged_prompt" || return 1
+    chmod 644 -- "$staged_prompt" || return 1
+    mv -Tf -- "$staged_prompt" "$PROMPT_OVERRIDE_FILE" || return 1
+    staged_prompt=""
+    reload_autologin || echo "Warning: Could not reload systemd after adding $PROMPT_OVERRIDE_FILE; it will take effect at the next reboot." >&2
+    echo "Added the TTY1 prompt drop-in $PROMPT_OVERRIDE_FILE."
+  fi
 )
 
 # Remove the tty1.issue that v1.4.0 wrote for the preset user $1. An edited one stays.
@@ -539,6 +569,17 @@ disable_autologin() {
     [[ -n "$preset_user" ]] || echo "Removing autologin drop-in..."
     rm -f "$OVERRIDE_FILE"
     removed=1
+  fi
+  if [[ -e "$PROMPT_OVERRIDE_FILE" || -L "$PROMPT_OVERRIDE_FILE" ]]; then
+    if is_lightxdm_prompt_dropin "$PROMPT_OVERRIDE_FILE"; then
+      rm -f -- "$PROMPT_OVERRIDE_FILE"
+      removed=1
+      # Nothing runs its ExecStopPost any more after the reload, so systemd's status display comes back here.
+      system_is_offline ||
+        busctl --timeout=2 call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager SetShowStatus s "" >/dev/null 2>&1 || true
+    else
+      echo "Keeping $PROMPT_OVERRIDE_FILE (not written by lightXDM)."
+    fi
   fi
   if [[ -f "$LEGACY_OVERRIDE_FILE" || -L "$LEGACY_OVERRIDE_FILE" ]]; then
     if is_legacy_autologin_override "$LEGACY_OVERRIDE_FILE"; then
@@ -619,6 +660,9 @@ finish_autologin_switch() {
   if [[ -e "$staged_login" ]]; then
     rm -f -- "$staged_login" || echo "Error: Could not remove staged start script $staged_login." >&2
   fi
+  if [[ -e "$staged_prompt" ]]; then
+    rm -f -- "$staged_prompt" || echo "Error: Could not remove staged prompt drop-in $staged_prompt." >&2
+  fi
   if [[ -e "$staged_override" ]]; then
     # Only the start script goes in before the drop-in.
     [[ $restore_count -eq 0 || "$mode" != --preset-user ]] && restore_count=0 || restore_count=1
@@ -631,7 +675,7 @@ finish_autologin_switch() {
     [[ "$file" != "$TTY1_LOGIN" || -n "$saved" || $reloaded -eq 0 ]] || continue
     if [[ $rc -ne 0 && $i -lt $restore_count ]] && ! restore_autologin_file "$file" "$saved"; then
       restored=0
-      if [[ "$file" == "$TTY1_LOGIN" || "$file" == "$OVERRIDE_FILE" || "$file" == "$LEGACY_OVERRIDE_FILE" ]]; then
+      if [[ "$file" == "$TTY1_LOGIN" || "$file" == "$OVERRIDE_FILE" || "$file" == "$PROMPT_OVERRIDE_FILE" || "$file" == "$LEGACY_OVERRIDE_FILE" ]]; then
         getty_restored=0
       fi
     elif [[ -e "$saved" || -L "$saved" ]]; then
@@ -662,8 +706,8 @@ finish_autologin_switch() {
 # Turn on autologin for $1, or, with --preset-user as $2, a login with picture $3 that asks only for the password of $1.
 # --remove-keyring, for a switch to autologin, also removes the keyring lines from PAM.
 publish_autologin() (
-  local user="$1" mode="${2:-}" picture="${3:-arch}" staged_override="" staged_login="" reloaded=0 file dir saved pam_backup="" pam_target="$LOGIN_FILE"
-  local remove_legacy=0 restore_count=0 created_dir=0 unproven_lines="" verify_args=("$1")
+  local user="$1" mode="${2:-}" picture="${3:-arch}" staged_override="" staged_prompt="" staged_login="" reloaded=0 file dir saved pam_backup="" pam_target="$LOGIN_FILE"
+  local write_prompt=0 remove_legacy=0 restore_count=0 created_dir=0 unproven_lines="" verify_args=("$1")
   local paths=("$TTY1_LOGIN" "$OVERRIDE_FILE" "$ISSUE_FILE") snapshots=()
   umask 022
   trap 'finish_autologin_switch "$?"' EXIT
@@ -683,6 +727,13 @@ publish_autologin() (
   fi
   chmod 644 -- "$staged_override" || return 1
 
+  if [[ ! -e "$PROMPT_OVERRIDE_FILE" && ! -L "$PROMPT_OVERRIDE_FILE" ]] || is_lightxdm_prompt_dropin "$PROMPT_OVERRIDE_FILE"; then
+    write_prompt=1
+    staged_prompt="$(mktemp "$OVERRIDE_DIR/.10-lightxdm-prompt.conf.XXXXXX")" || return 1
+    tty1_prompt_dropin_text >"$staged_prompt" || return 1
+    chmod 644 -- "$staged_prompt" || return 1
+    paths+=("$PROMPT_OVERRIDE_FILE")
+  fi
   if is_legacy_autologin_override "$LEGACY_OVERRIDE_FILE"; then
     paths+=("$LEGACY_OVERRIDE_FILE")
     remove_legacy=1
@@ -724,8 +775,12 @@ publish_autologin() (
   if [[ "$mode" == --preset-user ]]; then
     remove_old_issue "$user" || return 1
   fi
+  if [[ $write_prompt -eq 1 ]]; then
+    ((++restore_count))
+    mv -Tf -- "$staged_prompt" "$PROMPT_OVERRIDE_FILE" || return 1
+  fi
   if [[ $remove_legacy -eq 1 ]]; then
-    restore_count=4
+    ((++restore_count))
     echo "Removing legacy autologin override..."
     rm -f -- "$LEGACY_OVERRIDE_FILE" || return 1
   fi

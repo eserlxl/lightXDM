@@ -356,6 +356,29 @@ is_legacy_autologin_override() {
   [[ ${#lines[@]} -eq 3 && "${lines[0]}" == "[Service]" && "${lines[1]}" == "ExecStart=" && "${lines[2]}" =~ $exec_re ]]
 }
 
+# Print the drop-in that shows the TTY1 prompt at once without waiting for Type=idle. When a later release changes this
+# text, is_lightxdm_prompt_dropin has to know the released one as well: it decides about renewal and removal.
+tty1_prompt_dropin_text() {
+  printf '%s\n' \
+    '# lightXDM: show the prompt on TTY1 at once. The default Type=idle holds it back for up to five seconds.' \
+    '[Service]' \
+    'Type=simple' \
+    '# A graphics driver that is still loading would take the picture away.' \
+    'ExecStartPre=-/usr/bin/udevadm settle --timeout=5' \
+    '# systemd writes its start and stop messages on this console. Hold them back while the login or the desktop has it.' \
+    'ExecStartPre=-/usr/bin/busctl --timeout=2 call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager SetShowStatus s no' \
+    'ExecStopPost=-/usr/bin/busctl --timeout=2 call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager SetShowStatus s ""'
+}
+
+# True when $1 is a regular, non-symlink file with the exact prompt drop-in lightXDM writes.
+is_lightxdm_prompt_dropin() {
+  local LC_ALL=C file="$1" expected="" got=""
+  [[ -f "$file" && ! -L "$file" && -r "$file" ]] || return 1
+  expected="$(tty1_prompt_dropin_text)"$'\n'
+  IFS= read -r -d '' -n "$((${#expected} + 1))" got <"$file" || true
+  [[ "$got" == "$expected" ]]
+}
+
 # Print a drop-in of folder $1 that names the TTY1 start script and stays when lightXDM removes its own.
 tty1_login_dropin() {
   local file

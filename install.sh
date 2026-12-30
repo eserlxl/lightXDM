@@ -1751,20 +1751,29 @@ apply_install() {
       completed_steps+=("$install_step")
     fi
     # Look without sudo first: an update with nothing to renew must not ask for a password again.
-    # shellcheck disable=SC2016  # Expand the argument in the child shells.
-    if [[ "${UPDATE_RUN:-0}" == 1 && -n "$(env OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" bash -c '
-      source "$1/enable-autologin.sh" && refresh_tty1_login --preview
-    ' bash "$SCRIPT_DIR")" ]]; then
+    local tty1_preview=""
+    if [[ "${UPDATE_RUN:-0}" == 1 ]]; then
+      # shellcheck disable=SC2016  # Expand the argument in the child shell.
+      tty1_preview="$(env OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" bash -c '
+        source "$1/enable-autologin.sh" && refresh_tty1_login --preview
+      ' bash "$SCRIPT_DIR")"
+    fi
+    if [[ -n "$tty1_preview" ]]; then
       install_step="refresh_tty1_login"
-      local tty1_renewal
-      if tty1_renewal="$(_login_mode_sudo_script -c 'source "$1/enable-autologin.sh" && refresh_tty1_login' bash "$SCRIPT_DIR")"; then
-        if [[ -n "$tty1_renewal" ]]; then
-          printf '%s\n' "$tty1_renewal"
-          update_note "Renewed ${MACHINE_OWNER_FILE%/*}/tty1-login"
-        fi
+      local tty1_renewal="" tty1_rc=0
+      # shellcheck disable=SC2016  # Expand the argument in the child shell.
+      tty1_renewal="$(_login_mode_sudo_script -c 'source "$1/enable-autologin.sh" && refresh_tty1_login' bash "$SCRIPT_DIR")" || tty1_rc=$?
+      if [[ -n "$tty1_renewal" ]]; then
+        printf '%s\n' "$tty1_renewal"
+        [[ "$tty1_renewal" != *"Renewed the TTY1 start script "* ]] || update_note "Renewed ${MACHINE_OWNER_FILE%/*}/tty1-login"
+        [[ "$tty1_renewal" != *"Added the TTY1 prompt drop-in "* ]] || update_note "Added $AUTOLOGIN_DROPIN_DIR/10-lightxdm-prompt.conf"
+      fi
+      if [[ $tty1_rc -eq 0 ]]; then
         completed_steps+=("$install_step")
-      else
+      elif [[ "$tty1_preview" == *"TTY1 start script:"* && "$tty1_renewal" != *"Renewed the TTY1 start script "* ]]; then
         log "WARNING: Could not renew ${MACHINE_OWNER_FILE%/*}/tty1-login; TTY1 keeps using the older one. Run the update again to retry."
+      else
+        log "WARNING: Could not add $AUTOLOGIN_DROPIN_DIR/10-lightxdm-prompt.conf; TTY1 keeps using the default startup. Run the update again to retry."
       fi
     fi
   fi

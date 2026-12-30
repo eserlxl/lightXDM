@@ -4419,6 +4419,54 @@ EOF
     rm -f -- "$start"
     printf '%s\n' "$ps_dropin" >"$dropin"
   done
+  # 14. --update adds 10-lightxdm-prompt.conf to a 1.7.1 machine in either mode, asks for sudo only then, says "Nothing changed."
+  # the next time, skips plain password mode, and leaves a user file or /dev/null link alone with a one-line note.
+  local prompt="$getty_dir/10-lightxdm-prompt.conf" pmode pkind
+  install -m 755 -- "$ps_new" "$start"
+  for pmode in preset-user autologin; do
+    rm -f -- "$dropin" "$prompt"
+    if [[ "$pmode" == preset-user ]]; then
+      printf '%s\n' "$ps_dropin" >"$dropin"
+    else
+      # shellcheck disable=SC2016  # systemd expands $TERM.
+      printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I $TERM\n' >"$dropin"
+    fi
+    kept="$(cat -- "$dropin" "$etc/lightxdm/tty1.issue")"
+    preset_update "$with_startx" "$owner_file" --dry-run && [[ ! -e "$prompt" && ! -s "$root/sudo.log" &&
+      "$out" == *"TTY1 prompt drop-in: add $prompt"* ]] || { ps_bad "prompt preview ($pmode)"; return 1; }
+    { preset_update "$with_startx" "$owner_file" && [[ "$(stat -c %a -- "$prompt")" == 644 &&
+      "$(<"$root/sudo.log")" == *enable-autologin.sh* &&
+      "$out" == *"Added the TTY1 prompt drop-in $prompt."* && "$out" == *"- Added $prompt"* ]] &&
+      is_lightxdm_prompt_dropin "$prompt" && cmp -s -- "$prompt" <(tty1_prompt_dropin_text); } ||
+      { ps_bad "prompt add ($pmode)"; return 1; }
+    preset_update "$with_startx" "$owner_file" && [[ "$(<"$root/sudo.log")" != *enable-autologin.sh* &&
+      "$out" == *"Nothing changed."* && "$out" != *"$prompt"* ]] ||
+      { ps_bad "prompt repeat ($pmode)"; return 1; }
+    for pkind in custom masked; do
+      rm -f -- "$prompt"
+      if [[ "$pkind" == custom ]]; then
+        printf '[Service]\nType=idle\n' >"$prompt"
+      else
+        ln -s /dev/null "$prompt"
+      fi
+      for ps_item in --dry-run ""; do
+        { preset_update "$with_startx" "$owner_file" ${ps_item:+"$ps_item"} &&
+          [[ "$(<"$root/sudo.log")" != *enable-autologin.sh* &&
+            "$out" == *"$prompt was not written by lightXDM, so --update leaves it alone."* &&
+            "$out" != *"TTY1 prompt drop-in: add"* ]] &&
+          { [[ -n "$ps_item" ]] || [[ "$out" == *"Nothing changed."* ]]; } &&
+          { [[ "$pkind" == masked && -L "$prompt" && "$(readlink -- "$prompt")" == /dev/null ]] ||
+            [[ "$pkind" == custom && -f "$prompt" && ! -L "$prompt" && "$(<"$prompt")" == $'[Service]\nType=idle' ]]; }; } ||
+          { ps_bad "prompt $pkind ($pmode ${ps_item:-live})"; return 1; }
+      done
+    done
+  done
+  rm -f -- "$dropin" "$prompt"
+  : >"$root/sudo.log"
+  ULS_SUDO_LOG="$root/sudo.log" run_uls "$ps" "$ps/.config" "$ps/.local/state" "$with_startx" "$owner_file" /bin/bash --update
+  [[ $rc -eq 0 && ! -e "$prompt" && "$(<"$root/sudo.log")" != *enable-autologin.sh* && "$out" == *"Nothing changed."* ]] ||
+    { ps_bad "prompt plain password mode"; return 1; }
+
   [[ -z "$check_report" ]] || { echo "line that names --verify-session:$check_report"; return 1; }
 )
 if [[ $EUID -eq 0 ]]; then

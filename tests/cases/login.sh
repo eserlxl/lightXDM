@@ -2344,7 +2344,12 @@ case "$*" in
     ;;
 esac
 EOF
-  chmod +x "$lm_case/bin/systemctl"
+  cat >"$lm_case/bin/busctl" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$lm_case/busctl.log"
+EOF
+  chmod +x "$lm_case/bin/systemctl" "$lm_case/bin/busctl"
+  : >"$lm_case/busctl.log"
   cp "$TMP_DIR/gnome-original" "$login"
   cp "$login" "$login.lightxdm.bak"
   printf 'de=xfce\nno_packages=1\n' >"$lm_case/home/.local/state/lightxdm/install-choices"
@@ -2359,9 +2364,13 @@ EOF
     out="$(run_lm_sim_cmd --login-mode "$mode" --non-interactive 2>&1)" || { echo "$mode: $out"; return 1; }
     want=2
     case "$mode" in
-      autologin) want=0 && grep -q -- '--autologin testuser ' "$dropins/lightxdm-autologin.conf" ;;
-      preset-user) grep -q -- "--skip-login .*-- testuser' " "$dropins/lightxdm-autologin.conf" ;;
-      password) [[ ! -e "$dropins/lightxdm-autologin.conf" ]] ;;
+      autologin) want=0 && grep -q -- '--autologin testuser ' "$dropins/lightxdm-autologin.conf" &&
+        [[ "$(stat -c %a -- "$dropins/10-lightxdm-prompt.conf")" == 644 ]] &&
+        is_lightxdm_prompt_dropin "$dropins/10-lightxdm-prompt.conf" ;;
+      preset-user) grep -q -- "--skip-login .*-- testuser' " "$dropins/lightxdm-autologin.conf" &&
+        [[ "$(stat -c %a -- "$dropins/10-lightxdm-prompt.conf")" == 644 ]] &&
+        is_lightxdm_prompt_dropin "$dropins/10-lightxdm-prompt.conf" ;;
+      password) [[ ! -e "$dropins/lightxdm-autologin.conf" && ! -e "$dropins/10-lightxdm-prompt.conf" && ! -s "$lm_case/busctl.log" ]] ;;
     esac && [[ "$(grep -c pam_gnome_keyring "$login")" == "$want" ]] || { echo "$mode: $out"; cat "$login" "$dropins"/*; return 1; }
   done
   # Another drop-in that sorts later still logs somebody in without a password: no mode may promise its own login.
@@ -2373,7 +2382,8 @@ EOF
   for mode in autologin preset-user password; do
     if out="$(run_lm_sim_cmd --login-mode "$mode" --non-interactive 2>&1)" ||
       [[ "$out" != *"Error: The effective ExecStart of getty@tty1.service "*"$foreign"* ||
-        -e "$dropins/lightxdm-autologin.conf" || -e "$lm_case/etc/lightxdm/tty1-login" ]] || ! cmp -s "$login" "$lm_case/login.before"; then
+        -e "$dropins/lightxdm-autologin.conf" || -e "$dropins/10-lightxdm-prompt.conf" ||
+        -e "$lm_case/etc/lightxdm/tty1-login" || -s "$lm_case/busctl.log" ]] || ! cmp -s "$login" "$lm_case/login.before"; then
       echo "$mode beside $foreign: $out"
       ls "$dropins"
       return 1
@@ -3728,7 +3738,7 @@ EOF
               broken "uninstall preview $item"
           done
           json="$(tr -d ' \n' <<<"$out")"
-          [[ "$json" == *'"remove_files":["'"$dropin"'"]'* &&
+          [[ "$json" == *'"remove_files":["'"$dropin"'","'"$dropins/10-lightxdm-prompt.conf"'"]'* &&
             "$json" == *'"keep_files":["'"$start"'","'"$picture"'","'"$cache"'","'"$custom"'"]'* ]] || broken "kept files in the JSON preview"
           ;;
         missing-uninstall)
@@ -4003,7 +4013,7 @@ EOF
       grep -q "^Autologin: FAIL .*$start is missing, broken or cannot be executed" <<<"$out" ||
         broken "--doctor without the start script"
       installer --login-mode password --dry-run
-      [[ $rc -eq 0 && "$out" == *"(remove $dropin)"* && "$out" != *"switch the preset user on again"* ]] ||
+      [[ $rc -eq 0 && "$out" == *"(remove $dropin, $dropins/10-lightxdm-prompt.conf)"* && "$out" != *"switch the preset user on again"* ]] ||
         broken "password preview without the start script"
       cp -p -- "$lm_case/edited" "$start"
       # Every switch says before it what happens to an edited picture.
@@ -4021,17 +4031,18 @@ EOF
       # Both ways back remove the drop-in, so a later one no longer matters.
       printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty tty1\n' >"$dropins/zz-later.conf"
       installer --login-mode password --dry-run
-      [[ $rc -eq 0 && "$out" == *"TTY1 login: ask for the user name again, not only for the password of testuser (remove $dropin)"* &&
+      [[ $rc -eq 0 && "$out" == *"TTY1 login: ask for the user name again, not only for the password of testuser (remove $dropin, $dropins/10-lightxdm-prompt.conf)"* &&
         "$out" != *"TTY1 autologin"* && "$out" != *"later ExecStart="* ]] || broken "preview of the way back"
       for item in "" --json; do
         uninstall_preview ${item:+"$item"}
         [[ $rc -eq 0 && "$out" == *"Would make TTY1 ask for the user name again (remove $dropin)."* &&
+          "$out" == *"Would remove TTY1 prompt drop-in: $dropins/10-lightxdm-prompt.conf."* &&
           "$out" == *"Would first save $dropin as $dropin.lightxdm-edited if you edited it."* &&
           "$out" == *"Would remove the TTY1 picture $picture."* && "$out" == *"Would remove the TTY1 picture $cache."* &&
           -f "$cache/frame" && "$out" != *"later ExecStart="* ]] ||
           broken "uninstall preview $item"
       done
-      [[ "$(tr -d ' \n' <<<"$out")" == *'"remove_files":["'"$dropin"'","'"$start"'","'"$picture"'","'"$cache"'"]'* ]] || broken "removed files in the JSON preview"
+      [[ "$(tr -d ' \n' <<<"$out")" == *'"remove_files":["'"$dropin"'","'"$dropins/10-lightxdm-prompt.conf"'","'"$start"'","'"$picture"'","'"$cache"'"]'* ]] || broken "removed files in the JSON preview"
       rm -- "$dropins/zz-later.conf" "$picture"
       installer --login-mode preset-user --picture tux --dry-run
       { [[ $rc -eq 0 && "$out" == *"TTY1 start script: replace $start (saved as $start.lightxdm-edited if you edited it)"* &&
@@ -4273,6 +4284,268 @@ for lm_preset_spec in \
   fi
 done
 tr_locale_available || skip "smooth framebuffer picture for an interlaced mode under Turkish LANG (tr_TR.UTF-8 locale not installed)"
+
+# 10-lightxdm-prompt.conf: written for autologin and preset-user (never plain password), removed with SetShowStatus on
+# --disable / --login-mode password / full uninstall, named in previews, kept when edited or linked to /dev/null, and
+# rolled back cleanly on failed switches.
+prompt_dropin_case() (
+  local original="$lm_case" part="$1" lm_case="$TMP_DIR/prompt-dropin-$1" out="" rc=0 item="" json=""
+  local dropins="$lm_case/getty.d" state="$lm_case/etc/lightxdm" login="$lm_case/etc/pam.d/login" lm_sudo_log="$lm_case/sudo.log"
+  local dropin="$dropins/lightxdm-autologin.conf" prompt="$dropins/10-lightxdm-prompt.conf" busctl_log="$lm_case/busctl.log"
+  local choices="$lm_case/home/.local/state/lightxdm/install-choices"
+  local expected_busctl='--timeout=2 call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager SetShowStatus s '
+  export MACHINE_OWNER_FILE="$state/owner-uid"
+  mkdir -p "$dropins" "$state" "${login%/*}" "${choices%/*}" "$lm_case/home/.config/lightxdm" "$lm_case/systemd_run"
+  chmod 755 "$state"
+  cp -a -- "$original/bin" "$lm_case/bin"
+  cp -a -- "$original/sim" "$lm_case/sim"
+  # Keep home discovery active in the non-root simulation.
+  # shellcheck disable=SC2016  # Match the literal variable names in the script.
+  sed -i '/if \[\[ -z "${TARGET_HOME:-}" && \$EUID -lt 0 \]\]; then/s/-lt 0/-ne 0/' "$lm_case/sim/uninstall.sh"
+  cat >"$lm_case/bin/busctl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${PROMPT_BUSCTL_LOG:-/dev/null}"
+if [[ "${PROMPT_BUSCTL_FAIL:-0}" == 1 ]]; then
+  echo "busctl failure should stay silent" >&2
+  exit 1
+fi
+exit 0
+EOF
+  chmod 755 -- "$lm_case/bin/busctl"
+  printf '%s\n' "$lm_owner_uid" >"$MACHINE_OWNER_FILE"
+  printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$login"
+  cp -- "$login" "$login.lightxdm.bak"
+  printf 'de=xfce\nno_packages=1\n' >"$choices"
+  : >"$lm_sudo_log"
+  : >"$busctl_log"
+  getty() {
+    rc=0
+    out="$(env -u SUDO_USER SUDO_UID="$lm_owner_uid" PATH="$lm_case/bin:$PATH" OVERRIDE_DIR="$dropins" LOGIN_FILE="$login" \
+      SYSTEMD_RUN_DIR="${LM_RUN_DIR:-$lm_case/systemd_run}" PROMPT_BUSCTL_LOG="$busctl_log" \
+      bash "$lm_case/sim/enable-autologin.sh" "$@" 2>&1)" || rc=$?
+  }
+  installer() {
+    rc=0
+    : >"$lm_sudo_log"
+    out="$(PROMPT_BUSCTL_LOG="$busctl_log" run_lm_sim_cmd "$@" 2>&1)" || rc=$?
+  }
+  uninstall_run() {
+    local script="$1"
+    shift
+    rc=0
+    out="$(env -u SUDO_USER HOME="$lm_case/home" USER=testuser PATH="$lm_case/bin:$PATH" OVERRIDE_DIR="$dropins" LOGIN_FILE="$login" \
+      SYSTEMD_RUN_DIR="${LM_RUN_DIR:-$lm_case/systemd_run}" PROMPT_BUSCTL_LOG="$busctl_log" \
+      PAM_KEYRING_STATE="$state/pam-keyring" PAM_LOGIN_BASE_STATE="$state/pam-login-base" \
+      GNOME_SESSION_TYPE_DEST="$state/gnome-session-type.conf" DM_STATE_FILE="$state/disabled-display-managers" \
+      POLKIT_RULE="$lm_case/etc/polkit-1/rules.d/49-nopasswd.rules" bash "$script" "$@" 2>&1)" || rc=$?
+  }
+  broken() {
+    printf '%s: rc=%s out=%s busctl=%s sudo=%s\n' "$1" "$rc" "$out" "$(<"$busctl_log")" "$(<"$lm_sudo_log")"
+    ls -la -- "$dropins" 2>&1 || true
+    exit 1
+  }
+
+  case "$part" in
+    modes)
+      # Plain password mode writes neither drop-in.
+      installer --login-mode password --non-interactive
+      [[ $rc -eq 0 && ! -e "$dropin" && ! -e "$prompt" && ! -s "$busctl_log" ]] || broken "password mode"
+      # Autologin writes 10-lightxdm-prompt.conf (0644, exact text) and --status --json lists both.
+      installer --login-mode autologin --non-interactive
+      { [[ $rc -eq 0 && "$(stat -c %a -- "$prompt")" == 644 && ! -s "$busctl_log" ]] &&
+        is_lightxdm_prompt_dropin "$prompt" && cmp -s -- "$prompt" <(tty1_prompt_dropin_text); } || broken "autologin"
+      getty --status --json
+      [[ $rc -eq 0 && "$(tr -d ' \n' <<<"$out")" == *'"dropin_files":["'"$prompt"'","'"$dropin"'"]'* ]] || broken "status json"
+      # Switching autologin -> preset-user -> autologin keeps one copy and never calls busctl.
+      installer --login-mode preset-user --non-interactive
+      { [[ $rc -eq 0 && "$(stat -c %a -- "$prompt")" == 644 && ! -e "$prompt.lightxdm-edited" && ! -s "$busctl_log" ]] &&
+        is_lightxdm_prompt_dropin "$prompt" && [[ "$(find "$dropins" -mindepth 1 -maxdepth 1 | wc -l)" -eq 2 ]]; } || broken "switch to preset-user"
+      installer --login-mode autologin --non-interactive
+      { [[ $rc -eq 0 && "$(stat -c %a -- "$prompt")" == 644 && ! -e "$prompt.lightxdm-edited" && ! -s "$busctl_log" ]] &&
+        is_lightxdm_prompt_dropin "$prompt" && [[ "$(find "$dropins" -mindepth 1 -maxdepth 1 | wc -l)" -eq 2 ]]; } || broken "switch back to autologin"
+      ;;
+    remove)
+      # --disable, --login-mode password and full uninstall remove 10-lightxdm-prompt.conf and restore SetShowStatus once.
+      for item in disable password uninstall; do
+        : >"$busctl_log"
+        printf '%s\n' "$lm_owner_uid" >"$MACHINE_OWNER_FILE"
+        cp -- "$login.lightxdm.bak" "$login"
+        if [[ "$item" == password ]]; then
+          installer --login-mode autologin --non-interactive
+        else
+          installer --login-mode preset-user --non-interactive
+        fi
+        [[ $rc -eq 0 && -f "$prompt" ]] || broken "seed $item"
+        if [[ "$item" == uninstall ]]; then
+          # --keyring-only leaves 10-lightxdm-prompt.conf and never calls busctl.
+          uninstall_run "$lm_case/sim/uninstall.sh" --keyring-only
+          [[ $rc -eq 0 && -f "$prompt" && ! -s "$busctl_log" ]] || broken "keyring-only uninstall"
+          uninstall_run "$lm_case/sim/uninstall.sh"
+        elif [[ "$item" == password ]]; then
+          installer --login-mode password --non-interactive
+        else
+          getty --disable
+        fi
+        [[ $rc -eq 0 && ! -e "$dropin" && ! -e "$prompt" && "$(<"$busctl_log")" == "$expected_busctl" ]] || broken "$item"
+      done
+      # A failing busctl says nothing and changes no result.
+      printf '%s\n' "$lm_owner_uid" >"$MACHINE_OWNER_FILE"
+      getty testuser
+      [[ $rc -eq 0 && -f "$prompt" ]] || broken "seed busctl fail"
+      : >"$busctl_log"
+      PROMPT_BUSCTL_FAIL=1 getty --disable
+      [[ $rc -eq 0 && ! -e "$prompt" && "$out" != *"busctl failure"* && "$(<"$busctl_log")" == "$expected_busctl" ]] ||
+        broken "busctl failure"
+      # The prompt drop-in is gone although the check after it fails, so the status display comes back here as well.
+      getty testuser
+      [[ $rc -eq 0 && -f "$prompt" ]] || broken "seed failing check"
+      : >"$busctl_log"
+      LM_GETTY_EXEC='/usr/bin/agetty --autologin testuser --noclear - linux' getty --disable --require-password
+      [[ $rc -ne 0 && ! -e "$prompt" && "$(<"$busctl_log")" == "$expected_busctl" ]] || broken "failing check"
+      ;;
+    previews)
+      # Previews for autologin, preset-user, --autologin install, password and uninstall name 10-lightxdm-prompt.conf and change nothing.
+      for item in "--login-mode autologin" "--login-mode preset-user" "--de xfce --no-packages --no-keyring --autologin"; do
+        read -r -a argv <<<"$item"
+        rc=0
+        : >"$lm_sudo_log"
+        out="$(PROMPT_BUSCTL_LOG="$busctl_log" run_lm_cmd "${argv[@]}" --dry-run 2>&1)" || rc=$?
+        [[ $rc -eq 0 && ! -s "$lm_sudo_log" && ! -s "$busctl_log" && ! -e "$prompt" && ! -e "$dropin" &&
+          "$out" == *"TTY1 prompt drop-in: write $prompt"* ]] || broken "preview absent ($item)"
+      done
+      installer --login-mode autologin --non-interactive
+      [[ $rc -eq 0 && -f "$prompt" ]] || broken "seed preview present"
+      installer --login-mode preset-user --dry-run
+      [[ $rc -eq 0 && ! -s "$lm_sudo_log" && ! -s "$busctl_log" && "$out" == *"TTY1 prompt drop-in: keep $prompt"* ]] ||
+        broken "preview present (preset-user)"
+      installer --login-mode password --dry-run
+      [[ $rc -eq 0 && ! -s "$lm_sudo_log" && ! -s "$busctl_log" && -f "$prompt" &&
+        "$out" == *"TTY1 autologin: disable ($dropin, $prompt)"* ]] || broken "preview password"
+      for item in "" --json; do
+        uninstall_run "$REPO_ROOT/uninstall.sh" --dry-run ${item:+"$item"}
+        [[ $rc -eq 0 && ! -s "$busctl_log" && -f "$prompt" &&
+          "$out" == *"Would remove TTY1 prompt drop-in: $prompt."* ]] || broken "uninstall preview $item"
+      done
+      [[ "$(tr -d ' \n' <<<"$out")" == *'"remove_files":["'"$dropin"'","'"$prompt"'"]'* ]] || broken "uninstall preview json"
+      ;;
+    user-owned)
+      # A file with another text or a link to /dev/null stays untouched in every mode, preview, removal and ownership check.
+      for item in custom masked; do
+        rm -rf -- "${dropins:?}"/*
+        mkdir -p "${choices%/*}"
+        printf '%s\n' "$lm_owner_uid" >"$MACHINE_OWNER_FILE"
+        printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$login"
+        cp -- "$login" "$login.lightxdm.bak"
+        printf 'de=xfce\nno_packages=1\n' >"$choices"
+        if [[ "$item" == custom ]]; then
+          printf '[Service]\nType=idle\n' >"$prompt"
+        else
+          ln -s /dev/null "$prompt"
+        fi
+        cp -a -- "$prompt" "$lm_case/prompt.$item"
+        check_kept() {
+          if [[ "$item" == masked ]]; then
+            [[ -L "$prompt" && "$(readlink -- "$prompt")" == /dev/null ]]
+          else
+            [[ -f "$prompt" && ! -L "$prompt" ]] && cmp -s -- "$lm_case/prompt.$item" "$prompt"
+          fi
+        }
+        # machine_login_is_fresh and shared_login_state_present treat user files as clean, lightXDM's exact file as state.
+        # shellcheck disable=SC2016  # Expand arguments in the child shell.
+        out="$(env MACHINE_OWNER_FILE="$MACHINE_OWNER_FILE" AUTOLOGIN_DROPIN_DIR="$dropins" OVERRIDE_DIR="$dropins" \
+          LOGIN_FILE="$lm_case/no-login" DM_STATE_FILE="$lm_case/no-dm" PAM_KEYRING_STATE="$lm_case/no-kr" \
+          PAM_LOGIN_BASE_STATE="$lm_case/no-base" GNOME_SESSION_TYPE_DEST="$lm_case/no-gn" POLKIT_RULE="$lm_case/no-pk" \
+          bash -c '
+            (source "$1/install.sh" && machine_login_is_fresh 0); f=$?
+            (source "$1/uninstall.sh" && shared_login_state_present); s=$?
+            printf "%s:%s\n" "$f" "$s"
+          ' _ "$REPO_ROOT" 2>&1)"
+        [[ "$out" == "0:1" ]] || broken "freshness ($item): $out"
+
+        installer --login-mode autologin --dry-run
+        { [[ $rc -eq 0 && "$out" == *"TTY1 prompt drop-in: keep $prompt (not written by lightXDM)"* ]] && check_kept; } ||
+          broken "autologin preview ($item)"
+        installer --login-mode autologin --non-interactive
+        { [[ $rc -eq 0 && -f "$dropin" && ! -s "$busctl_log" ]] && check_kept; } || broken "autologin live ($item)"
+        installer --login-mode preset-user --dry-run
+        { [[ $rc -eq 0 && "$out" == *"TTY1 prompt drop-in: keep $prompt (not written by lightXDM)"* ]] && check_kept; } ||
+          broken "preset-user preview ($item)"
+        installer --login-mode preset-user --non-interactive
+        { [[ $rc -eq 0 && -f "$dropin" && ! -s "$busctl_log" ]] && check_kept; } || broken "preset-user live ($item)"
+        installer --login-mode password --dry-run
+        { [[ $rc -eq 0 && "$out" == *"(remove $dropin)"* && "$out" == *"TTY1 prompt drop-in: keep $prompt (not written by lightXDM)"* ]] && check_kept; } ||
+          broken "password preview ($item)"
+        for json in "" --json; do
+          uninstall_run "$REPO_ROOT/uninstall.sh" --dry-run ${json:+"$json"}
+          { [[ $rc -eq 0 && "$out" == *"Would keep $prompt (not written by lightXDM)."* ]] && check_kept; } ||
+            broken "uninstall preview ($item $json)"
+        done
+        [[ "$(tr -d ' \n' <<<"$out")" == *'"remove_files":["'"$dropin"'","'"$state/tty1-login"'"],"keep_files":["'"$prompt"'"]'* ]] ||
+          broken "uninstall preview json ($item)"
+        getty --disable
+        { [[ $rc -eq 0 && ! -e "$dropin" && "$out" == *"Keeping $prompt (not written by lightXDM)."* && ! -s "$busctl_log" ]] && check_kept; } ||
+          broken "disable ($item)"
+        installer --login-mode autologin --non-interactive
+        installer --login-mode password --non-interactive
+        { [[ $rc -eq 0 && ! -e "$dropin" && ! -s "$busctl_log" ]] && check_kept; } || broken "password live ($item)"
+        installer --login-mode autologin --non-interactive
+        uninstall_run "$lm_case/sim/uninstall.sh"
+        { [[ $rc -eq 0 && ! -e "$dropin" && ! -s "$busctl_log" ]] && check_kept; } || broken "full uninstall ($item)"
+      done
+      # By contrast, lightXDM's exact 10-lightxdm-prompt.conf alone counts as shared login state.
+      rm -rf -- "${dropins:?}"/*
+      tty1_prompt_dropin_text >"$prompt"
+      # shellcheck disable=SC2016  # Expand arguments in the child shell.
+      out="$(env MACHINE_OWNER_FILE="$MACHINE_OWNER_FILE" AUTOLOGIN_DROPIN_DIR="$dropins" OVERRIDE_DIR="$dropins" \
+        LOGIN_FILE="$lm_case/no-login" DM_STATE_FILE="$lm_case/no-dm" PAM_KEYRING_STATE="$lm_case/no-kr" \
+        PAM_LOGIN_BASE_STATE="$lm_case/no-base" GNOME_SESSION_TYPE_DEST="$lm_case/no-gn" POLKIT_RULE="$lm_case/no-pk" \
+        bash -c '
+          (source "$1/install.sh" && machine_login_is_fresh 0); f=$?
+          (source "$1/uninstall.sh" && shared_login_state_present); s=$?
+          printf "%s:%s\n" "$f" "$s"
+        ' _ "$REPO_ROOT" 2>&1)"
+      [[ "$out" == "1:0" ]] || broken "freshness (lightxdm copy): $out"
+      ;;
+    rollback)
+      # Failed switch without an old copy (both missing dir and existing empty dir) leaves no prompt drop-in or temp file.
+      rmdir -- "$dropins"
+      LM_GETTY_EXEC='/usr/bin/agetty --noclear tty1 linux' getty testuser
+      [[ $rc -eq 1 && ! -e "$dropins" ]] || broken "rollback missing dir"
+      mkdir -p -- "$dropins"
+      # shellcheck disable=SC2317,SC2329  # called by the autologin script
+      mv() { [[ "${!#}" != "$OVERRIDE_DIR/10-lightxdm-prompt.conf" ]] && command mv "$@"; }
+      export -f mv
+      getty testuser
+      unset -f mv
+      [[ $rc -eq 1 && ! -e "$dropin" && ! -e "$prompt" && -z "$(ls -A -- "$dropins")" ]] || broken "rollback prompt mv failure"
+      # Failed switch with an old copy puts back both lightxdm-autologin.conf and 10-lightxdm-prompt.conf.
+      getty --preset-user testuser
+      [[ $rc -eq 0 && -f "$dropin" && -f "$prompt" ]] || broken "seed rollback with old copy"
+      cp -a -- "$dropins" "$lm_case/getty.before"
+      for item in verify reload; do
+        if [[ "$item" == verify ]]; then
+          LM_GETTY_EXEC='/usr/bin/agetty --noclear tty1 linux' getty testuser
+        else
+          LM_GETTY_RELOAD_RC=1 getty testuser
+        fi
+        { [[ $rc -eq 1 ]] && diff -r --no-dereference -- "$lm_case/getty.before" "$dropins"; } ||
+          broken "rollback with old copy ($item)"
+      done
+      ;;
+  esac
+)
+for lm_prompt_spec in \
+  "modes|autologin and preset-user write 10-lightxdm-prompt.conf, password mode does not, and switching keeps one copy" \
+  "remove|--disable, --login-mode password and full uninstall remove 10-lightxdm-prompt.conf and restore SetShowStatus silently" \
+  "previews|login-mode, install and uninstall previews name 10-lightxdm-prompt.conf and change nothing" \
+  "user-owned|a custom or /dev/null 10-lightxdm-prompt.conf stays untouched across modes, removals, previews and freshness checks" \
+  "rollback|a failed switch restores 10-lightxdm-prompt.conf to its prior state with and without an old copy"; do
+  if output="$(prompt_dropin_case "${lm_prompt_spec%%|*}" 2>&1)"; then
+    pass "${lm_prompt_spec#*|}"
+  else
+    fail "${lm_prompt_spec#*|}: $output"
+  fi
+done
 
 # Password-less PAM auth rules before the appended keyring line note on --login-mode password --dry-run
 # and log WARNING on live --login-mode password while still appending keyring lines; optional rules print nothing.

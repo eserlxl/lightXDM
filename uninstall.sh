@@ -318,7 +318,8 @@ shared_login_state_present() {
       return 2
     fi
   fi
-  if is_legacy_autologin_override "$OVERRIDE_DIR/override.conf"; then
+  if is_legacy_autologin_override "$OVERRIDE_DIR/override.conf" ||
+    is_lightxdm_prompt_dropin "$OVERRIDE_DIR/10-lightxdm-prompt.conf"; then
     return 0
   fi
   polkit_rule_match_status "$POLKIT_RULE" || polkit_rc=$?
