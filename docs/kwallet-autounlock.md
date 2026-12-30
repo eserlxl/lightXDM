@@ -2,7 +2,7 @@
 
 The [machine login owner](installation.md#shared-login-settings) configures `pam_kwallet5.so` for password login on TTY1. Enable KWallet. Make `kdewallet` the default, choose standard Blowfish encryption and use your login password. **[GnuPG wallets do not support PAM unlock](https://wiki.archlinux.org/title/KWallet).**
 
-Plasma uses KWallet by default. For [custom sessions](installation.md#custom-sessions) install `kwallet-pam` yourself. With Sway installed, create the template if needed. Include `--keyring kwallet` in both preview and install.
+Plasma uses KWallet by default. For [custom sessions](installation.md#custom-sessions) install `kwallet-pam` yourself. With Sway installed, create the template if needed. Include `--keyring kwallet` in both preview and install. With the AUR package use `lightxdm-install` instead of `bash install.sh`.
 
 ```sh
 bash install.sh --init-template --wayland --de sway

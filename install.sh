@@ -853,7 +853,7 @@ parse_install_args() {
 Sets up a desktop from a TTY1 login instead of a display manager: X11 desktops start with startx and Plasma, GNOME and Budgie start on Wayland.
 A default run, as your regular user, asks for your sudo password up front (again only if the package download outlasts sudo's timeout):
   - installs the packages for the desktop (detected, chosen from a menu, or --de)
-  - copies ~/.bash_profile and ~/.xinitrc (or ~/.wayland-session for Wayland sessions), backing up or saving any existing copies
+  - copies ~/.bash_profile and ~/.xinitrc (or ~/.wayland-session for Wayland sessions), saving your own versions first
   - appends keyring unlock lines to /etc/pam.d/login (backup at /etc/pam.d/login.lightxdm.bak)
   - for GNOME, adds a TTY1-only PAM line to register the login session as Wayland
   - disables installed display managers (uninstall.sh re-enables them)
@@ -866,7 +866,7 @@ Options:
                     (requires --no-packages; defaults to GNOME Keyring; refuses if both templates exist)
   --list-packages   print the packages for --de <id> and exit; changes nothing
   --dry-run         preview the resolved install for --de <id> and exit; no sudo or file changes
-  --non-interactive require --de and fail instead of prompting for sudo credentials
+  --non-interactive fail instead of prompting for sudo credentials (an install then requires --de)
   --init-template   create ~/.config/lightxdm/.xinitrc-<id> (or .wayland-session-<id> for Plasma, GNOME and Budgie) for --de <id> to edit, and exit
                     (a custom id uses the shared X11 startup unless --wayland is used)
   --from-session <path> with --init-template [--de <custom-id>], use a session entry's Exec and all its DesktopNames entries, joined with colons
@@ -882,7 +882,7 @@ Options:
   --uwsm            with --init-template (--wayland or a wayland-sessions entry) or --install-session <path> for a Wayland entry, start the
                     compositor through uwsm (exec uwsm start -- <command>) so graphical-session.target user services follow it
   --no-packages     skip package installation
-  --keyring <gnome|kwallet> choose the PAM keyring backend for a custom id (requires --no-packages;
+  --keyring <gnome|kwallet> choose the PAM keyring backend for a custom id (an install requires --no-packages;
                     cannot combine with --no-keyring or --init-template)
   --check-keyring <gnome|kwallet|auto> report the existing collection's state from your desktop session and exit
                     (use alone or with --json, without sudo; no service activation or prompts; 0=unlocked, 1=locked, 2=unavailable;

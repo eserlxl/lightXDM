@@ -2,6 +2,8 @@
 
 Logging in on TTY1 starts your desktop. [Autologin](#setup) also skips the password prompt. Keep password login if you need PAM to unlock a keyring or an encrypted home.
 
+With the AUR package use `lightxdm-install` instead of `bash install.sh` and `lightxdm-autologin` instead of `bash enable-autologin.sh`.
+
 ## How it works
 
 The installed `~/.bash_profile` starts the desktop only on an interactive TTY1 login with neither `DISPLAY` nor `WAYLAND_DISPLAY` set. It runs an executable `~/.wayland-session` first, otherwise `startx`. A non-interactive login such as `su - user -c cmd` runs its command without starting the desktop. See [session files and backups](installation.md#session-files-and-backups) to change the launcher.

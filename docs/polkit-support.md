@@ -1,6 +1,6 @@
 # Polkit Integration for lightXDM
 
-Polkit still handles [power actions](#-power-actions-use-systemds-defaults) without a display manager. [Check authorization](#-verifying-that-it-works) inside the desktop.
+Polkit still handles [power actions](#-power-actions-use-systemds-defaults) without a display manager. [Check authorization](#-verifying-that-it-works) inside the desktop. With the AUR package use `lightxdm-install` instead of `bash install.sh`.
 
 ## • What is Polkit?
 

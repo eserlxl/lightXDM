@@ -1,6 +1,6 @@
 # GPG Agent Integration
 
-The desktop launcher tries to start `gpg-agent` for signing and encryption. You can also use it as your SSH agent.
+The desktop launcher tries to start `gpg-agent` for signing and encryption. You can also use it as your SSH agent. With the AUR package use `lightxdm-install` instead of `bash install.sh`.
 
 ## How It Works
 

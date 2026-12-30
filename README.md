@@ -58,7 +58,7 @@ Restart and log in on TTY1. In a desktop terminal run `lightxdm-install --verify
 
 **Guided setup.** `lightxdm-install --guided` or `bash install.sh --guided` [checks readiness and previews your choices](docs/cli-reference.md#install-a-desktop) before asking for `sudo`.
 
-**Updates.** Move personal commands outside [zsh and fish markers](docs/startx-autologin.md#zsh-and-fish-users) **before updating or uninstalling**. Read release notes even if the [package hook](docs/installation.md#package-updates) is silent. Run `lightxdm-update` in accounts it names or whose homes were unavailable. The owner runs it for package or PAM changes. In a clone run `git pull` then [`bash install.sh --update`](docs/cli-reference.md#update).
+**Updates.** Move personal commands outside [zsh and fish markers](docs/startx-autologin.md#zsh-and-fish-users) **before updating or uninstalling**. Read release notes even if the [package hook](docs/installation.md#package-updates) is silent. Run `lightxdm-update` in accounts whose files it could not renew or whose homes were unavailable. The owner runs it for package or PAM changes. In a clone run `git pull` then [`bash install.sh --update`](docs/cli-reference.md#update).
 
 ## Supported desktops
 

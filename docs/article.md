@@ -50,7 +50,7 @@ On TTY1, systemd starts `agetty` through `getty@tty1.service`. In the default mo
 
 Together, `pam_systemd` and logind provide a session identifier and a runtime directory, `XDG_RUNTIME_DIR`. The desktop has yet to start. The system can record a text session of type `tty` even if you spend the next hour in a graphical application. [3]
 
-GNOME needs special handling. Before the first session rule, lightXDM inserts a block that checks the terminal and user. It applies only on TTY1 and to one login name, that of the machine login owner when it was written. This is the account responsible for shared settings. Here `pam_env.so` reads `/etc/lightxdm/gnome-session-type.conf`. This sets the default for `XDG_SESSION_TYPE` to `wayland` before `pam_systemd` runs, even with keyring unlock off. A later export cannot change the registration. For GNOME, `--verify-session` requires logind to report `wayland`. Without a session ID it skips this check. [3, 20]
+GNOME needs special handling, because its shell runs as a systemd user service and needs a login session that logind has registered as `wayland`. Before the first session rule, lightXDM inserts a block that checks the terminal and user. It applies only on TTY1 and to one login name, that of the machine login owner when it was written. This is the account responsible for shared settings. Here `pam_env.so` reads `/etc/lightxdm/gnome-session-type.conf`. This sets the default for `XDG_SESSION_TYPE` to `wayland` before `pam_systemd` runs, even with keyring unlock off. A later export cannot change the registration. For GNOME, `--verify-session` requires logind to report `wayland`. Without a session ID it skips this check. [3, 20]
 
 ### The decision in the login file
 
@@ -60,7 +60,7 @@ The marker `~/.config/lightxdm/no-autostart` pauses automatic startup. Otherwise
 
 With a launcher selected, `lightxdm.autostart=0` on the kernel command line skips the desktop for one boot. An optional delay lets a keypress skip it for one login. Neither escape counts as a launch.
 
-The graphics driver may still be loading. While logind reports `CanGraphical` as `no` for `seat0`, the block waits up to five seconds. If the wait expires, it proceeds and extends the crash window by 25 seconds. Otherwise repeated waits could hide a series of failed starts. [21]
+The graphics driver may still be loading. While logind reports `CanGraphical` as `no` for `seat0`, the block waits up to five seconds. If the wait expires, it proceeds and looks back 25 seconds further when it counts recent starts. Otherwise repeated waits could hide a series of failed starts. [21]
 
 The block checks timestamps in the account's state and runtime directories. By default, three previous attempts within 30 seconds make the next login stop at a shell and try to set the pause marker. Three quick logouts can therefore look like three crashes. A hung session never trips this check. If neither directory can record a new attempt, the shell stays open.
 
@@ -92,7 +92,7 @@ Autologin supplies no password. The keyring can prompt later. An encrypted home 
 
 ## Login modes and the picture on TTY1
 
-The default prompt asks for a user name and password. Keyring unlock is optional. A preset user saves typing the name. Autologin skips both prompts. Both alternatives use the same TTY1 service override. With `--skip-login`, lightXDM supplies the preset name to the login program. With `--autologin`, `agetty` requests a login that skips authentication. Switching with `--login-mode autologin` also removes lightXDM's keyring rules. The standalone `lightxdm-autologin` leaves PAM alone. [4, 15]
+The default prompt asks for a user name and password. Keyring unlock is optional. A preset user saves typing the name. Autologin skips both prompts. Both alternatives use the same TTY1 service override. For a preset user, `agetty --skip-login` passes the name to the login program, which still asks for the password. For autologin, `agetty --autologin` requests a login that skips authentication. Switching with `--login-mode autologin` also removes lightXDM's keyring rules. The standalone `lightxdm-autologin` leaves PAM alone. [4, 15]
 
 For a preset user, `/etc/lightxdm/tty1-login` draws Tux or the Arch Linux logo with console characters. On a suitable framebuffer it can draw a smoother copy over them in the background. A small screen can get text alone. A local `/etc/lightxdm/tty1.issue` takes precedence. The script ends with `exec /usr/bin/login "$@"`. The program that draws the picture never asks for a password. The [TTY1 guide](startx-autologin.md) describes the choices.
 
