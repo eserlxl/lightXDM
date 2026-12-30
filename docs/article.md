@@ -142,7 +142,7 @@ At the login prompt, 307 MiB of memory were in use with lightXDM, 305 with Ly, 3
 
 ## Known limitations
 
-lightXDM targets Arch Linux and compatible derivatives with Bash, pacman, systemd and the Arch login files. The console keymap at the password prompt may differ from the desktop layout. Shells other than Bash, zsh and fish need their own integration. [29]
+lightXDM targets Arch Linux and compatible derivatives with Bash, pacman, systemd and the Arch login files. The console keymap at the password prompt may differ from the desktop layout. The prompt has no on-screen keyboard and speaks only after you set up a console screen reader. Shells other than Bash, zsh and fish need their own integration. [29]
 
 There is one machine login owner and one automatic desktop per account on TTY1. lightXDM offers no greeter, graphical user switching or remote login screen. Ly can still occupy another console. Only the owner's TTY1 login gets the GNOME session-type rule. Keyring rules can affect other console logins. [12]
 

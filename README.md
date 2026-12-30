@@ -80,6 +80,7 @@ See [desktop IDs, startup commands and Polkit agents](docs/features.md#multi-des
 
 ## Before you install
 
+- **You will type your password at a text prompt.** Press Ctrl+Alt+F3 and [try it](docs/installation.md#try-a-text-login-first) before you install. The prompt uses the keymap of the console. It has no on-screen keyboard and no speech of its own.
 - **GNOME cannot lock the screen without GDM.** On X11, [light-locker works only under LightDM](docs/installation.md#screen-locking-with-light-locker), so choose another locker and test it.
 - **Installation replaces `~/.bash_profile` and the launcher.** [Unrecognized originals and distinct later edits](docs/installation.md#configuration-lifecycle) get separate backups. X11 setup removes `~/.wayland-session`.
 - `~/.bash_profile` takes precedence over `~/.profile` and `~/.bash_login`. TTY1 starts the desktop before `~/.bashrc`. Put settings in a [session template](docs/installation.md#session-files-and-backups).

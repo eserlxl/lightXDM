@@ -10,7 +10,7 @@ For the AUR package substitute `lightxdm-install` for `bash install.sh`. Run clo
 |---|---|
 | Choose a desktop | [Desktop IDs, commands, keyrings and Polkit agents](features.md#multi-desktop-environment-support) |
 | Check screen locking | [GNOME without GDM](installation.md#gnome-session-requirements) and [light-locker without LightDM](installation.md#screen-locking-with-light-locker) |
-| Check requirements and install | [Dependencies](installation.md#dependencies), [AUR](installation.md#install-from-the-aur) or [Git clone](installation.md#quick-install-arch-linux) |
+| Check requirements and install | [Dependencies](installation.md#dependencies), [text login](installation.md#try-a-text-login-first), [AUR](installation.md#install-from-the-aur) or [Git clone](installation.md#quick-install-arch-linux) |
 | Set up another account | [Machine login owner and shared settings](installation.md#shared-login-settings) |
 | Choose how to log in | [Login modes](startx-autologin.md#keyring-unlock-trade-off) and [preset user and picture](startx-autologin.md#preset-user-type-only-your-password) |
 | Set up the login shell | [Bash](startx-autologin.md#how-it-works), [zsh and fish](startx-autologin.md#zsh-and-fish-users) or [other shells](startx-autologin.md#other-login-shells) |

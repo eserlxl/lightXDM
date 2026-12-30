@@ -34,6 +34,16 @@ With `--no-packages`, install the desktop, its dependencies and any keyring or [
 
 Optional packages include `uwsm` for [starting a Wayland compositor as a user service](cli-reference.md#custom-sessions-and-templates), `pinentry` and its [backend libraries](gpg-agent.md#automated-setup---setup-gpg) for graphical GPG prompts, and `bash-completion` for Bash completion. Check [screen locking](#screen-locking-with-light-locker) before leaving LightDM.
 
+## Try a text login first
+
+lightXDM asks for your password on a text console. Before you install, press Ctrl+Alt+F3 and log in there with your user name and password. Type `exit` and return to your desktop with Ctrl+Alt+F1, F2 or F7, depending on your display manager. If this login fails, the one on TTY1 will fail too.
+
+- **Your password is refused.** The console has its own keymap. Run `sudoedit /etc/vconsole.conf`, set the line `KEYMAP=` and restart. For German or French choose `de-latin1` or `fr-latin1`, because `de` and `fr` have no keys for letters such as `ü` and `é`. `--preflight` and the owner's install warn when the keymap differs from the keyboard layout they find for the desktop. They read only some desktop settings, so try the login even without a warning. If you type a disk password on a text screen at startup, that prompt can take over the new keymap when the boot image is rebuilt.
+- **The number pad types no digits.** Switch on Num Lock or use the digits in the top row. A display manager may switch it on for you, the console does not.
+- **The keyboard does not respond.** The console has no on-screen keyboard. A Bluetooth keyboard has to connect by itself after a restart. Test that too and keep a wired one at hand.
+- **The screen stays dark.** Try the monitor that you will use at login, for example with the laptop closed in its dock. If only the built-in screen shows the prompt, open the laptop to log in.
+- **You use a screen reader or a Braille display.** The console is silent until you set up [`espeakup` or `brltty`](https://wiki.archlinux.org/title/Install_Arch_Linux_with_accessibility_options). If the text login does not work for you, keep your display manager.
+
 ## Install from the AUR
 
 ```sh
@@ -171,8 +181,6 @@ To downgrade, [uninstall in every account](#uninstall) while the newer version i
 The first full install on a clean machine records the desktop account's UID in the root-owned `/etc/lightxdm/owner-uid`. This machine login owner manages PAM, TTY1 login and display managers. The owner's commands use `/etc/lightxdm/lock` to prevent concurrent changes. Only the owner and root can open it. The package hook can renew the preset user script outside this lock. Preview ownership and changes with `lightxdm-install --de <id> --dry-run` or `lightxdm-update --dry-run`.
 
 If you reinstall Arch Linux and keep your home folder, the machine counts as clean when no shared lightXDM settings, records or backups remain. Run the full install again, because `lightxdm-update` does not reinstall missing desktop packages or disable display managers. `lightxdm-install --preflight` names the command with your saved choices. For a custom session, install its packages first.
-
-On TTY1 you type your password with the keymap of the text console. The owner's install warns when that keymap differs from the keyboard layout it finds for the desktop and names the `localectl` command. It checks only some desktop settings. Check the keymap yourself even if you see no warning.
 
 Other accounts can set up installed desktops and update home files. They skip packages and shared settings. Automatic unlock requires matching PAM rules. The summary warns about a pause, an unclear launcher or [GNOME's block](#gnome-session-requirements) serving another account. **Test your locker.** Setup warns about GNOME and [light-locker](#screen-locking-with-light-locker) only.
 
