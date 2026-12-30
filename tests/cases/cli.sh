@@ -476,18 +476,20 @@ for ls_start_case in own own-private waiting waiting-empty unnamed unnamed-not-r
 done
 
 # A new template for the saved desktop makes the installed script of the deleted one an older version, so --init-template saves
-# that script first. A template of another desktop changes nothing for it.
-for ls_init_case in saved other-desktop no-copy; do
+# that script first. A template of another desktop changes nothing for it. The command printed for the saved desktop keeps its choices.
+for ls_init_case in saved built-in other-desktop no-copy; do
   rm -f -- "$ls_start_home"/.xinitrc* "$ls_start_home/.config/lightxdm/".xinitrc-*
   printf '# my line\n' >"$ls_start_home/.xinitrc"
   : >"$ls_start_home/.xinitrc.lightxdm.absent"
   ls_start_sum="$(sha256sum <"$ls_start_home/.xinitrc")"
   printf '%s  .xinitrc\n' "${ls_start_sum%% *}" >"$ls_dir/state/lightxdm/installed-dotfiles"
-  printf 'de=openbox\nno_packages=1\n' >"$ls_dir/state/lightxdm/install-choices"
-  ls_init_id=openbox ls_init_want="0 .xinitrc-openbox .xinitrc.lightxdm-edited"
+  ls_init_id=openbox
+  [[ "$ls_init_case" != built-in ]] || ls_init_id=xfce
+  printf 'de=%s\nno_packages=1\nno_keyring=1\n' "$ls_init_id" >"$ls_dir/state/lightxdm/install-choices"
+  ls_init_want="0 .xinitrc-$ls_init_id .xinitrc.lightxdm-edited" ls_init_run="--de $ls_init_id --no-packages --no-keyring"
   mkdir -p "$ls_dir/no-copy-bin"
   case "$ls_init_case" in
-    other-desktop) ls_init_id=dwm ls_init_want="0 .xinitrc-dwm " ;;
+    other-desktop) ls_init_id=dwm ls_init_want="0 .xinitrc-dwm " ls_init_run="--no-packages --de dwm" ;;
     no-copy)
       ls_init_want="1  "
       printf '#!/bin/sh\nexit 1\n' >"$ls_dir/no-copy-bin/cp"
@@ -500,7 +502,8 @@ for ls_init_case in saved other-desktop no-copy; do
   ls_init_copy="$(cd "$ls_start_home" && compgen -G '.xinitrc.lightxdm-edited*')" || true
   if [[ "$ls_init_rc $(ls -A "$ls_start_home/.config/lightxdm") $ls_init_copy" != "$ls_init_want" ]] ||
     { [[ -n "$ls_init_copy" ]] && ! cmp -s "$ls_start_home/$ls_init_copy" "$ls_start_home/.xinitrc"; } ||
-    [[ "$ls_init_case" == no-copy && "$ls_init_out" != *"Could not save a copy of $ls_start_home/.xinitrc"* ]]; then
+    [[ "$ls_init_case" == no-copy && "$ls_init_out" != *"Could not save a copy of $ls_start_home/.xinitrc"* ]] ||
+    [[ "$ls_init_case" != no-copy && "$ls_init_out" != *", then run: $CMD_INSTALL $ls_init_run" ]]; then
     ls_report+=" [new template, $ls_init_case: rc=$ls_init_rc, copy=$ls_init_copy, out=$ls_init_out]"
   fi
 done

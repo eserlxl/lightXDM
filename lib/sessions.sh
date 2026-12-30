@@ -1047,14 +1047,21 @@ init_xinitrc_template() {
       return 1
     fi
   fi
+  # The saved desktop keeps its package and keyring choices.
+  local reinstall
+  if [[ "$(saved_install_de 2>/dev/null)" == "$id" ]]; then
+    reinstall="$(saved_install_command "$(script_cmd install.sh)" "$id")"
+  else
+    reinstall="$(install_de_command "$(script_cmd install.sh)" "$id")"
+  fi
   case "$id" in
     plasma | gnome | budgie)
       write_user_template "$dest" cat -- "$SCRIPT_DIR/dotfiles/.wayland-session-$id" || return 1
-      [[ $quiet -eq 1 ]] || log "Created $dest from the built-in $id template. Edit it, then run: $(script_cmd install.sh) --de $id"
+      [[ $quiet -eq 1 ]] || log "Created $dest from the built-in $id template. Edit it, then run: $reinstall"
       ;;
     xfce | lxqt | lxde | mate | cinnamon | i3)
       write_user_template "$dest" cat -- "$SCRIPT_DIR/dotfiles/.xinitrc-$id" || return 1
-      [[ $quiet -eq 1 ]] || log "Created $dest from the built-in $id template. Edit it, then run: $(script_cmd install.sh) --de $id"
+      [[ $quiet -eq 1 ]] || log "Created $dest from the built-in $id template. Edit it, then run: $reinstall"
       ;;
     *)
       local source_comment=""
@@ -1133,7 +1140,7 @@ EOF
       else
         write_user_template "$dest" render_xinitrc "$id" "$current_desktop" "$exec_line" "$source_comment" || return 1
       fi
-      [[ $quiet -eq 1 ]] || log "Created $dest for $id. Check its exec line, then run: $(script_cmd install.sh) --no-packages --de $id"
+      [[ $quiet -eq 1 ]] || log "Created $dest for $id. Check its exec line, then run: $reinstall"
       ;;
   esac
 }

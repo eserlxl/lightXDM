@@ -866,7 +866,7 @@ Options:
                     (requires --no-packages; defaults to GNOME Keyring; refuses if both templates exist)
   --list-packages   print the packages for --de <id> and exit; changes nothing
   --dry-run         preview the resolved install for --de <id> and exit; no sudo or file changes
-  --non-interactive fail instead of prompting for sudo credentials (an install then requires --de)
+  --non-interactive fail instead of prompting for sudo credentials (an install then requires --de or --install-session)
   --init-template   create ~/.config/lightxdm/.xinitrc-<id> (or .wayland-session-<id> for Plasma, GNOME and Budgie) for --de <id> to edit, and exit
                     (a custom id uses the shared X11 startup unless --wayland is used)
   --from-session <path> with --init-template [--de <custom-id>], use a session entry's Exec and all its DesktopNames entries, joined with colons
