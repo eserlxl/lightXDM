@@ -771,21 +771,22 @@ def session_checks(tag, qmp, *, autologin=False):
     if SESSION_TYPE == "wayland":
         # pgrep exits 1 when no Xorg process matches; any other status (such as ssh 255) is not proof of absence.
         check(f"{tag}: no Xorg server (Xwayland only)", xorg_rc == 1, f"rc={xorg_rc}")
-        # The helper runs before the compositor; the autostart entry must refresh gpg-agent's
-        # startup display from inside the session so SSH passphrase prompts reach the desktop.
-        for _ in range(6):
-            display_rc, display, _ = run_in_session("printenv WAYLAND_DISPLAY")
-            display = display.strip()
-            rc, env, _ = ssh(f"su - {USER} -s /bin/bash -c "
-                             "\"gpg-connect-agent --no-autostart 'GETINFO std_startup_env' /bye\"")
-            entries = (line.removeprefix("D ") for line in env.replace("\0", "\n").splitlines())
-            matches = display_rc == rc == 0 and display != "" and f"WAYLAND_DISPLAY={display}" in entries
-            if matches:
-                break
-            time.sleep(5)
-        # gpg-connect-agent separates entries with NUL bytes; keep the failure detail text-only.
-        check(f"{tag}: gpg-agent startup env has the session WAYLAND_DISPLAY", matches,
-              f"session {display!r}, " + env.replace("\0", " ").strip())
+        if MODE == "gpg":
+            # The helper runs before the compositor; the autostart entry must refresh gpg-agent's
+            # startup display from inside the session so SSH passphrase prompts reach the desktop.
+            for _ in range(6):
+                display_rc, display, _ = run_in_session("printenv WAYLAND_DISPLAY")
+                display = display.strip()
+                rc, env, _ = ssh(f"su - {USER} -s /bin/bash -c "
+                                 "\"gpg-connect-agent --no-autostart 'GETINFO std_startup_env' /bye\"")
+                entries = (line.removeprefix("D ") for line in env.replace("\0", "\n").splitlines())
+                matches = display_rc == rc == 0 and display != "" and f"WAYLAND_DISPLAY={display}" in entries
+                if matches:
+                    break
+                time.sleep(5)
+            # gpg-connect-agent separates entries with NUL bytes; keep the failure detail text-only.
+            check(f"{tag}: gpg-agent startup env has the session WAYLAND_DISPLAY", matches,
+                  f"session {display!r}, " + env.replace("\0", " ").strip())
     else:
         check(f"{tag}: Xorg server runs", xorg_rc == 0, f"rc={xorg_rc}")
     time.sleep(15)

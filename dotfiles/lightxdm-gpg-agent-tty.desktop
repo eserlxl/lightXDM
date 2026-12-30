@@ -2,5 +2,6 @@
 Type=Application
 Name=lightXDM gpg-agent session display
 Comment=Point gpg-agent's SSH passphrase prompts at this desktop session
-Exec=gpg-connect-agent updatestartuptty /bye
+# Only when gpg-agent is the SSH agent. No dollar sign or backslash, because desktops unescape them differently.
+Exec=bash -c "if printenv SSH_AUTH_SOCK | grep -qxFf <(gpgconf --list-dirs agent-ssh-socket); then exec gpg-connect-agent updatestartuptty /bye; fi"
 NoDisplay=true

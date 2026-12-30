@@ -94,7 +94,7 @@ See [desktop IDs, startup commands and Polkit agents](docs/features.md#multi-des
 - **Never run `lightxdm-install` or `install.sh` as root or with `sudo`** except for [`--set-owner <user>`](docs/cli-reference.md#root-and-user-rules). Setup requests `sudo` and can ask again.
 - On older setups without an owner, [update in a terminal](docs/installation.md#upgrading-an-existing-installation) as the original account. Shared changes and rollback may require assigning an owner.
 - lightXDM adds no Polkit rule. Check for [older broad permissions](docs/polkit-support.md#the-rule-older-versions-installed).
-- Each desktop install copies a [GPG helper and autostart entry](docs/gpg-agent.md#how-it-works). The helper tries to start the agent and can select its SSH socket.
+- Each desktop install copies a [GPG helper and autostart entry](docs/gpg-agent.md#how-it-works). With `enable-ssh-support` in `gpg-agent.conf` they select the agent's SSH socket and tell it the display. Otherwise they leave the agent alone.
 - **Removing the package alone leaves the setup in place.** [Uninstall](#uninstall) keeps installed packages, custom templates and GPG settings.
 
 ## Uninstall

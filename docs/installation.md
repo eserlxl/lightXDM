@@ -314,7 +314,7 @@ A new custom Wayland template has mode `755`. It sets `DESKTOP_SESSION` and `XDG
 
 Normally the template reads [session variables](#session-files-and-backups) and uses `dbus-update-activation-environment --systemd` when available to pass those three variables and any `SSH_AUTH_SOCK` to D-Bus and systemd user services. `--uwsm` skips both steps and prefixes the ID or imported command and arguments with `exec uwsm start --`. An imported `uwsm start` also skips both steps.
 
-**If your compositor skips XDG autostart, add `gpg-connect-agent updatestartuptty /bye` to its startup.** Without [this refresh](gpg-agent.md#how-it-works), SSH passphrase prompts can appear on TTY1. Also arrange [Polkit agent startup](polkit-support.md#-manual-polkit-agent-startup).
+**If you use `gpg-agent` for SSH and your compositor skips XDG autostart, add `gpg-connect-agent updatestartuptty /bye` to its startup.** Without [this refresh](gpg-agent.md#how-it-works), SSH passphrase prompts can appear on TTY1. Also arrange [Polkit agent startup](polkit-support.md#-manual-polkit-agent-startup).
 
 ### Configuration lifecycle
 

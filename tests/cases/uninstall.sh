@@ -2001,10 +2001,9 @@ EOF
 chmod +x "$STUB_BIN/gpg-connect-agent" "$STUB_BIN/gpgconf"
 
 run_gpg_session() {
-  printf '%s\n' /bye 'updatestartuptty /bye' >>"$gpg_home/expected-calls"
   # shellcheck disable=SC2016  # Expand $1 in the child shell.
   env -u SSH_AUTH_SOCK -u SSH_AGENT_PID -u XDG_CURRENT_DESKTOP -u GPG_TTY -u GNUPGHOME HOME="$gpg_home" XDG_RUNTIME_DIR="$gpg_runtime" \
-    PATH="$STUB_BIN:$PATH" "$@" bash -c '
+    ENVIRONMENT_D_GENERATOR=/nonexistent PATH="$STUB_BIN:$PATH" "$@" bash -c '
       source "$1"
       printf "%s|%s\n" "${SSH_AUTH_SOCK-<unset>}" "${GPG_TTY-<unset>}"
     ' _ "$REPO_ROOT/dotfiles/$gpg_dotfile"
@@ -2108,8 +2107,13 @@ PY
     fail "$gpg_dotfile OpenSSH fallback (both=$both_sockets_out, openssh=$openssh_out, preset=$preset_openssh_out)"
   fi
 
+  # In the order above: with_out, failed_lookup_out, indented_out, gnupghome_out, then six runs without gpg-agent's socket.
+  {
+    printf '%s\n' 'updatestartuptty /bye' /bye 'updatestartuptty /bye' 'updatestartuptty /bye' 'updatestartuptty /bye'
+    for _ in {1..6}; do printf '%s\n' /bye 'updatestartuptty /bye'; done
+  } >"$gpg_home/expected-calls"
   if cmp -s "$STUB_LOG" "$gpg_home/expected-calls"; then
-    pass "$gpg_dotfile starts the agent and refreshes its tty in order for all configurations"
+    pass "$gpg_dotfile refreshes the agent only with SSH support and starts it first only without its socket"
   else
     fail "$gpg_dotfile gpg-connect-agent calls (log=$(cat "$STUB_LOG"))"
   fi
@@ -2129,6 +2133,8 @@ cat >"$gpg_spec_bin/gpg-connect-agent" <<'EOF'
 #!/usr/bin/env bash
 printf 'gpg-connect-agent %s\n' "$*" >>"$GPG_SPEC_LOG"
 [[ "$*" != "${STUB_GPG_HANG:-}" ]] || exec sleep 60
+# Without socket units the agent makes its socket when it starts.
+[[ "$*" != /bye || -z "${STUB_GPG_SOCKET:-}" ]] || mv -- "$STUB_GPG_SOCKET" "$XDG_RUNTIME_DIR/S.gpg-agent.ssh"
 conf="${GNUPGHOME:-$HOME/.gnupg}/gpg-agent.conf"
 if [[ -e "$conf" ]]; then
   # Model gpg-agent opening its configuration file on startup; blocks on a FIFO with no writer.
@@ -2217,7 +2223,7 @@ run_gpg_spec_helper() {
   # shellcheck disable=SC2016  # Expand inside the child shell.
   timeout 5 env -u SSH_AUTH_SOCK -u SSH_AGENT_PID -u XDG_CURRENT_DESKTOP -u GPG_TTY -u GNUPGHOME HOME="$gpg_spec_home" \
     XDG_RUNTIME_DIR="$gpg_spec_runtime" GPG_SPEC_LOG="$gpg_spec_log" GPG_LAUNCH_LOG="$gpg_launch_log" \
-    PATH="$gpg_spec_bin:$PATH" "$@" bash -c '
+    ENVIRONMENT_D_GENERATOR=/nonexistent PATH="$gpg_spec_bin:$PATH" "$@" bash -c '
       source "$1"
       [[ -z "${SSH_AGENT_PID:-}" ]] || printf "%s\n" "$SSH_AGENT_PID" >>"$GPG_LAUNCH_LOG.children"
       printf "%s|%s|%s\n" "${SSH_AUTH_SOCK-<unset>}" "${GPG_TTY-<unset>}" "${!_lightxdm_*}"
@@ -2264,7 +2270,7 @@ set +e
 if [[ $gpg_spec_wl_swapped -eq 1 ]]; then
   timeout 5 env -u SSH_AUTH_SOCK -u GPG_TTY -u GNUPGHOME HOME="$gpg_spec_home" \
     XDG_RUNTIME_DIR="$gpg_spec_runtime" GPG_SPEC_LOG="$gpg_spec_log" GPG_LAUNCH_LOG="$gpg_launch_log" \
-    SSH_AUTH_SOCK="$gpg_spec_existing" PATH="$gpg_spec_bin:$PATH" bash "$gpg_spec_wl"
+    ENVIRONMENT_D_GENERATOR=/nonexistent SSH_AUTH_SOCK="$gpg_spec_existing" PATH="$gpg_spec_bin:$PATH" bash "$gpg_spec_wl"
   fifo_wl_rc=$?
 else
   fifo_wl_rc=1
@@ -2350,14 +2356,18 @@ else
   fail ".gpg-agent-gnome non-regular configs:$gpg_spec_nonreg_diag"
 fi
 
-# Absent config, regular config, and symlink to a regular config still start gpg-agent and refresh its TTY.
+# An absent config or one without SSH support starts no program of GPG. A regular config with it, or a symlink to one,
+# refreshes the agent's TTY.
 rm -rf "$gpg_spec_conf"
 : >"$gpg_spec_log"
 set +e
 absent_spec_out="$(run_gpg_spec_helper)"
 absent_spec_rc=$?
+printf 'default-cache-ttl 600\n#enable-ssh-support\n' >"$gpg_spec_conf"
+nossh_spec_out="$(run_gpg_spec_helper)"
+nossh_spec_rc=$?
 set -e
-absent_spec_gpg="$(cat "$gpg_spec_log")"
+nogpg_spec_gpg="$(cat "$gpg_spec_log")"
 
 printf 'enable-ssh-support\n' >"$gpg_spec_conf"
 : >"$gpg_spec_log"
@@ -2379,17 +2389,97 @@ reglink_rc=$?
 set -e
 reglink_gpg="$(cat "$gpg_spec_log")"
 
-expected_absent_gpg=$'gpg-connect-agent /bye\ngpg-connect-agent updatestartuptty /bye'
-expected_reg_gpg=$'gpg-connect-agent /bye\ngpgconf --list-dirs agent-ssh-socket\ngpg-connect-agent updatestartuptty /bye'
+expected_reg_gpg=$'gpgconf --list-dirs agent-ssh-socket\ngpg-connect-agent updatestartuptty /bye'
+expected_start_gpg=$'gpgconf --list-dirs agent-ssh-socket\ngpg-connect-agent /bye\ngpg-connect-agent updatestartuptty /bye'
 if [[ $absent_spec_rc -eq 0 && "$absent_spec_out" == "$gpg_spec_openssh|<unset>|" &&
-  "$absent_spec_gpg" == "$expected_absent_gpg" &&
-  $reg_x11_rc -eq 0 && "$reg_x11_launch" == "startxfce4|SSH_AUTH_SOCK=$gpg_spec_gpg_sock|GPG_TTY=<unset>" &&
+  $nossh_spec_rc -eq 0 && "$nossh_spec_out" == "$gpg_spec_openssh|<unset>|" && -z "$nogpg_spec_gpg" ]]; then
+  pass ".gpg-agent-gnome starts no program of GPG without gpg-agent.conf or without SSH support in it"
+else
+  fail ".gpg-agent-gnome without SSH support (absent=$absent_spec_rc:$absent_spec_out | nossh=$nossh_spec_rc:$nossh_spec_out | gpg=$nogpg_spec_gpg)"
+fi
+if [[ $reg_x11_rc -eq 0 && "$reg_x11_launch" == "startxfce4|SSH_AUTH_SOCK=$gpg_spec_gpg_sock|GPG_TTY=<unset>" &&
   "$reg_x11_gpg" == "$expected_reg_gpg" &&
   $reglink_rc -eq 0 && "$reglink_out" == "$gpg_spec_gpg_sock|<unset>|" &&
   "$reglink_gpg" == "$expected_reg_gpg" ]]; then
-  pass ".gpg-agent-gnome preserves normal GPG startup for absent, regular, and regular-symlink configs"
+  pass ".gpg-agent-gnome selects and refreshes the agent for regular and regular-symlink configs with SSH support"
 else
-  fail ".gpg-agent-gnome absent/regular startup (absent=$absent_spec_rc:$absent_spec_out:$absent_spec_gpg | reg=$reg_x11_rc:$reg_x11_launch:$reg_x11_gpg | reglink=$reglink_rc:$reglink_out:$reglink_gpg)"
+  fail ".gpg-agent-gnome regular startup (reg=$reg_x11_rc:$reg_x11_launch:$reg_x11_gpg | reglink=$reglink_rc:$reglink_out:$reglink_gpg)"
+fi
+
+# Without a socket unit the agent has to run before its socket can be chosen.
+mv -- "$gpg_spec_gpg_sock" "$gpg_spec_dir/agent.sock"
+: >"$gpg_spec_log"
+nosock_rc=0
+nosock_out="$(run_gpg_spec_helper SSH_AUTH_SOCK="$gpg_spec_existing" STUB_GPG_SOCKET="$gpg_spec_dir/agent.sock")" || nosock_rc=$?
+if [[ $nosock_rc -eq 0 && "$nosock_out" == "$gpg_spec_gpg_sock|<unset>|" && "$(cat "$gpg_spec_log")" == "$expected_start_gpg" ]]; then
+  pass ".gpg-agent-gnome starts the agent when its SSH socket is not there, then chooses the socket"
+else
+  fail ".gpg-agent-gnome without gpg-agent's socket ($nosock_rc:$nosock_out:$(cat "$gpg_spec_log"))"
+fi
+
+# Plasma, GNOME and uwsm launchers leave environment.d to the desktop, so the helper asks for GNUPGHOME itself.
+gpg_spec_envd="$gpg_spec_dir/envd"
+gpg_spec_envd_home="$gpg_spec_dir/gnupg \$x \"q\""
+mkdir -p "$gpg_spec_envd" "$gpg_spec_envd_home"
+mv -- "$gpg_spec_conf" "$gpg_spec_envd_home/gpg-agent.conf"
+cat >"$gpg_spec_envd/generator" <<'EOF'
+#!/usr/bin/env bash
+[[ -z "${STUB_GENERATOR_HANG:-}" ]] || exec sleep 60
+printf '%s\n' 'PATH=/nonexistent' 'LIGHTXDM_T=1' "GNUPGHOME=$STUB_GNUPGHOME"
+EOF
+# Ends the helper's five seconds after one.
+printf '%s\n' '#!/usr/bin/env bash' "exec \"\$(command -pv timeout)\" 1 \"\${@:2}\"" >"$gpg_spec_envd/timeout"
+chmod +x "$gpg_spec_envd/generator" "$gpg_spec_envd/timeout"
+# Usage: run_gpg_spec_envd [VAR=value...]: prints SSH_AUTH_SOCK, the exported GNUPGHOME and what else stayed behind.
+run_gpg_spec_envd() {
+  # shellcheck disable=SC2016  # Expand inside the child shell; the generator quotes $ and " like systemd's.
+  timeout 20 env -u SSH_AGENT_PID -u XDG_CURRENT_DESKTOP -u GNUPGHOME HOME="$gpg_spec_home" SSH_AUTH_SOCK="$gpg_spec_existing" \
+    XDG_RUNTIME_DIR="$gpg_spec_runtime" GPG_SPEC_LOG="$gpg_spec_log" ENVIRONMENT_D_GENERATOR="$gpg_spec_envd/generator" \
+    STUB_GNUPGHOME="\"$gpg_spec_dir/gnupg \\\$x \\\"q\\\"\"" PATH="$gpg_spec_envd:$gpg_spec_bin:$PATH" "$@" bash -euc '
+      source "$1"
+      printf "%s|%s|%s\n" "$SSH_AUTH_SOCK" "$(printenv GNUPGHOME || echo "<unset>")" "${LIGHTXDM_T-}${!_lightxdm_*}"
+    ' _ "$REPO_ROOT/dotfiles/.gpg-agent-gnome" 2>&1 || :
+}
+envd_out="$(run_gpg_spec_envd)"
+envd_set_out="$(run_gpg_spec_envd GNUPGHOME="$gpg_spec_dir/other")"
+envd_none_out="$(run_gpg_spec_envd STUB_GNUPGHOME=)"
+envd_hang_out="$(run_gpg_spec_envd STUB_GENERATOR_HANG=1)"
+if [[ "$envd_out" == "$gpg_spec_gpg_sock|$gpg_spec_envd_home|" && "$envd_set_out" == "$gpg_spec_existing|$gpg_spec_dir/other|" &&
+  "$envd_none_out" == "$gpg_spec_existing|<unset>|" && "$envd_hang_out" == "$gpg_spec_existing|<unset>|" ]]; then
+  pass ".gpg-agent-gnome takes only an unset GNUPGHOME from environment.d and does not wait for a generator that hangs"
+else
+  fail ".gpg-agent-gnome GNUPGHOME from environment.d (envd=$envd_out | set=$envd_set_out | none=$envd_none_out | hang=$envd_hang_out)"
+fi
+mv -- "$gpg_spec_envd_home/gpg-agent.conf" "$gpg_spec_conf"
+
+# The autostart entry leaves gpg-agent alone unless it is the session's SSH agent, and never counts as a failed unit.
+mapfile -d '' -t gpg_entry_cmd < <(python3 -B - "$REPO_ROOT/dotfiles/lightxdm-gpg-agent-tty.desktop" <<'PY'
+import shlex
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as entry:
+    command = next(line[5:] for line in entry if line.startswith("Exec="))
+sys.stdout.write("".join(f"{word}\0" for word in shlex.split(command)))
+PY
+)
+gpg_entry_diag=""
+for gpg_entry_sock in "$gpg_spec_gpg_sock" "$gpg_spec_existing" "$gpg_spec_gpg_sock.other" ""; do
+  gpg_entry_expected="gpgconf --list-dirs agent-ssh-socket"
+  [[ "$gpg_entry_sock" != "$gpg_spec_gpg_sock" ]] || gpg_entry_expected="$expected_reg_gpg"
+  gpg_entry_env=(-u SSH_AUTH_SOCK)
+  [[ -z "$gpg_entry_sock" ]] || gpg_entry_env+=(SSH_AUTH_SOCK="$gpg_entry_sock")
+  : >"$gpg_spec_log"
+  gpg_entry_rc=0
+  env -u GNUPGHOME "${gpg_entry_env[@]}" HOME="$gpg_spec_home" XDG_RUNTIME_DIR="$gpg_spec_runtime" GPG_SPEC_LOG="$gpg_spec_log" \
+    PATH="$gpg_spec_bin:$PATH" "${gpg_entry_cmd[@]}" || gpg_entry_rc=$?
+  if [[ $gpg_entry_rc -ne 0 || "$(cat "$gpg_spec_log")" != "$gpg_entry_expected" ]]; then
+    gpg_entry_diag+=" [$gpg_entry_sock rc=$gpg_entry_rc calls=$(cat "$gpg_spec_log")]"
+  fi
+done
+if [[ -z "$gpg_entry_diag" ]]; then
+  pass "the GPG autostart entry refreshes gpg-agent only when SSH_AUTH_SOCK is its socket"
+else
+  fail "GPG autostart entry (command=${gpg_entry_cmd[*]}):$gpg_entry_diag"
 fi
 
 # Case 22c: XFCE keeps the chosen SSH agent, because SSH_AGENT_PID names a live process that ends with the session
@@ -2556,15 +2646,19 @@ exec "$(command -pv timeout)" 1 "${@:2}"
 EOF
 chmod +x "$gpg_spec_short/timeout"
 gpg_spec_limit=30
+# Both calls run only with SSH support and without the agent's socket.
+printf 'enable-ssh-support\n' >"$gpg_spec_conf"
+rm -f "$gpg_spec_gpg_sock"
 for gpg_spec_hang in "/bye" "updatestartuptty /bye"; do
   : >"$gpg_spec_log"
   run_xfce_agent SSH_AUTH_SOCK="$gpg_spec_existing" STUB_GPG_HANG="$gpg_spec_hang" PATH="$gpg_spec_short:$gpg_spec_bin:$PATH"
-  if xfce_agent_kept "$gpg_spec_existing" && [[ "$(cat "$gpg_spec_log")" == "$expected_absent_gpg" ]]; then
+  if xfce_agent_kept "$gpg_spec_existing" && [[ "$(cat "$gpg_spec_log")" == "$expected_start_gpg" ]]; then
     pass "XFCE starts when gpg-connect-agent $gpg_spec_hang hangs"
   else
     fail "XFCE with a hanging gpg-connect-agent $gpg_spec_hang ($(xfce_agent_diag) calls=$(cat "$gpg_spec_log"))"
   fi
 done
+make_gpg_spec_sockets "$gpg_spec_gpg_sock"
 gpg_spec_limit=5
 if xfce_agents_end; then
   pass "no XFCE session leaves its SSH agent stand-in behind"
@@ -2592,7 +2686,7 @@ run_gnome_agent() {
   # shellcheck disable=SC2016  # Expand inside the child shell.
   gnome_agent_out="$(timeout -k 2 30 env -u SSH_AUTH_SOCK -u SSH_AGENT_PID -u GPG_TTY -u GNUPGHOME HOME="$gpg_spec_home" \
     XDG_RUNTIME_DIR="$gpg_spec_runtime" GPG_SPEC_LOG="$gpg_spec_log" GPG_SPEC_CTL_LOG="$gpg_spec_ctl_log" \
-    XDG_CURRENT_DESKTOP=GNOME PATH="$gpg_spec_bin:$PATH" "$@" bash -euc '
+    ENVIRONMENT_D_GENERATOR=/nonexistent XDG_CURRENT_DESKTOP=GNOME PATH="$gpg_spec_bin:$PATH" "$@" bash -euc '
       [[ -z "${PLAIN_SOCK:-}" ]] || SSH_AUTH_SOCK="$PLAIN_SOCK"
       source "$1"
       printf "%s|%s\n" "$(printenv SSH_AUTH_SOCK || echo "<unset>")" "${!_lightxdm_*}"
@@ -2648,6 +2742,10 @@ gnome_agent_idle() {
 }
 run_gnome_agent
 gnome_agent_idle no-socket "<unset>"
+make_gpg_spec_sockets "$gpg_spec_gcr"
+run_gnome_agent
+gnome_agent_idle gcr-socket "$gpg_spec_gcr"
+rm -f "$gpg_spec_gcr"
 run_gnome_agent SSH_AUTH_SOCK="$gpg_spec_dir/missing.sock"
 gnome_agent_idle stale-socket "$gpg_spec_dir/missing.sock"
 run_gnome_agent SSH_AUTH_SOCK="$gpg_launch_log"
@@ -2657,7 +2755,7 @@ for gpg_spec_desktop in "" KDE Budgie Budgie:GNOME; do
   gnome_agent_idle "desktop '$gpg_spec_desktop'" "$gpg_spec_existing"
 done
 if [[ -z "$gnome_agent_idle_diag" ]]; then
-  pass "no systemctl call for GCR's unit without a socket or on a desktop other than GNOME"
+  pass "no systemctl call for GCR's unit without a socket, with GCR's own socket or on a desktop other than GNOME"
 else
   fail "unwanted systemctl call for GCR's unit:$gnome_agent_idle_diag"
 fi

@@ -1098,6 +1098,8 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
   custom Wayland template and `dotfiles/.wayland-session-budgie` save `IFS` in `_lightxdm_ifs` before
   the generator's `eval` and restore it right after `set +a`, so an `IFS` from environment.d never
   splits the launcher's own expansions. Plasma and GNOME read environment.d themselves. The uwsm template needs no such step: its compositor is a systemd user unit and gets them from the user manager.
+  `dotfiles/.gpg-agent-gnome` runs before all three do so. It takes `GNUPGHOME` alone from the generator, with the
+  `eval` in a subshell and a limit of five seconds, and only while the variable is unset or empty.
   The `eval` runs no text from those files, because systemd's generator prints double-quoted values with
   `$`, backtick, `"` and `\` escaped.
   `ENVIRONMENT_D_GENERATOR` stays an overridable user-side seam: the launcher runs as the user, so the

@@ -2255,12 +2255,11 @@ class VmPhaseHelpersTests(unittest.TestCase):
     def test_session_checks_covers_wayland_and_lxqt(self):
         self._use_spec("plasma")
         qmp = mock.MagicMock(login_start=LOGIN_START)
-        gpg_calls = 0
         pkcheck_calls = 0
         session = _FakeSession("plasma", "wayland", "ok")
 
         def plasma_ssh(cmd, timeout=600, stdin=None):
-            nonlocal gpg_calls, pkcheck_calls
+            nonlocal pkcheck_calls
             if "loginctl list-sessions" in cmd:
                 self.assertIn(SHOW_SESSION, cmd)
                 return (0, "TTY=tty1\nService=login\nActive=yes\n", "")
@@ -2268,9 +2267,6 @@ class VmPhaseHelpersTests(unittest.TestCase):
                 return (0, "", "")
             if cmd == "pgrep -x Xorg":
                 return (1, "", "")
-            if "gpg-connect-agent" in cmd:
-                gpg_calls += 1
-                return (0, "WAYLAND_DISPLAY=wayland-0\n" if gpg_calls >= 2 else "WAYLAND_DISPLAY=wayland-1\n", "")
             if "ksecretd --pam-login" in cmd:
                 return (0, "42\n", "")
             if "/org/freedesktop/secrets/collection/kdewallet org.freedesktop.Secret.Collection Locked" in cmd:
@@ -2297,7 +2293,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
             vmtest.session_checks("login1", qmp)
 
         self.assertTrue(all(r.startswith("PASS: plasma: ") for r in vmtest.results), vmtest.results)
-        self.assertEqual(len(vmtest.results), 18)
+        self.assertEqual(len(vmtest.results), 17)
         qmp.checked_cmd.assert_called_once_with(
             "screendump", filename=os.path.join(vmtest.RUN, "login1.png"), format="png"
         )
@@ -2570,8 +2566,6 @@ class VmPhaseHelpersTests(unittest.TestCase):
                 return (0, "", "")
             if cmd == "pgrep -x Xorg":
                 return (1, "", "")
-            if "gpg-connect-agent" in cmd:
-                return (0, "WAYLAND_DISPLAY=wayland-0\n", "")
             if "/org/freedesktop/secrets/collection/kdewallet org.freedesktop.Secret.Collection Locked" in cmd:
                 return (0, "b false\n", "")
             if "--check-keyring kwallet" in cmd:
@@ -2679,10 +2673,6 @@ class VmPhaseHelpersTests(unittest.TestCase):
             ("xfce", "pkcheck", (0, "rc=127\n", ""), agent),
             ("plasma", "pgrep -x Xorg", (0, "99\n", ""), "no Xorg server (Xwayland only)"),
             ("plasma", "pgrep -x Xorg", (255, "", ""), "no Xorg server (Xwayland only)"),
-            ("plasma", "gpg-connect-agent", (0, "DISPLAY=:1\n", ""),
-             "gpg-agent startup env has the session WAYLAND_DISPLAY"),
-            ("plasma+relogin", "gpg-connect-agent", (0, "D WAYLAND_DISPLAY=wayland-1\0\nOK\n", ""),
-             "gpg-agent startup env has the session WAYLAND_DISPLAY"),
             ("plasma", "ksecretd --pam-login", (1, "", ""), "ksecretd was started by PAM"),
             ("lxqt", "/.config/lxqt/session.conf", (0, "[General]\n", ""),
              "LXQt window manager (none saved) runs for tester"),
@@ -2727,6 +2717,21 @@ class VmPhaseHelpersTests(unittest.TestCase):
             "FAIL: xfce+gpg: login2: --verify-session --json reports a passing x11 session on tty1 "
             "(gpg_agent_display: got 'skip', expected 'ok')"])
         self.assertEqual(self._login2_fails("xfce"), [])
+
+    def test_session_checks_gpg_waits_for_the_wayland_display(self):
+        name = "plasma+gpg: login2: gpg-agent startup env has the session WAYLAND_DISPLAY"
+        output = f"{self.AGENT_SOCKET}\nwayland-0\nD WAYLAND_DISPLAY=wayland-0\n\nOK\n"
+        old, new = "D WAYLAND_DISPLAY=wayland-1\0\nOK\n", "D WAYLAND_DISPLAY=wayland-0\0\nOK\n"
+        for replies, failed in (([new], 0), ([old, new], 0), (["DISPLAY=:1\n"] * 6, 1), ([old] * 6, 1)):
+            with self.subTest(replies=replies):
+                left = iter(replies)
+                fails = self._login2_fails("plasma+gpg", {
+                    "gpg-connect-agent": lambda cmd, stdin, left=left: (0, next(left), ""),
+                    "grep ^SSH_AUTH_SOCK=": (0, f"SSH_AUTH_SOCK={self.AGENT_SOCKET}\n", ""),
+                }, "ok", output)
+                self.assertEqual([line.partition(" (")[0] for line in fails], [f"FAIL: {name}"] * failed)
+                self.assertEqual(f"PASS: {name}" in vmtest.results, not failed)
+                self.assertEqual(list(left), [])
 
     def test_session_checks_gpg_compares_socket_and_display(self):
         socket_check = "login2: xfwm4 has gpg-agent's SSH socket in SSH_AUTH_SOCK"
@@ -3697,8 +3702,6 @@ class MainModeOrchestrationTests(unittest.TestCase):
                         return (0, "TTY=tty1\nService=login\nActive=yes\n", "")
                     elif cmd == "pgrep -x Xorg":
                         return (0 if desktop == "xfce" else 1, "", "")
-                    elif "gpg-connect-agent" in cmd:
-                        return (0, "WAYLAND_DISPLAY=wayland-0\n", "")
                     elif f"/org/freedesktop/secrets/collection/{collection} org.freedesktop.Secret.Collection Locked" in cmd:
                         steps.append("keyring unlock")
                         return (0, "b false\n", "")

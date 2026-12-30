@@ -3,27 +3,42 @@
 # GPG agent session initialization for every desktop
 #
 # This script is sourced from the session templates (~/.xinitrc on X11 desktops,
-# ~/.wayland-session on Plasma, GNOME, Budgie and custom Wayland sessions) to start gpg-agent,
-# point SSH_AUTH_SOCK at it when enable-ssh-support is set, and refresh its tty. install.sh installs
+# ~/.wayland-session on Plasma, GNOME, Budgie and custom Wayland sessions). When gpg-agent.conf sets
+# enable-ssh-support, it points SSH_AUTH_SOCK at gpg-agent and refreshes the agent's tty. install.sh installs
 # it as ~/.gpg-agent-kwallet for Plasma and ~/.gpg-agent-gnome for every other desktop.
+
+# Plasma, GNOME and uwsm load environment.d only after this script, so ask for this one value now. The generator
+# quotes its output for the shell. The subshell drops its other variables.
+if [[ -z "${GNUPGHOME:-}" ]]; then
+  _lightxdm_gpg_envgen="${ENVIRONMENT_D_GENERATOR:-/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator}"
+  if [[ -x "$_lightxdm_gpg_envgen" ]]; then
+    _lightxdm_gpg_home="$(
+      exec 2>/dev/null
+      eval "$(timeout 5 "$_lightxdm_gpg_envgen")"
+      printf '%s' "${GNUPGHOME:-}"
+    )" || :
+    [[ -z "$_lightxdm_gpg_home" ]] || export GNUPGHOME="$_lightxdm_gpg_home"
+  fi
+  unset _lightxdm_gpg_envgen _lightxdm_gpg_home
+fi
 
 _lightxdm_gpg_conf="${GNUPGHOME:-$HOME/.gnupg}/gpg-agent.conf"
 
-# Skip GPG agent setup if an existing configuration is not a regular file (such as a FIFO).
-if [[ -f "$_lightxdm_gpg_conf" || ( ! -e "$_lightxdm_gpg_conf" && ! -L "$_lightxdm_gpg_conf" ) ]]; then
-  # Start the GPG agent. A stale lock or a stuck agent must not keep the desktop from starting. Ten seconds,
-  # because gpg-connect-agent itself waits up to 8 s for a slow start.
-  timeout 10 gpg-connect-agent /bye || :
-
-  # gpg-agent rejects the whole file if any enable-ssh-support line has trailing text.
-  if [[ -f "$_lightxdm_gpg_conf" ]] &&
-    awk '
-      /^[[:space:]]*enable-ssh-support[[:space:]]*$/ { enabled = 1; next }
-      /^[[:space:]]*enable-ssh-support[[:space:]#]/ { malformed = 1 }
-      END { exit !(enabled && !malformed) }
-    ' 2>/dev/null <"$_lightxdm_gpg_conf" &&
-    _lightxdm_gpg_socket="$(gpgconf --list-dirs agent-ssh-socket)" &&
-    [[ -S "$_lightxdm_gpg_socket" ]]; then
+# gpg starts the agent on demand and names the terminal and the display itself. Only ssh cannot, so start and refresh
+# the agent here only when it is the SSH agent. Reading a special file (such as a FIFO) could hang the login.
+# gpg-agent rejects the whole file if any enable-ssh-support line has trailing text.
+if [[ -f "$_lightxdm_gpg_conf" ]] &&
+  awk '
+    /^[[:space:]]*enable-ssh-support[[:space:]]*$/ { enabled = 1; next }
+    /^[[:space:]]*enable-ssh-support[[:space:]#]/ { malformed = 1 }
+    END { exit !(enabled && !malformed) }
+  ' 2>/dev/null <"$_lightxdm_gpg_conf"; then
+  _lightxdm_gpg_socket="$(gpgconf --list-dirs agent-ssh-socket)" || _lightxdm_gpg_socket=""
+  # Without gpg-agent-ssh.socket (masked, or another GNUPGHOME) only the agent itself makes the socket. A stale lock
+  # or a stuck agent must not keep the desktop from starting. Ten seconds, because gpg-connect-agent itself waits up
+  # to 8 s for a slow start.
+  [[ -S "$_lightxdm_gpg_socket" ]] || timeout 10 gpg-connect-agent /bye || :
+  if [[ -S "$_lightxdm_gpg_socket" ]]; then
     export SSH_AUTH_SOCK="$_lightxdm_gpg_socket"
   fi
   unset _lightxdm_gpg_socket
@@ -55,7 +70,9 @@ fi
 # GNOME starts GCR's agent socket after it sent its environment to the user manager, and that unit then points
 # SSH_AUTH_SOCK there at itself. A unit that already runs is left alone, so start it now and set the chosen socket
 # again. Programs D-Bus starts before gnome-session sends its environment (gvfsd, for sftp://) need the value too.
-if [[ "${XDG_CURRENT_DESKTOP:-}" == GNOME* && -S "${SSH_AUTH_SOCK:-}" ]]; then
+# GCR's own socket needs none of this.
+if [[ "${XDG_CURRENT_DESKTOP:-}" == GNOME* && -S "${SSH_AUTH_SOCK:-}" &&
+  "$SSH_AUTH_SOCK" != "${XDG_RUNTIME_DIR:-}/gcr/ssh" ]]; then
   export SSH_AUTH_SOCK
   timeout 5 systemctl --user start gcr-ssh-agent.socket >/dev/null 2>&1 || :
   timeout 5 systemctl --user import-environment SSH_AUTH_SOCK >/dev/null 2>&1 || :
