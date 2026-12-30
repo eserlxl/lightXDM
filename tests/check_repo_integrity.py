@@ -27,6 +27,7 @@ MANDATORY_COPY_SOURCES = {
     "bin": "usr/bin",
     "dotfiles": "usr/share/$pkgname/dotfiles",
     "pam": "usr/share/$pkgname/pam",
+    "initcpio": "usr/share/$pkgname/initcpio",
     "lib": "usr/share/$pkgname/lib",
     "alpm": "usr/share/libalpm/hooks",
     "docs": "usr/share/doc/$pkgname/docs",
@@ -588,7 +589,7 @@ def check_installed_paths(
             if pattern is not None:
                 # pam/*.sh are hook scripts: the ALPM hook check reports the ones a hook runs.
                 folder = path.parts[0]
-                if folder in ("dotfiles", "completions") or (folder == "pam" and path.suffix != ".sh"):
+                if folder in ("dotfiles", "completions", "initcpio") or (folder == "pam" and path.suffix != ".sh"):
                     errors.append(
                         f"aur/aurgen.install.yaml leaves out {path.as_posix()}: exclude pattern {pattern!r} of {src_rel}"
                     )

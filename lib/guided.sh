@@ -288,6 +288,27 @@ run_guided_wizard() {
     done
   fi
 
+  local chosen_disk_password=""
+  if [[ $shared_login -eq 1 && -n "$chosen_picture" ]] &&
+    disk_password_problem "$DESKTOP_USER" --will-be-preset >/dev/null 2>&1; then
+    while true; do
+      printf 'Reuse the disk passphrase to open the desktop on TTY1 (--disk-password on; requires both passwords to match)? [y/N]: '
+      if ! IFS= read -r reply; then
+        log "Input closed (EOF) during guided setup; no changes were made."
+        return 1
+      fi
+      case "$reply" in
+        y | Y | yes | YES) chosen_disk_password="on"; break ;;
+        "" | n | N | no | NO) chosen_disk_password=""; break ;;
+        q | Q | quit | QUIT)
+          log "Cancelled by user; no changes were made."
+          return 0
+          ;;
+        *) printf 'Please enter y or n.\n' ;;
+      esac
+    done
+  fi
+
   local chosen_setup_shell="" login_shell="" hook_kind="" hook_display="" hook_action="Configure"
   local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_PATH=""
   # shellcheck disable=SC2034  # scoped for inspect_shell_hook_status in lib/status.sh
@@ -467,6 +488,7 @@ run_guided_wizard() {
   [[ "$chosen_no_keyring" == 1 ]] && guided_args+=(--no-keyring)
   [[ -n "$chosen_login" ]] && guided_args+=("$chosen_login")
   [[ -n "$chosen_picture" ]] && guided_args+=(--picture "$chosen_picture")
+  [[ -n "$chosen_disk_password" ]] && guided_args+=(--disk-password "$chosen_disk_password")
   [[ -n "$chosen_setup_shell" ]] && guided_args+=(--setup-shell "$chosen_setup_shell")
   [[ -n "$chosen_setup_gpg" ]] && guided_args+=(--setup-gpg "$chosen_setup_gpg")
   [[ $chosen_gpg_ssh -eq 1 ]] && guided_args+=(--gpg-ssh)

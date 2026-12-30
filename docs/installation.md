@@ -112,7 +112,7 @@ sudo ln -s /dev/null /etc/pacman.d/hooks/zzzz-lightxdm-login-check.hook
 
 ### Updating the PAM login file
 
-A util-linux update can leave `/etc/pam.d/login.pacnew`. The package hook `/usr/share/libalpm/hooks/lightxdm-login-pacnew.hook` prints a reminder if `/etc/lightxdm/pam-keyring` or `/etc/lightxdm/gnome-session-type.conf` also exists. It changes nothing.
+A util-linux update can leave `/etc/pam.d/login.pacnew`. The package hook `/usr/share/libalpm/hooks/lightxdm-login-pacnew.hook` prints a reminder if `/etc/lightxdm/pam-keyring` or `/etc/lightxdm/gnome-session-type.conf` also exists, or if the login file holds the lines of [`--disk-password on`](startx-autologin.md#one-password-for-the-disk-and-the-desktop). It changes nothing.
 
 **Compare `/etc/pam.d/login` with `/etc/pam.d/login.pacnew` yourself.** Preview as the machine login owner. Without a saved desktop add `--de <id>`. To keep unlock off add `--no-keyring`, especially if the desktop differs from the saved one. In a clone substitute `bash install.sh` for `lightxdm-install`.
 
@@ -140,7 +140,7 @@ Takeover restores GNOME's block when needed. For a matching saved desktop it kee
 
 **If the preview refuses takeover or you need local changes**, merge by hand with `pacdiff` or another tool. Keep your rules. Then as owner run `lightxdm-install --pam-only --de <id>`. Add `--keyring gnome` or `--keyring kwallet` for a custom backend, or `--no-keyring` to keep unlock off.
 
-If you accepted the packaged file unchanged by hand, run `lightxdm-update` or `bash install.sh --update` as the owner. After either kind of merge, check the result with `lightxdm-install --doctor` or `bash install.sh --doctor`.
+If you accepted the packaged file unchanged by hand, run `lightxdm-update` or `bash install.sh --update` as the owner. After either kind of merge, check the result with `lightxdm-install --doctor` or `bash install.sh --doctor`. **If the merge dropped the two lines of [`--disk-password on`](startx-autologin.md#one-password-for-the-disk-and-the-desktop), turn it on again yourself.** Nothing else records that setting, so no report can miss it.
 
 Updates normally preserve removed or commented lines. They recognize a replacement if the file has no line of lightXDM, pacman sees an unmodified file, its checksum differs from the backup and recorded base, and the package log allows for a merge. Restoration records the new base. Restoring keyring lines requires a matching backend record and unlock enabled.
 
@@ -247,7 +247,7 @@ The [CLI reference](cli-reference.md) describes each option in full.
 |---|---|
 | install a desktop, preview an install or run it unattended | [`--guided`, `--de`, `--dry-run`, `--list-packages`, `--no-packages`, `--non-interactive`](cli-reference.md#install-a-desktop) |
 | choose who owns the machine login | [`--set-owner`](cli-reference.md#install-a-desktop) |
-| choose keyring unlock, password login (with or without the user name) or autologin | [`--keyring`, `--no-keyring`, `--autologin`, `--password-login`, `--picture`, `--login-mode`](cli-reference.md#login-and-keyring) |
+| choose keyring unlock, password login (with or without the user name), disk password reuse or autologin | [`--keyring`, `--no-keyring`, `--autologin`, `--password-login`, `--picture`, `--disk-password`, `--login-mode`](cli-reference.md#login-and-keyring) |
 | put lightXDM's lines back into `/etc/pam.d/login`, or take over its `.pacnew` | [`--pam-only`, `--take-pacnew`](cli-reference.md#login-and-keyring) |
 | set up a desktop that is not built in, or edit a session template | [`--list-sessions`, `--install-session`, `--init-template`, `--from-session`, `--wayland`, `--uwsm`](cli-reference.md#custom-sessions-and-templates) |
 | check the setup, the keyring or the running session | [`--preflight`, `--status`, `--doctor`, `--check-keyring`, `--verify-session`, `--sync-env`, `--session-log`, `--json`](cli-reference.md#check-the-setup) |
@@ -336,7 +336,7 @@ Normally the template reads [session variables](#session-files-and-backups) and 
 | Before replacement | lightXDM saves the first unfamiliar original as `*.lightxdm.bak` or marks absence with `*.lightxdm.absent`. It can replace or remove recognized shipped copies without a backup. |
 | During setup | `install-pending` records the desktop, update flag and start time if writable. `installed-dotfiles` records paths and checksums. `installed-shell-hooks` records non-default zsh and fish paths. |
 | After setup | `install-choices` in the [state directory](#uninstall) records the desktop, package and keyring choices and any package list. A successful run tries to clear `install-pending`. |
-| Shared login | The [machine login owner](#shared-login-settings) controls PAM, TTY1 and display managers. Under `/etc/lightxdm`, `owner-uid` identifies that account, `pam-keyring` records the backend, `pam-login-base` identifies the packaged login file and `disabled-display-managers` records what to restore. Preset-user and autologin modes also write `/etc/systemd/system/getty@tty1.service.d/lightxdm-autologin.conf` and `10-lightxdm-prompt.conf`. |
+| Shared login | The [machine login owner](#shared-login-settings) controls PAM, TTY1 and display managers. Under `/etc/lightxdm`, `owner-uid` identifies that account, `pam-keyring` records the backend, `pam-login-base` identifies the packaged login file and `disabled-display-managers` records what to restore. Preset-user and autologin modes also write `/etc/systemd/system/getty@tty1.service.d/lightxdm-autologin.conf` and `10-lightxdm-prompt.conf`. With [`--disk-password on`](startx-autologin.md#one-password-for-the-disk-and-the-desktop), lightXDM adds two lines at the top of `auth` in `/etc/pam.d/login`, writes `/etc/initcpio/hooks/lightxdm`, `/etc/initcpio/install/lightxdm` and `/etc/mkinitcpio.conf.d/lightxdm.conf` on busybox `encrypt` systems, and records the first prompt's outcome in `/run/lightxdm-disk-password`. |
 | Repeat install or recovery | **The installer replaces edited login files.** It saves distinct later edits as `*.lightxdm-edited`, then numbered copies. |
 | [Package update](#package-updates) | The hook renews older unedited copies of bundled templates and unedited managed shell blocks. It skips launchers made from your templates. |
 | [Manual update](cli-reference.md#update) | `--update` renews unchanged copies whose text or mode differs from the current template, including copies from your templates. Beside edited files it offers `*.lightxdm-new` for template text it has yet to install or offer. It **replaces entire [managed shell blocks](startx-autologin.md#zsh-and-fish-users)** when they differ from the current blocks. |
@@ -446,10 +446,10 @@ From an older installation without an owner record, [set the machine login owner
 Add `--dry-run` to an uninstall command to preview it or `--dry-run --json` for [JSON on standard output](cli-reference.md#json-output).
 
 1. In each account other than the machine login owner's, run `lightxdm-uninstall` or `bash uninstall.sh` without `sudo` to restore that user's home files.
-2. As the machine login owner, run `lightxdm-uninstall` or `bash uninstall.sh` in a terminal. It asks for the `sudo` password. In a script, start it with `sudo`. This also rolls back shared settings, including both PAM records and any [old Polkit rule](polkit-support.md#the-rule-older-versions-installed).
+2. As the machine login owner, run `lightxdm-uninstall` or `bash uninstall.sh` in a terminal. It asks for the `sudo` password. In a script, start it with `sudo`. This also rolls back shared settings, including turning off [`--disk-password`](startx-autologin.md#one-password-for-the-disk-and-the-desktop) (removing its PAM lines before comparing `/etc/pam.d/login` with its backup and removing any initramfs hook), both PAM records and any [old Polkit rule](polkit-support.md#the-rule-older-versions-installed).
 3. Check warnings and retry any failed rollback. With the AUR package you can now run `sudo pacman -R lightxdm`.
 
-**To remove keyring unlock separately**, run `bash uninstall.sh --keyring-only` or `lightxdm-uninstall --keyring-only` as the owner. It removes proven additions and `/etc/lightxdm/pam-keyring`. Restoring the original consumes its backup. **Check warnings for lines left active.** GNOME's block and settings, `pam-login-base`, TTY1 login mode, Polkit, home files and display managers stay in place.
+**To remove keyring unlock separately**, run `bash uninstall.sh --keyring-only` or `lightxdm-uninstall --keyring-only` as the owner. It removes proven additions and `/etc/lightxdm/pam-keyring`. Restoring the original consumes its backup. **Check warnings for lines left active.** GNOME's block and settings, disk password PAM lines, `pam-login-base`, TTY1 login mode, Polkit, home files and display managers stay in place.
 
 lightXDM keeps user state in `~/.local/state/lightxdm` by default. An absolute `XDG_STATE_HOME` without newlines or `..` components selects `$XDG_STATE_HOME/lightxdm`, for the installer and for the TTY1 login hooks. A relative value uses the default in every working directory. **Set the same value for TTY1 and the desktop before installing.** A value that only `~/.config/environment.d` sets reaches the desktop but not the TTY1 login hook, so a command in a desktop terminal and the same command at TTY1 would use different records. The line `XDG_STATE_HOME DEFAULT=@{HOME}/.state` in `/etc/security/pam_env.conf` reaches both, whatever the login shell is, for **every account**.
 
@@ -484,7 +484,7 @@ Uninstall also keeps the following files and packages.
 
 - All packages installed by `install.sh`.
 - The [GPG setup block and commented pinentry lines](gpg-agent.md#automated-setup---setup-gpg) in `gpg-agent.conf`.
-- Existing `*.lightxdm-edited*` copies of home files, the TTY1 drop-in, its start script and GNOME's settings file, plus any symlinked or user-edited `/etc/systemd/system/getty@tty1.service.d/10-lightxdm-prompt.conf`.
+- Existing `*.lightxdm-edited*` copies of home files, the TTY1 drop-in, its start script, GNOME's settings file and any edited initramfs hook files, plus any symlinked or user-edited `/etc/systemd/system/getty@tty1.service.d/10-lightxdm-prompt.conf`.
 - `/etc/pam.d/login.lightxdm.bak` if `/etc/pam.d/login` had other edits. **While the backup exists, a new install treats it as shared settings without an owner and skips shared setup. The next uninstall stops.** Compare the files before removing the backup with `sudo rm -- /etc/pam.d/login.lightxdm.bak`.
 - `/etc/pam.d/login.lightxdm-pre-pacnew` after `--pam-only --take-pacnew`. A failed takeover can leave this copy if the restore failed or only removal of the `.pacnew` remained. Remove it with `sudo rm -- /etc/pam.d/login.lightxdm-pre-pacnew` only once the new login file works.
 - `display-manager.service.lightxdm-moved` and unresolved state records needed for another attempt.

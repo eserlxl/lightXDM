@@ -48,6 +48,13 @@ pam:
   permissions: read-only
   exclude: []
 
+# mkinitcpio busybox hook and drop-in for reusing the disk passphrase on TTY1
+initcpio:
+  source: initcpio
+  destination: usr/share/$pkgname/initcpio
+  permissions: read-only
+  exclude: []
+
 # The shared modules and the scripts run by agetty and pacman
 lib:
   source: lib

@@ -514,6 +514,8 @@ fi
 
 source tests/cases/login.sh
 
+source tests/cases/disk-initramfs.sh
+
 if ! command -v python3 >/dev/null 2>&1; then
   skip "Python VM driver unit tests (python3 unavailable)"
 else

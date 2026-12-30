@@ -7,6 +7,10 @@ set -e
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
 . "$SCRIPT_DIR/lib/common.sh"
+# shellcheck source=lib/disk-initramfs.sh
+. "$SCRIPT_DIR/lib/disk-initramfs.sh"
+# shellcheck source=lib/disk-password.sh
+. "$SCRIPT_DIR/lib/disk-password.sh"
 OVERRIDE_DIR="${OVERRIDE_DIR:-/etc/systemd/system/getty@tty1.service.d}"
 OVERRIDE_FILE="$OVERRIDE_DIR/lightxdm-autologin.conf"
 PROMPT_OVERRIDE_FILE="$OVERRIDE_DIR/10-lightxdm-prompt.conf"
@@ -451,16 +455,6 @@ remove_tty1_picture() {
   rm -f -- "$ISSUE_FILE"
 }
 
-tty1_login_matches_template() {
-  local arch_sum tux_sum
-  # The installed picture can differ from the shipped default, Tux through v1.6.0 and Arch since then.
-  arch_sum="$(sed 's/^picture=tux$/picture=arch/' "$TTY1_LOGIN" | sha256sum)"
-  [[ "$arch_sum" != "$(sha256sum <"$SCRIPT_DIR/lib/tty1-login.sh")" ]] || { echo current; return 0; }
-  tux_sum="$(sed 's/^picture=arch$/picture=tux/' "$TTY1_LOGIN" | sha256sum)"
-  grep -Fqx -e "${arch_sum%% *}  lib/tty1-login.sh" -e "${tux_sum%% *}  lib/tty1-login.sh" \
-    "$SCRIPT_DIR/dotfiles/template-history.sha256" 2>/dev/null
-}
-
 # Install the start script with picture $1 by rename: a loaded TTY1 command can start it at any time.
 publish_tty1_login() {
   staged_login="$(mktemp "$TTY1_LOGIN.XXXXXX")" || return 1
@@ -614,6 +608,10 @@ disable_autologin() {
   local login_dropin
   login_dropin="$(tty1_login_dropin "$OVERRIDE_DIR")" || true
   remove_tty1_picture "$login_dropin" || true
+  if disk_password_pam_present 0 || disk_password_hook_present; then
+    disable_disk_password || return 1
+    removed=1
+  fi
   [[ $require_password -ne 1 ]] || return 0
   if [[ $removed -eq 0 ]]; then
     echo "No lightXDM autologin drop-in found; nothing to remove."
@@ -743,7 +741,7 @@ publish_autologin() (
     check_state_file_parents "$MACHINE_OWNER_FILE" || return 1
     check_state_file_parents "$PAM_KEYRING_STATE" || return 1
     pam_backup="$(login_pam_backup)" || return 1
-    if [[ -f "$pam_backup" && ! -L "$pam_backup" ]]; then
+    if [[ -f "$pam_backup" && ! -L "$pam_backup" ]] || disk_password_pam_present 0; then
       # PAM edits follow a live login symlink. Restoring a missing login replaces a dangling link.
       if [[ -e "$LOGIN_FILE" ]]; then
         IFS= read -r -d '' pam_target < <(readlink -ez -- "$LOGIN_FILE") || return 1
@@ -786,6 +784,8 @@ publish_autologin() (
   fi
   if [[ "$mode" == --remove-keyring ]]; then
     restore_count=${#paths[@]}
+    # A login without a password never uses these lines, and with them the file would not match its backup.
+    remove_disk_password_lines || return 1
     # Judged first, as in uninstall.sh: uninstall_login_pam removes a backup it has restored.
     unproven_lines="$(unproven_keyring_lines_warning "$pam_backup" keeps)"
     uninstall_login_pam 1 "$pam_backup" || return 1
@@ -936,6 +936,8 @@ change_autologin() {
   if [[ "${2:-}" != --remove-keyring ]]; then
     warn_keyring_unlock
   fi
+  # After the switch, whose rollback could not bring the initramfs images back.
+  disable_disk_password
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

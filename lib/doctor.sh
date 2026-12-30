@@ -14,7 +14,7 @@ diag_record_check() {
       "PAM GNOME session type") [[ "$detail" == *" --set-owner "* ]] || detail+="$DIAG_OWNER_SCOPE" ;;
       # Their sudo rm / sudo mv remedies are not gated by the owner check.
       "PAM rollback copy" | "PAM earlier rollback copy") ;;
-      "PAM "* | "Display managers" | Autologin)
+      "PAM "* | "Display managers" | Autologin | "Disk password")
         detail+="$DIAG_OWNER_SCOPE"
         [[ -z "$prose_override" ]] || prose_override+="$DIAG_OWNER_SCOPE"
         ;;
@@ -1700,7 +1700,7 @@ doctor_check_pam() {
 
     if [[ -e "${LOGIN_FILE}.pacnew" || -L "${LOGIN_FILE}.pacnew" ]] &&
       { [[ -n "$pam_expected" || $has_gnome_line -eq 1 || $has_kwallet_line -eq 1 || $has_gnome_session_line -eq 1 ||
-        -e "$GNOME_SESSION_TYPE_DEST" || -L "$GNOME_SESSION_TYPE_DEST" ]]; }; then
+        -e "$GNOME_SESSION_TYPE_DEST" || -L "$GNOME_SESSION_TYPE_DEST" ]] || disk_password_pam_present 1; }; then
       # As --update decides (start_update_run): pacman's log can rule out a merge.
       if login_file_replaced_by_package 1 && { login_pacnew_logged 1 || [[ $? -ne 1 ]]; }; then
         if [[ -n "$saved_de" && "$de" == "$saved_de" && -z "$DIAG_UNFINISHED_DE" ]]; then
@@ -2121,6 +2121,61 @@ doctor_check_pam() {
     diag_record_check "$json_mode" "PAM earlier rollback copy" "warn" "$diag_msg"
     warnings=$((warnings + 1))
   done < <(pacnew_rollback_prev_copies)
+
+  local dp_word="" dp_dev="" dp_problem="" dp_files=() dp_file
+  if [[ "$LOGIN_PATH_STATE" == "ok" ]] && disk_password_is_on 1; then
+    # What the setting needs can go missing later. Only the owner's login uses it.
+    if [[ "$MACHINE_OWNER_STATUS_CALLER" == owner ]] && dp_problem="$(disk_password_problem "$real_user")" &&
+      [[ "$(disk_password_initramfs_kind)" == busybox ]]; then
+      initcpio_hook_files dp_files
+      for dp_file in "${dp_files[@]}"; do
+        [[ -e "$dp_file" ]] || dp_problem="$dp_file is missing; put it back with: $install_cmd --disk-password on"
+      done
+    fi
+    dp_word="$(disk_password_result_word 2>/dev/null || true)"
+    [[ -z "$dp_problem" ]] || dp_word=problem
+    case "$dp_word" in
+      problem)
+        diag_record_check "$json_mode" "Disk password" "warn" "enabled, but the next start will not use it: $dp_problem"
+        warnings=$((warnings + 1))
+        ;;
+      used)
+        diag_record_check "$json_mode" "Disk password" "ok" "enabled (last boot: used)"
+        ;;
+      other)
+        dp_dev="$(root_luks_device 2>/dev/null || true)"
+        printf -v diag_msg "enabled, but the passphrase typed last at this start was not the account password (%s says 'other') — nothing to do after a typing mistake; with several encrypted disks give them one passphrase or a key file; if the two differ, add the account password to the disk with: sudo cryptsetup luksAddKey %s" \
+          "$DISK_PASSWORD_RESULT_FILE" "${dp_dev:-<LUKS-device>}"
+        diag_record_check "$json_mode" "Disk password" "warn" "$diag_msg"
+        warnings=$((warnings + 1))
+        ;;
+      none)
+        printf -v diag_msg "enabled, but last boot left 'none' in %s (no disk passphrase arrived from the initramfs) — check the initramfs or turn it off with: %s --disk-password off" \
+          "$DISK_PASSWORD_RESULT_FILE" "$install_cmd"
+        diag_record_check "$json_mode" "Disk password" "warn" "$diag_msg"
+        warnings=$((warnings + 1))
+        ;;
+      *)
+        diag_record_check "$json_mode" "Disk password" "info" "enabled, waits for a restart" "enabled, waits for a restart"
+        ;;
+    esac
+  elif [[ "$LOGIN_PATH_STATE" == "ok" ]]; then
+    if disk_password_hook_present; then
+      printf -v diag_msg 'initramfs hook files are present although the disk password lines are missing from %s (a package update or manual merge may have removed them) — re-enable with: %s --disk-password on, or remove the hook with: %s --disk-password off' \
+        "$LOGIN_FILE" "$install_cmd" "$install_cmd"
+      diag_record_check "$json_mode" "Disk password" "warn" "$diag_msg"
+      warnings=$((warnings + 1))
+    elif disk_password_pam_present 1; then
+      printf -v diag_msg 'only one of the two disk password lines is in %s — restore both with: %s --disk-password on, or remove it with: %s --disk-password off' \
+        "$LOGIN_FILE" "$install_cmd" "$install_cmd"
+      diag_record_check "$json_mode" "Disk password" "warn" "$diag_msg"
+      warnings=$((warnings + 1))
+    fi
+  elif disk_password_hook_present; then
+    printf -v diag_msg 'initramfs hook files are present, but %s cannot be read without root to check the disk password lines' "$LOGIN_FILE"
+    diag_record_check "$json_mode" "Disk password" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  fi
 }
 
 # Verify post-install session, shell trigger, PAM, and systemd boot-recovery health without sudo or changes.

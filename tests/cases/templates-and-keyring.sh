@@ -67,6 +67,8 @@ EOF
     "--crash-window 60"
     "--crash-window default --dry-run"
     "--session-journal on"
+    "--disk-password on --dry-run"
+    "--disk-password off --dry-run"
     "--setup-shell zsh --dry-run"
     "--setup-gpg auto --dry-run"
     "--pam-only --dry-run --de i3"
@@ -3648,6 +3650,8 @@ EOF
     # shellcheck disable=SC2016  # literal bash text matched in sed
     sed -e 's/\$EUID -eq 0/\$EUID -ge 0/g' -e 's/\$EUID -ne 0/\$EUID -lt 0/g' \
       "$REPO_ROOT/lib/common.sh" >"$root/sim/lib/common.sh" || return 1
+    ln -s "$REPO_ROOT/lib/disk-initramfs.sh" "$root/sim/lib/disk-initramfs.sh" || return 1
+    ln -s "$REPO_ROOT/lib/disk-password.sh" "$root/sim/lib/disk-password.sh" || return 1
     root_runner=(bash "$root/sim/enable-autologin.sh")
   fi
 

@@ -17,7 +17,7 @@ For a new setup run `bash install.sh --guided` or `lightxdm-install --guided`. T
 | Mode | What you type on TTY1 | Switch an existing setup |
 |---|---|---|
 | Password login (default) | User name and password | `bash install.sh --login-mode password` |
-| [Preset user](#preset-user-type-only-your-password) | Password only | `bash install.sh --login-mode preset-user` |
+| [Preset user](#preset-user-type-only-your-password) | Password only (or [reuse the disk passphrase](#one-password-for-the-disk-and-the-desktop)) | `bash install.sh --login-mode preset-user` |
 | [Autologin](#setup) | Nothing | `bash install.sh --login-mode autologin` |
 
 Password and preset user modes require a saved desktop or `--de <id>`. Both enable [PAM unlock](installation.md#keyring-unlock). Adding `--no-keyring` removes lightXDM's keyring lines. **A fingerprint, security key or face scan can leave the keyring locked.** Type your password or unlock it in the desktop.
@@ -84,6 +84,26 @@ For a larger console font, use `latarcyrheb-sun32` from the `kbd` package. It do
 After the next restart the font changes on every text console, including the disk password prompt. `setfont latarcyrheb-sun32`, typed on a text console, shows the font at once and only until the restart. The picture adapts to the new number of rows by itself.
 
 Tux is the Linux mascot by Larry Ewing. The Arch Linux name and logo are trademarks. lightXDM is an independent project without affiliation or endorsement by Arch Linux.
+
+## One password for the disk and the desktop
+
+**Think before turning this on.** After you type the disk passphrase at boot, the desktop opens by itself even if you walked away while the computer started. **Do not use it on a computer whose disk is unlocked over the network** (SSH in the initramfs would open a desktop on TTY1 where nobody sits; lightXDM refuses network-unlock hooks). **It does nothing when a TPM or keyfile opens the disk**, because no passphrase is typed.
+
+When your root filesystem sits on an encrypted LUKS disk and your disk passphrase is the same as your account password, lightXDM can reuse that one passphrase to open your desktop and unlock its keyring on TTY1:
+
+```sh
+bash install.sh --disk-password on      # add --dry-run to preview first; package: lightxdm-install
+```
+
+**How it works.** At boot, `systemd-cryptsetup` (under `sd-encrypt` or `dracut`) leaves the typed passphrase in root's user keyring (`cryptsetup`) for 150 seconds; on a busybox `mkinitcpio` setup using the `encrypt` hook, lightXDM installs a small initramfs hook that does the same. On the first TTY1 prompt in [preset-user mode](#preset-user-type-only-your-password), `/etc/lightxdm/tty1-login` checks that passphrase once against your account. When it matches, `/etc/pam.d/login` authenticates with it through `pam_systemd_loadkey.so` and immediately purges the key, so PAM unlocks your keyring as if you had typed the password.
+
+- **Both passwords must be the same.** To let your account password open the encrypted disk as well, add it to a LUKS keyslot with the command printed at the end of `--disk-password on`: `sudo cryptsetup luksAddKey <LUKS-device>`.
+- **Your signing keys too.** The keyring that opens here can also hold the passphrases of your GPG and SSH keys, so the one password covers them as well: [Let the login password open your keys](gpg-agent.md#let-the-login-password-open-your-keys).
+- **Several encrypted disks.** The passphrase typed last counts. Give all of them the same passphrase, or open the others with a key file. A disk that you open after the login prompt has appeared never logs anybody in.
+- **What stays the same.** After a logout, TTY1 asks for your password again (even within the 150-second window). Other consoles (Ctrl+Alt+F2, Ctrl+Alt+F3) always ask for user name and password. Repeating `--login-mode preset-user --picture tux`, `--pam-only`, `--no-keyring`, switching keyring backends and `uninstall.sh --keyring-only` leave this setting on.
+- **Prerequisites.** It requires the machine login owner, a booted system (after the first restart), preset-user mode with lightXDM's unedited current `/etc/lightxdm/tty1-login`, `/` on a `crypt` device, `keyctl` (`keyutils`), `unix_chkpwd` (`pam`) and `pam_systemd_loadkey.so` (`systemd`), no passwordless authentication rule before the keyring lines and no `systemd-homed` account. With `encrypt` it also needs a preset in `/etc/mkinitcpio.d`, because lightXDM rebuilds the images with `mkinitcpio -P`. `--guided` offers it in the preset-user branch only when every requirement passes (default No).
+- **Status and diagnostics.** The first TTY1 prompt after boot records one word in `/run/lightxdm-disk-password` (mode `644`): `used`, `other` (a passphrase arrived that did not match your account password) or `none` (no passphrase arrived). Later prompts of the same boot leave the file alone. `--status` shows the setting and that word; `--doctor` warns on `other` (with the `cryptsetup luksAddKey` command), on `none`, when a requirement has gone missing since, and when the initramfs hook files exist without the PAM lines. After you turn the setting on, the file holds `wait` until the next start, and both reports say that it waits for a restart. **With the kernel option `rd.debug` the hook of lightXDM steps aside**, because that log would contain the passphrase: `encrypt` asks as usual and TTY1 asks for your password.
+- **Turning it off:** run `bash install.sh --disk-password off` (or `lightxdm-install --disk-password off`). Switching to plain password login (`--login-mode password`, `--password-login` without `--picture`), autologin (`--login-mode autologin`, `--autologin`), `enable-autologin.sh --disable` or a full uninstall also turns it off. **If the command says that rebuilding the initramfs images failed, do not restart** before `sudo mkinitcpio -P` ends without an error.
 
 ## zsh and fish users
 

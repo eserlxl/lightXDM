@@ -5521,8 +5521,8 @@ EOF
       PYTHONDONTWRITEBYTECODE=1 timeout -k 5 60 python3 -B - "${redirect[@]}" env -u SHELLOPTS -u SUDO_USER -u SUDO_UID \
         -u TARGET_HOME -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u MACHINE_OWNER_FILE -u LOGIN_FILE -u OVERRIDE_DIR \
         -u PAM_KEYRING_STATE -u PAM_LOGIN_BASE_STATE -u GNOME_SESSION_TYPE_DEST -u DM_STATE_FILE -u DISPLAY_MANAGER_LINK \
-        -u POLKIT_RULE -u SYSTEMD_UNIT_DIRS -u SYSTEMD_RUN_DIR HOME="$home" USER=testuser PATH="$bin:$STUB_BIN:$PATH" \
-        "${extra[@]}" bash "$tree/$script" "$@" <<'PY'
+        -u POLKIT_RULE -u SYSTEMD_UNIT_DIRS -u SYSTEMD_RUN_DIR -u INITCPIO_ROOT -u DISK_PASSWORD_RESULT_FILE \
+        HOME="$home" USER=testuser PATH="$bin:$STUB_BIN:$PATH" "${extra[@]}" bash "$tree/$script" "$@" <<'PY'
 import os
 import pty
 import sys
@@ -5584,7 +5584,8 @@ PY
   # Without a terminal, without sudo, below sudo, or with another target the message of a run without root stays.
   local reason
   for reason in stdin stderr no-sudo below-sudo TARGET_HOME="$home" LOGIN_FILE="$etc/pam.d/login" \
-    MACHINE_OWNER_FILE="$etc/lightxdm/owner-uid" OVERRIDE_DIR="$etc/systemd/system/getty@tty1.service.d"; do
+    MACHINE_OWNER_FILE="$etc/lightxdm/owner-uid" OVERRIDE_DIR="$etc/systemd/system/getty@tty1.service.d" \
+    INITCPIO_ROOT="$root/other"; do
     redirect=() extra=()
     # shellcheck disable=SC2016  # the inner bash expands them
     case "$reason" in

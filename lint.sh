@@ -35,6 +35,8 @@ scripts=(
   lib/tty1-login.sh
   lib/package-update.sh
   lib/login-check.sh
+  lib/disk-initramfs.sh
+  lib/disk-password.sh
   enable-autologin.sh
   uninstall.sh
   bin/lightxdm-install
@@ -69,6 +71,7 @@ scripts=(
   tests/cases/json-contracts.sh
   tests/cases/home-files.sh
   tests/cases/login.sh
+  tests/cases/disk-initramfs.sh
   tests/render-xinitrc.sh
   tests/docker-arch.sh
   tests/gpg-isolation-check.sh
@@ -76,6 +79,8 @@ scripts=(
   tests/qemu/build-image.sh
   tests/template-history.sh
   pam/login-pacnew-note.sh
+  initcpio/hooks/lightxdm
+  initcpio/install/lightxdm
   dotfiles/.bash_profile
   dotfiles/.gpg-agent-gnome
   dotfiles/.wayland-session-budgie
@@ -125,7 +130,7 @@ if command -v git >/dev/null 2>&1 && [[ -e "$SCRIPT_DIR/.git" ]] && git -C "$SCR
     if [[ "$listed" -eq 0 ]]; then
       missing_scripts+=("$tracked_file")
     fi
-  done < <(git -C "$SCRIPT_DIR" ls-files -z -- '*.sh' 'dotfiles/.*' 'bin/*' 'completions/bash/*')
+  done < <(git -C "$SCRIPT_DIR" ls-files -z -- '*.sh' 'dotfiles/.*' 'bin/*' 'completions/bash/*' 'initcpio/hooks/*' 'initcpio/install/*')
   if [[ ${#missing_scripts[@]} -gt 0 ]]; then
     echo "Error: lint.sh scripts=() misses tracked shell/dotfile files: ${missing_scripts[*]}" >&2
     exit 1

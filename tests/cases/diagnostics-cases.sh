@@ -181,7 +181,7 @@ import json, os
 d = json.loads(os.environ["JSON_OUT"])
 assert set(d.keys()) == {
     "install_choices", "session_template", "tty1", "shell_hook", "dotfiles",
-    "pam", "getty_tty1_state", "disabled_display_managers", "autologin", "gpg_setup",
+    "pam", "getty_tty1_state", "disabled_display_managers", "autologin", "disk_password", "gpg_setup",
     "mode", "machine_owner",
 }, sorted(d.keys())
 assert d["install_choices"] == {

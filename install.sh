@@ -162,8 +162,11 @@ preview_pam_only() {
   printf '%s\n' "$OWNER_NOTE"
   printf 'Desktop: %s (--pam-only: no packages, dotfiles or display managers; saved choices record the keyring only for the saved desktop)\n' "$de"
   # shellcheck disable=SC2034  # PAM_PREVIEW_LOGIN_SRC and UPDATE_LOGIN_SUM are read by lib/pam.sh previews
-  local PAM_PREVIEW_LOGIN_SRC="" UPDATE_LOGIN_SUM=""
+  local PAM_PREVIEW_LOGIN_SRC="" UPDATE_LOGIN_SUM="" had_disk_password=0
   if [[ $take_pacnew -eq 1 ]]; then
+    if disk_password_is_on 1; then
+      had_disk_password=1
+    fi
     local takeover_out="" takeover_rc=0
     takeover_out="$(login_pacnew_takeover_check 1 "$de" "$keyring" "$no_keyring")" || takeover_rc=$?
     if [[ $takeover_rc -eq 0 ]]; then
@@ -186,7 +189,10 @@ preview_pam_only() {
   else
     configure_pam "$de" 1 "$keyring" || return 1
   fi
-  configure_gnome_session_type "$de" "$real_user" 1 "$no_keyring"
+  configure_gnome_session_type "$de" "$real_user" 1 "$no_keyring" || return 1
+  if [[ $had_disk_password -eq 1 ]]; then
+    printf 'Disk password: would put its two lines back into %s\n' "$LOGIN_FILE"
+  fi
 }
 
 # Resolve the install using the configuration helpers' read-only preview paths.
@@ -267,6 +273,7 @@ preview_install() {
     printf 'TTY1 autologin: enable for %s (--autologin)\n' "$real_user"
     preview_autologin_dropins
     preview_tty1_picture "$AUTOLOGIN_DROPIN_DIR"
+    preview_disable_disk_password 1
   elif [[ -z "$install_login" ]]; then
     printf 'TTY1 autologin: unchanged (--autologin not requested)\n'
   fi
@@ -275,6 +282,7 @@ preview_install() {
     env OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" bash -c '
       source "$1/enable-autologin.sh" && refresh_tty1_login --preview
     ' bash "$SCRIPT_DIR" || return 1
+    refresh_initcpio_hook --preview || return 1
   fi
   printf 'Install choices: %s\n' "$(install_choices_file)"
   printf 'Dotfile record: %s\n' "$(dotfile_record_file)"
@@ -513,6 +521,8 @@ GPG_CONF_END="# <<< lightXDM GPG setup <<<"
 
 . "$SCRIPT_DIR/lib/gpg.sh"
 . "$SCRIPT_DIR/lib/login-mode.sh"
+. "$SCRIPT_DIR/lib/disk-initramfs.sh"
+. "$SCRIPT_DIR/lib/disk-password.sh"
 
 # Print the trimmed ~/.config/lightxdm/<name> path under HOME.
 lightxdm_config_file_path() {
@@ -899,7 +909,7 @@ Options:
                     literal arguments or plain double-quoted words only; no field codes or backslash escapes)
   --install-session <path> validate a custom X11/Wayland .desktop entry, create ~/.config/lightxdm/ template if missing,
                     and run the custom install (--no-packages implied; infers Wayland for wayland-sessions or --wayland;
-                    optional --de <custom-id>, --wayland, --uwsm, --dry-run, --non-interactive, --keyring, --no-keyring, --autologin, --password-login, --picture, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal)
+                    optional --de <custom-id>, --wayland, --uwsm, --dry-run, --non-interactive, --keyring, --no-keyring, --autologin, --password-login, --picture, --disk-password, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal)
                     the stock GNOME Wayland entry defaults to the built-in gnome launcher
                     --install-session and --from-session also take a session name without a slash (sway or sway.desktop),
                     looked up in the directories --list-sessions scans; a name that is both X11 and Wayland is refused unless --wayland or --uwsm picks the Wayland entry
@@ -933,6 +943,9 @@ Options:
                     (with --no-keyring, remove lightXDM's keyring PAM setup)
   --picture <tux|arch> with --password-login or --login-mode preset-user, TTY1 shows Tux or the Arch Linux logo and
                     asks only for your password
+  --disk-password <on|off> reuse the LUKS disk passphrase to open the desktop and unlock its keyring on TTY1
+                    (requires preset-user mode, matching disk and account passwords, and a booted system;
+                    standalone with optional --dry-run and --non-interactive, or combined with install / --install-session)
   --update          apply a newer lightXDM to the last finished install with its saved choices, changing
                     only what lightXDM installed and you left as it was: edited dotfiles stay (the template
                     goes beside them as *.lightxdm-new), removed packages stay removed, display managers you
@@ -1145,6 +1158,18 @@ EOF
           on | off) session_journal="$2" ;;
           *)
             refuse_options "Invalid value for --session-journal: $2 (valid values: on or off)"
+            ;;
+        esac
+        shift 2
+        ;;
+      --disk-password)
+        if [[ $# -lt 2 || -z "$2" || "$2" == -* ]]; then
+          refuse_options "Missing argument for --disk-password (valid values: on or off)"
+        fi
+        case "$2" in
+          on | off) disk_password="$2" ;;
+          *)
+            refuse_options "Invalid value for --disk-password: $2 (valid values: on or off)"
             ;;
         esac
         shift 2
@@ -1750,6 +1775,11 @@ apply_install() {
       enable_autologin "$real_user"
       completed_steps+=("$install_step")
     fi
+    if [[ -n "$disk_password" ]]; then
+      install_step="apply_disk_password"
+      apply_disk_password "$disk_password" "$real_user" || exit 1
+      completed_steps+=("$install_step")
+    fi
     # Look without sudo first: an update with nothing to renew must not ask for a password again.
     local tty1_preview=""
     if [[ "${UPDATE_RUN:-0}" == 1 ]]; then
@@ -1774,6 +1804,16 @@ apply_install() {
         log "WARNING: Could not renew ${MACHINE_OWNER_FILE%/*}/tty1-login; TTY1 keeps using the older one. Run the update again to retry."
       else
         log "WARNING: Could not add $AUTOLOGIN_DROPIN_DIR/10-lightxdm-prompt.conf; TTY1 keeps using the default startup. Run the update again to retry."
+      fi
+    fi
+    if [[ "${UPDATE_RUN:-0}" == 1 && -n "$(refresh_initcpio_hook --preview)" ]]; then
+      install_step="refresh_initcpio_hook"
+      # shellcheck disable=SC2016  # Expand the argument in the child shell.
+      if _login_mode_sudo_script -c 'source "$1/lib/common.sh" && source "$1/lib/disk-initramfs.sh" && refresh_initcpio_hook' bash "$SCRIPT_DIR"; then
+        update_note "Renewed the lightXDM initramfs hook"
+        completed_steps+=("$install_step")
+      else
+        log "WARNING: Could not renew the lightXDM initramfs hook; the existing image stays unchanged. Run the update again to retry."
       fi
     fi
   fi
@@ -2078,7 +2118,7 @@ run_install_mode() {
 
   if [[ $pam_only -eq 1 ]]; then
     if ! only_options_seen --pam-only --take-pacnew --de --dry-run --non-interactive --no-packages --no-keyring --keyring --no-polkit-rule; then
-      refuse_options "--pam-only changes only $LOGIN_FILE and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session."
+      refuse_options "--pam-only changes only $LOGIN_FILE and cannot be combined with --autologin, --password-login, --disk-password, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session."
     fi
     # Enabling a keyring updates matching choices. Even with --no-keyring, a custom
     # desktop can get its GNOME session type from saved choices or a home template.
@@ -2163,6 +2203,27 @@ run_install_mode() {
     fi
   fi
 
+  if [[ -n "$disk_password" && $de_specified -eq 0 && -z "$install_session" ]]; then
+    if ! only_options_seen --disk-password --dry-run --non-interactive; then
+      refuse_options "Standalone --disk-password takes only optional --dry-run and --non-interactive (or combine with --de <id> / --install-session)."
+    fi
+    if [[ $EUID -eq 0 && $dry_run -eq 0 ]]; then
+      log "Do not run --disk-password as root or with sudo; run it as the user who logs in."
+      exit 1
+    fi
+    run_disk_password "$disk_password" "$dry_run" "$non_interactive" || mode_rc=$?
+    return 0
+  fi
+
+  if [[ "$disk_password" == on ]]; then
+    if [[ "$install_login" == --autologin ]]; then
+      refuse_options "--disk-password on cannot be combined with --autologin."
+    fi
+    if [[ "$install_login" == --password-login && -z "$picture" ]]; then
+      refuse_options "--disk-password on with --password-login requires --picture <tux|arch>."
+    fi
+  fi
+
   if [[ $non_interactive -eq 1 && $de_specified -eq 0 ]]; then
     refuse_options "--non-interactive requires --de <id>"
   fi
@@ -2243,6 +2304,9 @@ run_install_mode() {
     if [[ -n "$session_journal" ]]; then
       refuse_options "--list-packages cannot be combined with --session-journal."
     fi
+    if [[ -n "$disk_password" ]]; then
+      refuse_options "--list-packages cannot be combined with --disk-password."
+    fi
     if [[ -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || $gpg_replace_pinentry -eq 1 || -n "$install_login" ]]; then
       refuse_options "--list-packages cannot be combined with --setup-shell, --setup-gpg, --autologin or --password-login."
     fi
@@ -2304,6 +2368,7 @@ install_main() {
   local autostart_delay=""
   local crash_window=""
   local session_journal=""
+  local disk_password=""
   # shellcheck disable=SC2034  # Filled and read by name in validate_setup_gpg and apply_gpg_setup.
   local -A gpg_edit
   local preflight_only=0
@@ -2327,7 +2392,7 @@ install_main() {
   local login_mode="" picture=""
   local dotfile_updates=""
   local usage
-  usage="Usage: $(packaged_cmd install.sh || printf 'bash %s' "$0") [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|none|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--gpg-replace-pinentry] [--dry-run]] [[--autostart-delay <seconds|off>] [--crash-window <seconds|default>] [--session-journal <on|off>] [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--resume-autostart [--dry-run]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|preset-user|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring] [--picture <tux|arch>]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json] | --verify-session --sync-env [--dry-run]] [--session-log] [--no-keyring] [--autologin|--password-login [--picture <tux|arch>]] [--update [--dry-run] [--non-interactive] [--dotfile-updates <diff|accept|dismiss|interactive>]] [--pam-only [--take-pacnew]] [--set-owner <user> [--dry-run]]"
+  usage="Usage: $(packaged_cmd install.sh || printf 'bash %s' "$0") [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|none|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--gpg-replace-pinentry] [--dry-run]] [[--autostart-delay <seconds|off>] [--crash-window <seconds|default>] [--session-journal <on|off>] [--dry-run]] [--disk-password <on|off> [--dry-run] [--non-interactive]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--resume-autostart [--dry-run]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|preset-user|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring] [--picture <tux|arch>]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json] | --verify-session --sync-env [--dry-run]] [--session-log] [--no-keyring] [--autologin|--password-login [--picture <tux|arch>]] [--update [--dry-run] [--non-interactive] [--dotfile-updates <diff|accept|dismiss|interactive>]] [--pam-only [--take-pacnew]] [--set-owner <user> [--dry-run]]"
   local login_shell="" shell_profile="" shell_hint=""
   local SHELL_HOOK_STATUS_PATH="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
   local mode_rc=0 mode_dispatch=0 saved_args=() update_dotfile_action=""
@@ -2495,7 +2560,7 @@ install_main() {
   [[ $EUID -ne 0 || $dry_run -eq 1 ]] || check_root
   plan_install_owner "$((pam_only == 0))" "$dry_run" || return 1
   local real_user="$DESKTOP_USER"
-  if [[ $shared_login -eq 0 && $claim_pending -eq 0 && ( $pam_only -eq 1 || -n "$install_login" ) ]]; then
+  if [[ $shared_login -eq 0 && $claim_pending -eq 0 && ( $pam_only -eq 1 || -n "$install_login" || -n "$disk_password" ) ]]; then
     log "$OWNER_NOTE The requested login change requires the machine login owner."
     return 1
   fi
@@ -2518,6 +2583,9 @@ install_main() {
     setup_shell="${setup_shell##* }"
   fi
   local found_de=""
+  # With --picture this command sets up the preset-user mode itself.
+  local dp_preset_arg=()
+  [[ "$install_login" != --password-login || -z "$picture" ]] || dp_preset_arg=(--will-be-preset)
   if [[ $dry_run -eq 1 ]]; then
     [[ $de_specified -eq 1 ]] || resolve_install_desktop
     if [[ $pam_only -eq 1 ]]; then
@@ -2574,7 +2642,18 @@ install_main() {
       # The summary of the live run shows this one.
       [[ "$login_shell" == *bash || "$SHELL_HOOK_STATUS_STATE" != ambiguous ]] || log "Note: $SHELL_HOOK_STATUS_TEXT"
     fi
+    if [[ -n "$disk_password" ]]; then
+      preview_disk_password "$disk_password" "$real_user" "${dp_preset_arg[@]}" || return $?
+    fi
     return 0
+  fi
+
+  if [[ "$disk_password" == on ]]; then
+    local dp_problem=""
+    if ! dp_problem="$(disk_password_problem "$real_user" "${dp_preset_arg[@]}")"; then
+      log "$dp_problem"
+      return 1
+    fi
   fi
 
   if [[ -n "$setup_shell" ]]; then
@@ -2602,7 +2681,7 @@ install_main() {
     fi
   fi
   claim_install_owner || return 1
-  if [[ $shared_login -eq 0 && ( $pam_only -eq 1 || -n "$install_login" ) ]]; then
+  if [[ $shared_login -eq 0 && ( $pam_only -eq 1 || -n "$install_login" || -n "$disk_password" ) ]]; then
     log "$OWNER_NOTE The requested login change requires the machine login owner."
     return 1
   fi
@@ -2638,7 +2717,7 @@ install_main() {
   fi
 
   if [[ $pam_only -eq 1 ]]; then
-    local UPDATE_LOGIN_SUM=""
+    local UPDATE_LOGIN_SUM="" had_disk_password=0
     if [[ $take_pacnew -eq 1 ]]; then
       local takeover_out="" takeover_rc=0 pacnew_tmp="" pacnew_sum=""
       local rollback_copy="${LOGIN_FILE}.lightxdm-pre-pacnew" rollback_dir_target=""
@@ -2650,6 +2729,9 @@ install_main() {
       elif [[ $takeover_rc -ne 0 ]]; then
         log "Refusing --take-pacnew: ${takeover_out:-cannot tell}; merge ${LOGIN_FILE}.pacnew by hand (for example with pacdiff), then run: $(script_cmd install.sh) $(pam_restore_hint "$de" "$keyring")"
         return 1
+      fi
+      if disk_password_is_on 0; then
+        had_disk_password=1
       fi
       local checked_login_sum="$takeover_out"
       backup_login_pam_file --check || return 1
@@ -2756,6 +2838,9 @@ install_main() {
     fi
     configure_gnome_session_type "$de" "$real_user"
     if [[ $take_pacnew -eq 1 ]]; then
+      if [[ $had_disk_password -eq 1 ]]; then
+        edit_disk_password_pam_lines add sudo || return 1
+      fi
       record_login_base || return 1
       TAKE_PACNEW_STAGE=3
       sudo rm -f -- "${LOGIN_FILE}.pacnew" || return 1

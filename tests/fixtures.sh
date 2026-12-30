@@ -433,6 +433,7 @@ printf '[Service]\nExecStart=-agetty --noreset --noclear - ${TERM}\n' >"$SYSTEMD
 export DM_STATE_FILE="$TMP_DIR/lightxdm/disabled-display-managers"
 export PAM_KEYRING_STATE="$TMP_DIR/lightxdm/pam-keyring"
 export PAM_LOGIN_BASE_STATE="$TMP_DIR/lightxdm/pam-login-base"
+export DISK_PASSWORD_RESULT_FILE="$TMP_DIR/run/lightxdm-disk-password"
 # Most cases build an already configured single-user machine. Full uninstall
 # consumes its record, so give each independent rollback fixture its own copy.
 export FIXTURE_OWNER_FILE="$TMP_DIR/owner/owner-uid"

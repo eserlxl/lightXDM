@@ -414,6 +414,42 @@ draw() {
   [[ $height -eq 0 ]] || smooth "$((rows > height + 12 ? (rows - height - 12) / 2 : 0))" "$height" "$rows" "$cols" "$width"
 }
 
-# agetty has already shown a tty1.issue, the user's own picture.
-[[ -e "${0%/*}/tty1.issue" ]] || (draw "${!#}")
+# Both lines in /etc/pam.d/login are the setting of --disk-password; nothing else records it.
+disk_password_on() {
+  local line load=0 purge=0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    case "$line" in
+      '-auth      [default=ignore] pam_systemd_loadkey.so') load=1 ;;
+      '-auth      [default=ignore] pam_exec.so quiet type=auth /usr/bin/keyctl purge -s user cryptsetup') purge=1 ;;
+    esac
+  done 2>/dev/null <"/etc/pam.d/login"
+  [[ $load$purge == 11 ]]
+}
+
+# The passphrase that opened the disk goes to this login once, and only when it is the password of this account as well.
+# Only the first prompt after a start looks for it. The word that it leaves is for --status and --doctor.
+one_password() {
+  local LC_ALL=C id words=() word=none result=/run/lightxdm-disk-password
+  [[ ! -e "$result" ]] || return 1
+  if id="$(/usr/bin/keyctl search @u user cryptsetup @s 2>/dev/null)"; then
+    mapfile -d '' -t words < <(/usr/bin/keyctl pipe "$id" 2>/dev/null)
+    # The key lives for two and a half minutes. After a logout within that time TTY1 has to ask again, and a passphrase
+    # that is not this password must not wait there for anybody.
+    if /usr/bin/keyctl unlink "$id" @u 2>/dev/null &&
+      [[ ${#words[@]} -gt 0 && -n "${words[-1]}" && -x /usr/bin/unix_chkpwd ]]; then
+      word=other
+      ! printf '%s\0' "${words[-1]}" | /usr/bin/unix_chkpwd "$1" nonull 2>/dev/null || word=used
+    fi
+    [[ $word == used ]] || /usr/bin/keyctl unlink "$id" @s 2>/dev/null
+  fi
+  (umask 022 && set -C && printf '%s\n' "$word" >"$result") 2>/dev/null
+  [[ $word == used ]]
+}
+
+if disk_password_on && one_password "${!#}"; then
+  printf '\e[H\e[J\n  The disk passphrase opens the desktop of %s ...\n' "${!#}"
+else
+  # agetty has already shown a tty1.issue, the user's own picture.
+  [[ -e "${0%/*}/tty1.issue" ]] || (draw "${!#}")
+fi
 exec /usr/bin/login "$@"

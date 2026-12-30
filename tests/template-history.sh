@@ -48,6 +48,9 @@ pathspecs=(
   'dotfiles/lightxdm-gpg-agent-tty.desktop'
   'lib/tty1-login.sh'
   'pam/gnome-session-type.conf'
+  'initcpio/hooks/lightxdm'
+  'initcpio/install/lightxdm'
+  'initcpio/lightxdm.conf'
 )
 
 generate_history() {

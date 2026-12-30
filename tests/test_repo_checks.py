@@ -46,6 +46,10 @@ pam:
   source: pam
   destination: usr/share/$pkgname/pam
 
+initcpio:
+  source: initcpio
+  destination: usr/share/$pkgname/initcpio
+
 lib:
   source: lib
   destination: usr/share/$pkgname/lib
@@ -276,7 +280,7 @@ MODULE_DOCS_WITH_GUIDE = VALID_MODULE_DOCS.replace(
 
 def _create_valid_fixture(root: Path) -> None:
     """Populate a minimal valid repository tree under root."""
-    for rel_dir in ("aur", "bin", "dotfiles", "pam", "lib", "alpm", "docs", "polkit", "tests"):
+    for rel_dir in ("aur", "bin", "dotfiles", "pam", "initcpio", "lib", "alpm", "docs", "polkit", "tests"):
         (root / rel_dir).mkdir(parents=True, exist_ok=True)
 
     for launcher in ("lightxdm-install", "lightxdm-update", "lightxdm-uninstall", "lightxdm-autologin"):
@@ -843,6 +847,7 @@ class RepoIntegrityTests(unittest.TestCase):
             "dotfiles": ("usr/share/$pkgname/dotfiles", "usr/share/$pkgname/templates"),
             "bin": ("usr/bin", "usr/local/bin"),
             "pam": ("usr/share/$pkgname/pam", "usr/lib/$pkgname/pam"),
+            "initcpio": ("usr/share/$pkgname/initcpio", "usr/lib/$pkgname/initcpio"),
             "lib": ("usr/share/$pkgname/lib", "usr/lib/$pkgname/lib"),
             "docs": ("usr/share/doc/$pkgname/docs", "usr/share/doc/$pkgname"),
         }
@@ -1120,6 +1125,7 @@ class RepoIntegrityTests(unittest.TestCase):
         cases = (
             ("dotfiles", ".xinitrc-xfce", ".xinitrc-xfce"),
             ("pam", "gnome-session-type.conf", "gnome-session-type.conf"),
+            ("initcpio", "lightxdm.conf", "lightxdm.conf"),
             ("completions/bash", "lightxdm-install", "lightxdm-install"),
             ("completions/zsh", "_lightxdm", "_lightxdm"),
             ("completions/fish", "lightxdm-install.fish", "*.fish"),

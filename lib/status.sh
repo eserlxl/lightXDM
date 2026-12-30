@@ -908,6 +908,9 @@ status_reproduce_args() {
       local preset_picture=""
       preset_picture="$(sed -n 's/^picture=\(arch\|tux\)$/\1/p' "${MACHINE_OWNER_FILE%/*}/tty1-login" 2>/dev/null)" || true
       reproduce_args+=(--password-login --picture "${preset_picture:-arch}")
+      if [[ "$disk_pw_state" == on ]]; then
+        reproduce_args+=(--disk-password on)
+      fi
     elif [[ $reproduce_no_keyring -eq 1 ]]; then
       while IFS= read -r reproduce_line || [[ -n "$reproduce_line" ]]; do
         if [[ "$reproduce_line" =~ ^enabled\ for\ ([^[:space:]]+)\ \((.*)\)$ && "${BASH_REMATCH[1]}" == "$real_user" ]]; then
@@ -1130,6 +1133,15 @@ status_print_json() {
   printf ']\n'
   printf '  },\n'
 
+  local disk_pw_hook_json="false"
+  [[ $disk_pw_hook -eq 0 ]] || disk_pw_hook_json="true"
+  printf '  "disk_password": {\n'
+  json_printf '    "state": %s,\n' "$disk_pw_state"
+  json_printf_or_null '    "last_boot": %s,\n' "$disk_pw_result"
+  json_printf '    "result_file": %s,\n' "$DISK_PASSWORD_RESULT_FILE"
+  printf '    "initramfs_hook": %s\n' "$disk_pw_hook_json"
+  printf '  },\n'
+
   printf '  "gpg_setup": {\n'
   json_printf_or_null '    "path": %s,\n' "$GPG_SETUP_STATUS_PATH"
   json_printf_or_null '    "display_path": %s,\n' "$GPG_SETUP_STATUS_DISPLAY"
@@ -1297,6 +1309,28 @@ status_print_prose() {
       printf 'Display manager moved aside: %s (display-manager.service now exists, so do not move this one back over it; to drop it: sudo rm -- %q)\n' "$dm_moved_unit" "$dm_moved_unit"
     fi
   fi
+  case "$disk_pw_state" in
+    on)
+      case "$disk_pw_result" in
+        used) printf 'Disk password: on (last boot: used)\n' ;;
+        other) printf 'Disk password: on (last boot: other — the passphrase typed last at the start was not the account password)\n' ;;
+        none) printf 'Disk password: on (last boot: none — no disk passphrase arrived)\n' ;;
+        *) printf 'Disk password: on (waits for a restart)\n' ;;
+      esac
+      ;;
+    unknown-needs-root)
+      printf 'Disk password: unknown (needs root)%s\n' "${disk_pw_result:+ (last boot: $disk_pw_result)}"
+      ;;
+    *)
+      if [[ $disk_pw_hook -eq 1 ]]; then
+        printf 'Disk password: off (initramfs hook present without PAM lines)%s\n' "${disk_pw_result:+ (last boot: $disk_pw_result)}"
+      elif [[ -n "$disk_pw_result" ]]; then
+        printf 'Disk password: off (last boot: %s)\n' "$disk_pw_result"
+      else
+        printf 'Disk password: off\n'
+      fi
+      ;;
+  esac
   if [[ -n "$autologin_out" ]]; then
     printf 'TTY1 autologin: %s\n' "${autologin_out//$'\n'/$'\n  '}"
   else
@@ -1612,6 +1646,11 @@ status_collect_pam() {
   fi
   pam_rollback_state="$(pacnew_rollback_copy_state)"
   mapfile -t pam_rollback_prev < <(pacnew_rollback_prev_copies)
+  disk_pw_state="$(disk_password_state)"
+  disk_pw_result="$(disk_password_result_word 2>/dev/null || true)"
+  if disk_password_hook_present; then
+    disk_pw_hook=1
+  fi
 }
 
 # Report the current lightXDM installation state without modifying files or invoking sudo.
@@ -1666,6 +1705,7 @@ show_install_status() {
   local gnome_status_id="not-configured" gnome_status="not configured"
   local pacnew_waiting=0 pacnew_replaced=0 pam_rollback_state=absent dm_moved_unit=""
   local pam_rollback_prev=()
+  local disk_pw_state="off" disk_pw_result="" disk_pw_hook=0
   status_collect_pam
 
   local getty_state

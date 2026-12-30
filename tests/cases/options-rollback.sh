@@ -426,6 +426,8 @@ if [[ $EUID -ne 0 ]]; then
   # shellcheck disable=SC2016  # literal bash text matched in sed
   sed 's/\$EUID -ne 0/0 -ne 0/g' "$REPO_ROOT/lib/uninstall-home.sh" >"$unr_bak_sim/lib/uninstall-home.sh"
   ln -s "$REPO_ROOT/lib/common.sh" "$unr_bak_sim/lib/common.sh"
+  ln -s "$REPO_ROOT/lib/disk-initramfs.sh" "$unr_bak_sim/lib/disk-initramfs.sh"
+  ln -s "$REPO_ROOT/lib/disk-password.sh" "$unr_bak_sim/lib/disk-password.sh"
   ln -s "$REPO_ROOT/lib/uninstall-pam.sh" "$unr_bak_sim/lib/uninstall-pam.sh"
   ln -s "$REPO_ROOT/lib/uninstall-display-managers.sh" "$unr_bak_sim/lib/uninstall-display-managers.sh"
   ln -s "$REPO_ROOT/lib/uninstall-preview.sh" "$unr_bak_sim/lib/uninstall-preview.sh"
@@ -932,6 +934,8 @@ else
   # shellcheck disable=SC2016  # literal bash text matched in sed
   sed -e 's/\$EUID -eq 0/\$EUID -ge 0/g' -e 's/\$EUID -ne 0/\$EUID -lt 0/g' \
     "$REPO_ROOT/lib/uninstall-home.sh" >"$uop_sim/lib/uninstall-home.sh"
+  ln -s "$REPO_ROOT/lib/disk-initramfs.sh" "$uop_sim/lib/disk-initramfs.sh"
+  ln -s "$REPO_ROOT/lib/disk-password.sh" "$uop_sim/lib/disk-password.sh"
   ln -s "$REPO_ROOT/lib/uninstall-pam.sh" "$uop_sim/lib/uninstall-pam.sh"
   ln -s "$REPO_ROOT/lib/uninstall-display-managers.sh" "$uop_sim/lib/uninstall-display-managers.sh"
   ln -s "$REPO_ROOT/lib/uninstall-preview.sh" "$uop_sim/lib/uninstall-preview.sh"
@@ -1181,6 +1185,8 @@ else
   # shellcheck disable=SC2016  # literal bash text matched in sed
   sed -e 's/\$EUID -eq 0/\$EUID -ge 0/g' -e 's/\$EUID -ne 0/\$EUID -lt 0/g' \
     "$REPO_ROOT/lib/uninstall-home.sh" >"$uod_sim/lib/uninstall-home.sh"
+  ln -s "$REPO_ROOT/lib/disk-initramfs.sh" "$uod_sim/lib/disk-initramfs.sh"
+  ln -s "$REPO_ROOT/lib/disk-password.sh" "$uod_sim/lib/disk-password.sh"
   ln -s "$REPO_ROOT/lib/uninstall-pam.sh" "$uod_sim/lib/uninstall-pam.sh"
   ln -s "$REPO_ROOT/lib/uninstall-display-managers.sh" "$uod_sim/lib/uninstall-display-managers.sh"
   ln -s "$REPO_ROOT/lib/uninstall-preview.sh" "$uod_sim/lib/uninstall-preview.sh"
@@ -1514,6 +1520,8 @@ else
   # shellcheck disable=SC2016  # literal bash text matched in sed
   sed -e 's/\$EUID -eq 0/\$EUID -ge 0/g' -e 's/\$EUID -ne 0/\$EUID -lt 0/g' \
     "$REPO_ROOT/lib/uninstall-home.sh" >"$bth_sim/lib/uninstall-home.sh"
+  ln -s "$REPO_ROOT/lib/disk-initramfs.sh" "$bth_sim/lib/disk-initramfs.sh"
+  ln -s "$REPO_ROOT/lib/disk-password.sh" "$bth_sim/lib/disk-password.sh"
   ln -s "$REPO_ROOT/lib/uninstall-pam.sh" "$bth_sim/lib/uninstall-pam.sh"
   ln -s "$REPO_ROOT/lib/uninstall-display-managers.sh" "$bth_sim/lib/uninstall-display-managers.sh"
   ln -s "$REPO_ROOT/lib/uninstall-preview.sh" "$bth_sim/lib/uninstall-preview.sh"
@@ -2160,6 +2168,8 @@ if [[ $EUID -ne 0 ]]; then
   # shellcheck disable=SC2016  # literal bash text matched in sed
   sed 's/\$EUID -ne 0/0 -ne 0/g' "$REPO_ROOT/lib/uninstall-home.sh" >"$upw_sim/lib/uninstall-home.sh"
   ln -s "$REPO_ROOT/lib/common.sh" "$upw_sim/lib/common.sh"
+  ln -s "$REPO_ROOT/lib/disk-initramfs.sh" "$upw_sim/lib/disk-initramfs.sh"
+  ln -s "$REPO_ROOT/lib/disk-password.sh" "$upw_sim/lib/disk-password.sh"
   ln -s "$REPO_ROOT/lib/uninstall-pam.sh" "$upw_sim/lib/uninstall-pam.sh"
   ln -s "$REPO_ROOT/lib/uninstall-display-managers.sh" "$upw_sim/lib/uninstall-display-managers.sh"
   ln -s "$REPO_ROOT/lib/uninstall-preview.sh" "$upw_sim/lib/uninstall-preview.sh"
@@ -2662,6 +2672,8 @@ assert not any("Would release machine login ownership" in a for a in d["actions"
   # shellcheck disable=SC2016  # literal bash text matched in sed
   sed 's/\$EUID -ne 0/0 -ne 0/g' "$REPO_ROOT/lib/uninstall-home.sh" >"$uos_sim/lib/uninstall-home.sh"
   ln -s "$REPO_ROOT/lib/common.sh" "$uos_sim/lib/common.sh"
+  ln -s "$REPO_ROOT/lib/disk-initramfs.sh" "$uos_sim/lib/disk-initramfs.sh"
+  ln -s "$REPO_ROOT/lib/disk-password.sh" "$uos_sim/lib/disk-password.sh"
   ln -s "$REPO_ROOT/lib/uninstall-pam.sh" "$uos_sim/lib/uninstall-pam.sh"
   ln -s "$REPO_ROOT/lib/uninstall-display-managers.sh" "$uos_sim/lib/uninstall-display-managers.sh"
   ln -s "$REPO_ROOT/lib/uninstall-preview.sh" "$uos_sim/lib/uninstall-preview.sh"
@@ -2919,6 +2931,8 @@ else
   # shellcheck disable=SC2016  # literal bash text matched in sed
   sed -e 's/\$EUID -eq 0/\$EUID -ge 0/g' -e 's/\$EUID -ne 0/\$EUID -lt 0/g' \
     "$REPO_ROOT/lib/uninstall-home.sh" >"$uopm_sim/lib/uninstall-home.sh"
+  ln -s "$REPO_ROOT/lib/disk-initramfs.sh" "$uopm_sim/lib/disk-initramfs.sh"
+  ln -s "$REPO_ROOT/lib/disk-password.sh" "$uopm_sim/lib/disk-password.sh"
   ln -s "$REPO_ROOT/lib/uninstall-pam.sh" "$uopm_sim/lib/uninstall-pam.sh"
   ln -s "$REPO_ROOT/lib/uninstall-display-managers.sh" "$uopm_sim/lib/uninstall-display-managers.sh"
   ln -s "$REPO_ROOT/lib/uninstall-preview.sh" "$uopm_sim/lib/uninstall-preview.sh"

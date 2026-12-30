@@ -7,7 +7,7 @@
 
 # The exact top-level keys of each --json surface, by its "mode" value.
 json_contract_keys=(
-  "status|mode install_choices session_template tty1 shell_hook dotfiles pam getty_tty1_state disabled_display_managers autologin gpg_setup machine_owner"
+  "status|mode install_choices session_template tty1 shell_hook dotfiles pam getty_tty1_state disabled_display_managers autologin disk_password gpg_setup machine_owner"
   "preflight|mode ready status blockers warnings detected_desktops detected_custom_sessions enabled_display_managers display_manager_autologin display_manager_session next_step summary checks"
   "doctor|mode healthy status issues warnings de summary checks"
   "list-sessions|mode count ready_count directories sessions warnings"

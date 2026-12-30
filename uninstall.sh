@@ -7,6 +7,8 @@ set -e
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/lib/common.sh"
+. "$SCRIPT_DIR/lib/disk-initramfs.sh"
+. "$SCRIPT_DIR/lib/disk-password.sh"
 LOGIN_FILE="${LOGIN_FILE:-/etc/pam.d/login}"
 # Every keyring line lightXDM ever appended to the login file; install.sh keeps an identical list.
 readonly LIGHTXDM_KEYRING_LINES=(
@@ -305,12 +307,13 @@ shared_login_state_present() {
     "$OVERRIDE_DIR/lightxdm-autologin.conf" "${POLKIT_RULE}.lightxdm.bak" "${POLKIT_RULE}.lightxdm.absent"; do
     [[ -e "$file" || -L "$file" ]] && return 0
   done
+  ! disk_password_hook_present || return 0
   if [[ -f "$LOGIN_FILE" ]]; then
     if [[ ! -r "$LOGIN_FILE" ]]; then
       unowned_probe_reason="pam"
       return 2
     fi
-    grep -Fxq -f <(printf '%s\n' "$GNOME_PAM_MARKER" "${LIGHTXDM_KEYRING_LINES[@]}") -- "$LOGIN_FILE" 2>/dev/null || pam_rc=$?
+    grep -Fxq -f <(printf '%s\n' "$GNOME_PAM_MARKER" "${LIGHTXDM_KEYRING_LINES[@]}" "${LIGHTXDM_DISK_PASSWORD_LINES[@]}") -- "$LOGIN_FILE" 2>/dev/null || pam_rc=$?
     if [[ $pam_rc -eq 0 ]]; then
       return 0
     elif [[ $pam_rc -ne 1 ]]; then
@@ -592,6 +595,12 @@ main() {
       echo "Error: $polkit_issue" >&2
       return 1
     fi
+  fi
+
+  if [[ $keyring_only -eq 0 ]] && { disk_password_pam_present 0 || disk_password_hook_present; }; then
+    # Verify PAM planning before removing the disk password lines so errors stop before any write.
+    check_login_pam_before_polkit_error "$BACKUP_FILE" || return 1
+    disable_disk_password || return 1
   fi
 
   # Judged first: uninstall_login_pam removes a backup it has restored.

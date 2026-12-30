@@ -1421,7 +1421,7 @@ packaged_login_pam_sha256() {
 }
 
 # Check whether $LOGIN_FILE differs from its backup (or recorded PAM_LOGIN_BASE_STATE) only by
-# lightXDM's exact keyring lines and complete 4-line GNOME blocks, and whether ${LOGIN_FILE}.pacnew
+# lightXDM's exact keyring lines, disk password lines and complete 4-line GNOME blocks, and whether ${LOGIN_FILE}.pacnew
 # is a regular non-symlink file with a valid auth stack matching the owning package's mtree sha256.
 # Uses sudo only when preview ($1) is 0. The desktop, keyring and --no-keyring flag ($2 to $4)
 # determine which keyring module this run puts back.
@@ -1596,7 +1596,7 @@ login_pacnew_takeover_check() (
       continue
     fi
     is_kr=0
-    for kr_line in "${LIGHTXDM_KEYRING_LINES[@]}"; do
+    for kr_line in "${LIGHTXDM_KEYRING_LINES[@]}" "${LIGHTXDM_DISK_PASSWORD_LINES[@]}"; do
       if [[ "${lines[i]}" == "$kr_line" ]]; then
         is_kr=1
         break

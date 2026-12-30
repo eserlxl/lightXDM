@@ -40,6 +40,20 @@ machine_login_is_fresh() {
       fi
     fi
   done
+  local hook_files=() hook_file hook_probe
+  initcpio_hook_files hook_files
+  for hook_file in "${hook_files[@]}"; do
+    [[ ! -e "$hook_file" && ! -L "$hook_file" ]] || return 1
+    # Probe the deepest existing ancestor so a system without /etc/initcpio does not look root-only.
+    hook_probe="$(pam_resolve_probe_dir "$hook_file")"
+    if [[ -d "$hook_probe" && ! -x "$hook_probe" ]]; then
+      if [[ $use_sudo -eq 1 ]]; then
+        sudo test ! -e "$hook_file" && sudo test ! -L "$hook_file" || return 1
+      else
+        needs_sudo=1
+      fi
+    fi
+  done
   set_parent_dir login_dir "$LOGIN_FILE"
   if [[ -r "$login_dir" && -x "$login_dir" ]]; then
     for file in "${LOGIN_FILE}".lightxde.bak.*; do
@@ -107,7 +121,7 @@ machine_login_is_fresh() {
     # A missing backup or backend record does not make existing managed lines safe to adopt.
     login_content="$(read_pam_file "$LOGIN_FILE" "$((use_sudo == 0))")" || return 1
     local rc=0
-    grep -Fxq -f <(printf '%s\n' "$GNOME_PAM_MARKER" "${LIGHTXDM_KEYRING_LINES[@]}") <<<"$login_content" || rc=$?
+    grep -Fxq -f <(printf '%s\n' "$GNOME_PAM_MARKER" "${LIGHTXDM_KEYRING_LINES[@]}" "${LIGHTXDM_DISK_PASSWORD_LINES[@]}") <<<"$login_content" || rc=$?
     [[ $rc -eq 1 ]] || return 1
   fi
   [[ $needs_sudo -eq 0 ]] || return 2

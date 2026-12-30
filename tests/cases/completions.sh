@@ -230,6 +230,10 @@ comp_b_out="$(
   COMP_CWORD=2
   _lightxdm_complete lightxdm-install
   printf 'JOURNAL:%s\n' "${COMPREPLY[*]}"
+  COMP_WORDS=(lightxdm-install --disk-password "")
+  COMP_CWORD=2
+  _lightxdm_complete lightxdm-install
+  printf 'DISKPW:%s\n' "${COMPREPLY[*]}"
   COMP_WORDS=(lightxdm-install --de "")
   COMP_CWORD=2
   _lightxdm_complete lightxdm-install
@@ -291,6 +295,7 @@ comp_b_login=""
 comp_b_delay=""
 comp_b_cwin=""
 comp_b_journal=""
+comp_b_diskpw=""
 comp_b_de=""
 comp_b_sess=""
 comp_b_sess_sub=""
@@ -305,6 +310,7 @@ while IFS= read -r comp_b_line; do
     DELAY:*) comp_b_delay="${comp_b_line#DELAY:}" ;;
     CWIN:*) comp_b_cwin="${comp_b_line#CWIN:}" ;;
     JOURNAL:*) comp_b_journal="${comp_b_line#JOURNAL:}" ;;
+    DISKPW:*) comp_b_diskpw="${comp_b_line#DISKPW:}" ;;
     DE:*) comp_b_de="${comp_b_line#DE:}" ;;
     SESS:*) comp_b_sess="${comp_b_line#SESS:}" ;;
     SESS_SUB:*) comp_b_sess_sub="${comp_b_line#SESS_SUB:}" ;;
@@ -332,6 +338,9 @@ if [[ "$comp_b_cwin" != "default" ]]; then
 fi
 if [[ "$comp_b_journal" != "on off" ]]; then
   comp_b_report+=" [--session-journal got '$comp_b_journal', expected 'on off']"
+fi
+if [[ "$comp_b_diskpw" != "on off" ]]; then
+  comp_b_report+=" [--disk-password got '$comp_b_diskpw', expected 'on off']"
 fi
 for comp_de in plasma gnome xfce lxqt lxde mate cinnamon budgie i3 myx11 mywl; do
   if [[ " $comp_b_de " != *" $comp_de "* ]]; then
@@ -1666,6 +1675,8 @@ if comp_fish_path="$(command -v fish)"; then
       complete -C "lightxdm-install --crash-window "
       printf "===JOURNAL===\n"
       complete -C "lightxdm-install --session-journal "
+      printf "===DISKPW===\n"
+      complete -C "lightxdm-install --disk-password "
       printf "===DE===\n"
       complete -C "lightxdm-install --de "
       printf "===SESS===\n"
@@ -1686,13 +1697,14 @@ if comp_fish_path="$(command -v fish)"; then
   comp_fish_a_delay=""
   comp_fish_a_cwin=""
   comp_fish_a_journal=""
+  comp_fish_a_diskpw=""
   comp_fish_a_de=""
   comp_fish_a_sess=""
   comp_fish_a_sess_sub=""
   comp_fish_a_from=""
   while IFS= read -r comp_fish_line; do
     case "$comp_fish_line" in
-      ===OPTS=== | ===SHELL=== | ===LOGIN=== | ===DELAY=== | ===CWIN=== | ===JOURNAL=== | ===DE=== | ===SESS=== | ===SESS_SUB=== | ===FROM===)
+      ===OPTS=== | ===SHELL=== | ===LOGIN=== | ===DELAY=== | ===CWIN=== | ===JOURNAL=== | ===DISKPW=== | ===DE=== | ===SESS=== | ===SESS_SUB=== | ===FROM===)
         comp_fish_a_sec="$comp_fish_line"
         continue
         ;;
@@ -1706,6 +1718,7 @@ if comp_fish_path="$(command -v fish)"; then
       ===DELAY===) comp_fish_a_delay+="${comp_fish_a_delay:+$'\n'}$comp_fish_word" ;;
       ===CWIN===) comp_fish_a_cwin+="${comp_fish_a_cwin:+$'\n'}$comp_fish_word" ;;
       ===JOURNAL===) comp_fish_a_journal+="${comp_fish_a_journal:+$'\n'}$comp_fish_word" ;;
+      ===DISKPW===) comp_fish_a_diskpw+="${comp_fish_a_diskpw:+$'\n'}$comp_fish_word" ;;
       ===DE===) comp_fish_a_de+="${comp_fish_a_de:+$'\n'}$comp_fish_word" ;;
       ===SESS===) comp_fish_a_sess+="${comp_fish_a_sess:+$'\n'}$comp_fish_word" ;;
       ===SESS_SUB===) comp_fish_a_sess_sub+="${comp_fish_a_sess_sub:+$'\n'}$comp_fish_word" ;;
@@ -1764,6 +1777,16 @@ if comp_fish_path="$(command -v fish)"; then
     done
     if [[ ${#comp_fish_got_journal[@]} -ne 2 ]]; then
       comp_fish_a_report+=" [--session-journal count=${#comp_fish_got_journal[@]}]"
+    fi
+
+    mapfile -t comp_fish_got_diskpw <<<"$comp_fish_a_diskpw"
+    for comp_val in on off; do
+      if ! grep -Fxq -- "$comp_val" <<<"$comp_fish_a_diskpw"; then
+        comp_fish_a_report+=" [--disk-password missing $comp_val]"
+      fi
+    done
+    if [[ ${#comp_fish_got_diskpw[@]} -ne 2 ]]; then
+      comp_fish_a_report+=" [--disk-password count=${#comp_fish_got_diskpw[@]}]"
     fi
 
     for comp_de in plasma gnome xfce lxqt lxde mate cinnamon budgie i3 myx11 mywl; do
@@ -1942,6 +1965,8 @@ if comp_zsh_path="$(command -v zsh)"; then
       words=(lightxdm-install --crash-window ""); CURRENT=3; _lightxdm
       print "===JOURNAL==="
       words=(lightxdm-install --session-journal ""); CURRENT=3; _lightxdm
+      print "===DISKPW==="
+      words=(lightxdm-install --disk-password ""); CURRENT=3; _lightxdm
       print "===DE==="
       words=(lightxdm-install --de ""); CURRENT=3; _lightxdm
       print "===SESS==="
@@ -1962,11 +1987,12 @@ if comp_zsh_path="$(command -v zsh)"; then
   comp_zsh_b_delay=""
   comp_zsh_b_cwin=""
   comp_zsh_b_journal=""
+  comp_zsh_b_diskpw=""
   comp_zsh_b_de=""
   comp_zsh_b_sess=""
   while IFS= read -r comp_zsh_line; do
     case "$comp_zsh_line" in
-      ===OPTS=== | ===SHELL=== | ===LOGIN=== | ===DELAY=== | ===CWIN=== | ===JOURNAL=== | ===DE=== | ===SESS===)
+      ===OPTS=== | ===SHELL=== | ===LOGIN=== | ===DELAY=== | ===CWIN=== | ===JOURNAL=== | ===DISKPW=== | ===DE=== | ===SESS===)
         comp_zsh_b_sec="$comp_zsh_line"
         continue
         ;;
@@ -1979,6 +2005,7 @@ if comp_zsh_path="$(command -v zsh)"; then
       ===DELAY===) comp_zsh_b_delay+="${comp_zsh_b_delay:+$'\n'}$comp_zsh_line" ;;
       ===CWIN===) comp_zsh_b_cwin+="${comp_zsh_b_cwin:+$'\n'}$comp_zsh_line" ;;
       ===JOURNAL===) comp_zsh_b_journal+="${comp_zsh_b_journal:+$'\n'}$comp_zsh_line" ;;
+      ===DISKPW===) comp_zsh_b_diskpw+="${comp_zsh_b_diskpw:+$'\n'}$comp_zsh_line" ;;
       ===DE===) comp_zsh_b_de+="${comp_zsh_b_de:+$'\n'}$comp_zsh_line" ;;
       ===SESS===) comp_zsh_b_sess+="${comp_zsh_b_sess:+$'\n'}$comp_zsh_line" ;;
     esac
@@ -2035,6 +2062,16 @@ if comp_zsh_path="$(command -v zsh)"; then
     done
     if [[ ${#comp_zsh_got_journal[@]} -ne 2 ]]; then
       comp_zsh_b_report+=" [--session-journal count=${#comp_zsh_got_journal[@]}]"
+    fi
+
+    mapfile -t comp_zsh_got_diskpw <<<"$comp_zsh_b_diskpw"
+    for comp_val in on off; do
+      if ! grep -Fxq -- "$comp_val" <<<"$comp_zsh_b_diskpw"; then
+        comp_zsh_b_report+=" [--disk-password missing $comp_val]"
+      fi
+    done
+    if [[ ${#comp_zsh_got_diskpw[@]} -ne 2 ]]; then
+      comp_zsh_b_report+=" [--disk-password count=${#comp_zsh_got_diskpw[@]}]"
     fi
 
     for comp_de in plasma gnome xfce lxqt lxde mate cinnamon budgie i3 myx11 mywl; do

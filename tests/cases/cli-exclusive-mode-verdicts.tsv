@@ -13,6 +13,7 @@
 --list-packages	--autostart-delay off	1	0	=> Standalone --autostart-delay, --crash-window and --session-journal take only each other and optional --dry-run (or combine with --de <id> / --install-session). See <CMD_INSTALL> --help
 --list-packages	--crash-window default	1	0	=> Standalone --autostart-delay, --crash-window and --session-journal take only each other and optional --dry-run (or combine with --de <id> / --install-session). See <CMD_INSTALL> --help
 --list-packages	--session-journal on	1	0	=> Standalone --autostart-delay, --crash-window and --session-journal take only each other and optional --dry-run (or combine with --de <id> / --install-session). See <CMD_INSTALL> --help
+--list-packages	--disk-password on	1	0	=> Standalone --disk-password takes only optional --dry-run and --non-interactive (or combine with --de <id> / --install-session). See <CMD_INSTALL> --help
 --list-packages	--dry-run	1	0	=> Use either --dry-run or --list-packages. See <CMD_INSTALL> --help
 --list-packages	--non-interactive	1	0	=> --non-interactive requires --de <id>. See <CMD_INSTALL> --help
 --list-packages	--no-packages	1	0	=> --list-packages requires --de <id> (valid ids: plasma gnome xfce lxqt lxde mate cinnamon budgie i3). See <CMD_INSTALL> --help
@@ -33,7 +34,7 @@
 --list-packages	--login-mode password	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, (except with autologin) --de <id> / --keyring <gnome|kwallet> / --no-keyring, and (with preset-user) --picture <tux|arch>. See <CMD_INSTALL> --help
 --list-packages	--dotfile-updates diff	1	0	=> --dotfile-updates takes only optional --dry-run. See <CMD_INSTALL> --help
 --list-packages	--status	1	0	=> --status cannot be combined with any other option. See <CMD_INSTALL> --help
---list-packages	--pam-only	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
+--list-packages	--pam-only	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --disk-password, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
 --list-packages	--take-pacnew	1	0	=> --take-pacnew requires --pam-only. See <CMD_INSTALL> --help
 --list-packages	--init-template	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing. See <CMD_INSTALL> --help
 --list-packages	--wayland	1	0	=> --wayland requires --init-template --de <custom-id> or --install-session <path>. See <CMD_INSTALL> --help
@@ -56,6 +57,7 @@
 --set-owner testuser	--autostart-delay off	1	0	=> --set-owner takes only the account name and optional --dry-run. See <CMD_INSTALL> --help
 --set-owner testuser	--crash-window default	1	0	=> --set-owner takes only the account name and optional --dry-run. See <CMD_INSTALL> --help
 --set-owner testuser	--session-journal on	1	0	=> --set-owner takes only the account name and optional --dry-run. See <CMD_INSTALL> --help
+--set-owner testuser	--disk-password on	1	0	=> --set-owner takes only the account name and optional --dry-run. See <CMD_INSTALL> --help
 --set-owner testuser	--dry-run	0	0	=> Machine login owner: UID <UID> (testuser).
 --set-owner testuser	--non-interactive	1	0	=> --set-owner takes only the account name and optional --dry-run. See <CMD_INSTALL> --help
 --set-owner testuser	--no-packages	1	0	=> --set-owner takes only the account name and optional --dry-run. See <CMD_INSTALL> --help
@@ -99,6 +101,7 @@
 --list-sessions	--autostart-delay off	1	0	=> --list-sessions cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --list-sessions	--crash-window default	1	0	=> --list-sessions cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --list-sessions	--session-journal on	1	0	=> --list-sessions cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
+--list-sessions	--disk-password on	1	0	=> --list-sessions cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --list-sessions	--dry-run	1	0	=> --list-sessions cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --list-sessions	--non-interactive	1	0	=> --list-sessions cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --list-sessions	--no-packages	1	0	=> --list-sessions cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
@@ -142,6 +145,7 @@
 --preflight	--autostart-delay off	1	0	=> --preflight cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --preflight	--crash-window default	1	0	=> --preflight cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --preflight	--session-journal on	1	0	=> --preflight cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
+--preflight	--disk-password on	1	0	=> --preflight cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --preflight	--dry-run	1	0	=> --preflight cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --preflight	--non-interactive	1	0	=> --preflight cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --preflight	--no-packages	1	0	=> --preflight cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
@@ -185,6 +189,7 @@
 --guided	--autostart-delay off	1	0	=> --guided takes only optional --dry-run. See <CMD_INSTALL> --help
 --guided	--crash-window default	1	0	=> --guided takes only optional --dry-run. See <CMD_INSTALL> --help
 --guided	--session-journal on	1	0	=> --guided takes only optional --dry-run. See <CMD_INSTALL> --help
+--guided	--disk-password on	1	0	=> --guided takes only optional --dry-run. See <CMD_INSTALL> --help
 --guided	--dry-run	1	0	=> Input closed (EOF) during guided setup; no changes were made.
 --guided	--non-interactive	1	0	=> --guided takes only optional --dry-run. See <CMD_INSTALL> --help
 --guided	--no-packages	1	0	=> --guided takes only optional --dry-run. See <CMD_INSTALL> --help
@@ -228,6 +233,7 @@
 --doctor	--autostart-delay off	1	0	=> --doctor cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --doctor	--crash-window default	1	0	=> --doctor cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --doctor	--session-journal on	1	0	=> --doctor cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
+--doctor	--disk-password on	1	0	=> --doctor cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --doctor	--dry-run	1	0	=> --doctor cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --doctor	--non-interactive	1	0	=> --doctor cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --doctor	--no-packages	1	0	=> --doctor cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
@@ -271,6 +277,7 @@
 --shell-snippet zsh	--autostart-delay off	1	0	=> --shell-snippet cannot be combined with any other option. See <CMD_INSTALL> --help
 --shell-snippet zsh	--crash-window default	1	0	=> --shell-snippet cannot be combined with any other option. See <CMD_INSTALL> --help
 --shell-snippet zsh	--session-journal on	1	0	=> --shell-snippet cannot be combined with any other option. See <CMD_INSTALL> --help
+--shell-snippet zsh	--disk-password on	1	0	=> --shell-snippet cannot be combined with any other option. See <CMD_INSTALL> --help
 --shell-snippet zsh	--dry-run	1	0	=> --shell-snippet cannot be combined with any other option. See <CMD_INSTALL> --help
 --shell-snippet zsh	--non-interactive	1	0	=> --shell-snippet cannot be combined with any other option. See <CMD_INSTALL> --help
 --shell-snippet zsh	--no-packages	1	0	=> --shell-snippet cannot be combined with any other option. See <CMD_INSTALL> --help
@@ -314,6 +321,7 @@
 --setup-shell zsh	--autostart-delay off	1	0	=> Standalone --setup-shell takes only optional --dry-run (or combine zsh/fish/auto with --recover or --de <id>). See <CMD_INSTALL> --help
 --setup-shell zsh	--crash-window default	1	0	=> Standalone --setup-shell takes only optional --dry-run (or combine zsh/fish/auto with --recover or --de <id>). See <CMD_INSTALL> --help
 --setup-shell zsh	--session-journal on	1	0	=> Standalone --setup-shell takes only optional --dry-run (or combine zsh/fish/auto with --recover or --de <id>). See <CMD_INSTALL> --help
+--setup-shell zsh	--disk-password on	1	0	=> Standalone --disk-password takes only optional --dry-run and --non-interactive (or combine with --de <id> / --install-session). See <CMD_INSTALL> --help
 --setup-shell zsh	--dry-run	0	0	
 --setup-shell zsh	--non-interactive	1	0	=> --non-interactive requires --de <id>. See <CMD_INSTALL> --help
 --setup-shell zsh	--no-packages	1	0	=> Standalone --setup-shell takes only optional --dry-run (or combine zsh/fish/auto with --recover or --de <id>). See <CMD_INSTALL> --help
@@ -334,7 +342,7 @@
 --setup-shell zsh	--login-mode password	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, (except with autologin) --de <id> / --keyring <gnome|kwallet> / --no-keyring, and (with preset-user) --picture <tux|arch>. See <CMD_INSTALL> --help
 --setup-shell zsh	--dotfile-updates diff	1	0	=> --dotfile-updates takes only optional --dry-run. See <CMD_INSTALL> --help
 --setup-shell zsh	--status	1	0	=> --status cannot be combined with any other option. See <CMD_INSTALL> --help
---setup-shell zsh	--pam-only	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
+--setup-shell zsh	--pam-only	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --disk-password, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
 --setup-shell zsh	--take-pacnew	1	0	=> --take-pacnew requires --pam-only. See <CMD_INSTALL> --help
 --setup-shell zsh	--init-template	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing. See <CMD_INSTALL> --help
 --setup-shell zsh	--wayland	1	0	=> --wayland requires --init-template --de <custom-id> or --install-session <path>. See <CMD_INSTALL> --help
@@ -357,6 +365,7 @@
 --setup-gpg gnome	--autostart-delay off	1	0	=> Standalone --setup-gpg takes only optional --gpg-ssh, --gpg-replace-pinentry and --dry-run (or combine with --de <id> / --install-session). See <CMD_INSTALL> --help
 --setup-gpg gnome	--crash-window default	1	0	=> Standalone --setup-gpg takes only optional --gpg-ssh, --gpg-replace-pinentry and --dry-run (or combine with --de <id> / --install-session). See <CMD_INSTALL> --help
 --setup-gpg gnome	--session-journal on	1	0	=> Standalone --setup-gpg takes only optional --gpg-ssh, --gpg-replace-pinentry and --dry-run (or combine with --de <id> / --install-session). See <CMD_INSTALL> --help
+--setup-gpg gnome	--disk-password on	1	0	=> Standalone --disk-password takes only optional --dry-run and --non-interactive (or combine with --de <id> / --install-session). See <CMD_INSTALL> --help
 --setup-gpg gnome	--dry-run	0	0	=> WARNING: Pinentry executable not found: /nonexistent (install 'pinentry' before applying).
 --setup-gpg gnome	--non-interactive	1	0	=> --non-interactive requires --de <id>. See <CMD_INSTALL> --help
 --setup-gpg gnome	--no-packages	1	0	=> Standalone --setup-gpg takes only optional --gpg-ssh, --gpg-replace-pinentry and --dry-run (or combine with --de <id> / --install-session). See <CMD_INSTALL> --help
@@ -377,7 +386,7 @@
 --setup-gpg gnome	--login-mode password	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, (except with autologin) --de <id> / --keyring <gnome|kwallet> / --no-keyring, and (with preset-user) --picture <tux|arch>. See <CMD_INSTALL> --help
 --setup-gpg gnome	--dotfile-updates diff	1	0	=> --dotfile-updates takes only optional --dry-run. See <CMD_INSTALL> --help
 --setup-gpg gnome	--status	1	0	=> --status cannot be combined with any other option. See <CMD_INSTALL> --help
---setup-gpg gnome	--pam-only	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
+--setup-gpg gnome	--pam-only	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --disk-password, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
 --setup-gpg gnome	--take-pacnew	1	0	=> --take-pacnew requires --pam-only. See <CMD_INSTALL> --help
 --setup-gpg gnome	--init-template	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing. See <CMD_INSTALL> --help
 --setup-gpg gnome	--wayland	1	0	=> --wayland requires --init-template --de <custom-id> or --install-session <path>. See <CMD_INSTALL> --help
@@ -400,6 +409,7 @@
 --autostart-delay off	--autostart-delay off	0	0	=> Auto-start delay is already off (<HOME>/.config/lightxdm/autostart-delay not present).
 --autostart-delay off	--crash-window default	0	0	=> Auto-start delay is already off (<HOME>/.config/lightxdm/autostart-delay not present).
 --autostart-delay off	--session-journal on	0	0	=> Auto-start delay is already off (<HOME>/.config/lightxdm/autostart-delay not present).
+--autostart-delay off	--disk-password on	1	0	=> Standalone --disk-password takes only optional --dry-run and --non-interactive (or combine with --de <id> / --install-session). See <CMD_INSTALL> --help
 --autostart-delay off	--dry-run	0	0	
 --autostart-delay off	--non-interactive	1	0	=> --non-interactive requires --de <id>. See <CMD_INSTALL> --help
 --autostart-delay off	--no-packages	1	0	=> Standalone --autostart-delay, --crash-window and --session-journal take only each other and optional --dry-run (or combine with --de <id> / --install-session). See <CMD_INSTALL> --help
@@ -420,7 +430,7 @@
 --autostart-delay off	--login-mode password	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, (except with autologin) --de <id> / --keyring <gnome|kwallet> / --no-keyring, and (with preset-user) --picture <tux|arch>. See <CMD_INSTALL> --help
 --autostart-delay off	--dotfile-updates diff	1	0	=> --dotfile-updates takes only optional --dry-run. See <CMD_INSTALL> --help
 --autostart-delay off	--status	1	0	=> --status cannot be combined with any other option. See <CMD_INSTALL> --help
---autostart-delay off	--pam-only	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
+--autostart-delay off	--pam-only	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --disk-password, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
 --autostart-delay off	--take-pacnew	1	0	=> --take-pacnew requires --pam-only. See <CMD_INSTALL> --help
 --autostart-delay off	--init-template	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing. See <CMD_INSTALL> --help
 --autostart-delay off	--wayland	1	0	=> --wayland requires --init-template --de <custom-id> or --install-session <path>. See <CMD_INSTALL> --help
@@ -443,6 +453,7 @@
 --session-journal on	--autostart-delay off	0	0	=> Auto-start delay is already off (<HOME>/.config/lightxdm/autostart-delay not present).
 --session-journal on	--crash-window default	0	0	=> Crash window is already default (30 s; <HOME>/.config/lightxdm/crash-window not present).
 --session-journal on	--session-journal on	0	0	=> Enabled TTY1 session journal (<HOME>/.config/lightxdm/session-journal).
+--session-journal on	--disk-password on	1	0	=> Standalone --disk-password takes only optional --dry-run and --non-interactive (or combine with --de <id> / --install-session). See <CMD_INSTALL> --help
 --session-journal on	--dry-run	0	0	
 --session-journal on	--non-interactive	1	0	=> --non-interactive requires --de <id>. See <CMD_INSTALL> --help
 --session-journal on	--no-packages	1	0	=> Standalone --autostart-delay, --crash-window and --session-journal take only each other and optional --dry-run (or combine with --de <id> / --install-session). See <CMD_INSTALL> --help
@@ -463,7 +474,7 @@
 --session-journal on	--login-mode password	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, (except with autologin) --de <id> / --keyring <gnome|kwallet> / --no-keyring, and (with preset-user) --picture <tux|arch>. See <CMD_INSTALL> --help
 --session-journal on	--dotfile-updates diff	1	0	=> --dotfile-updates takes only optional --dry-run. See <CMD_INSTALL> --help
 --session-journal on	--status	1	0	=> --status cannot be combined with any other option. See <CMD_INSTALL> --help
---session-journal on	--pam-only	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
+--session-journal on	--pam-only	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --disk-password, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
 --session-journal on	--take-pacnew	1	0	=> --take-pacnew requires --pam-only. See <CMD_INSTALL> --help
 --session-journal on	--init-template	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing. See <CMD_INSTALL> --help
 --session-journal on	--wayland	1	0	=> --wayland requires --init-template --de <custom-id> or --install-session <path>. See <CMD_INSTALL> --help
@@ -486,6 +497,7 @@
 --check-keyring gnome	--autostart-delay off	1	0	=> --check-keyring cannot be combined with any other option. See <CMD_INSTALL> --help
 --check-keyring gnome	--crash-window default	1	0	=> --check-keyring cannot be combined with any other option. See <CMD_INSTALL> --help
 --check-keyring gnome	--session-journal on	1	0	=> --check-keyring cannot be combined with any other option. See <CMD_INSTALL> --help
+--check-keyring gnome	--disk-password on	1	0	=> --check-keyring cannot be combined with any other option. See <CMD_INSTALL> --help
 --check-keyring gnome	--dry-run	1	0	=> --check-keyring cannot be combined with any other option. See <CMD_INSTALL> --help
 --check-keyring gnome	--non-interactive	1	0	=> --check-keyring cannot be combined with any other option. See <CMD_INSTALL> --help
 --check-keyring gnome	--no-packages	1	0	=> --check-keyring cannot be combined with any other option. See <CMD_INSTALL> --help
@@ -529,6 +541,7 @@
 --verify-session	--autostart-delay off	1	0	=> --verify-session cannot be combined with any other option. See <CMD_INSTALL> --help
 --verify-session	--crash-window default	1	0	=> --verify-session cannot be combined with any other option. See <CMD_INSTALL> --help
 --verify-session	--session-journal on	1	0	=> --verify-session cannot be combined with any other option. See <CMD_INSTALL> --help
+--verify-session	--disk-password on	1	0	=> --verify-session cannot be combined with any other option. See <CMD_INSTALL> --help
 --verify-session	--dry-run	1	0	=> --verify-session cannot be combined with any other option. See <CMD_INSTALL> --help
 --verify-session	--non-interactive	1	0	=> --verify-session cannot be combined with any other option. See <CMD_INSTALL> --help
 --verify-session	--no-packages	1	0	=> --verify-session cannot be combined with any other option. See <CMD_INSTALL> --help
@@ -572,6 +585,7 @@
 --update	--autostart-delay off	1	0	=> --update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run <CMD_INSTALL> with its options. See <CMD_INSTALL> --update --help
 --update	--crash-window default	1	0	=> --update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run <CMD_INSTALL> with its options. See <CMD_INSTALL> --update --help
 --update	--session-journal on	1	0	=> --update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run <CMD_INSTALL> with its options. See <CMD_INSTALL> --update --help
+--update	--disk-password on	1	0	=> --update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run <CMD_INSTALL> with its options. See <CMD_INSTALL> --update --help
 --update	--dry-run	1	0	=> No saved install choices in <TMP>/state/lightxdm/install-choices; run <CMD_INSTALL> with your options first.
 --update	--non-interactive	1	0	=> No saved install choices in <TMP>/state/lightxdm/install-choices; run <CMD_INSTALL> with your options first.
 --update	--no-packages	1	0	=> --update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run <CMD_INSTALL> with its options. See <CMD_INSTALL> --update --help
@@ -615,6 +629,7 @@
 --recover	--autostart-delay off	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>. See <CMD_INSTALL> --help
 --recover	--crash-window default	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>. See <CMD_INSTALL> --help
 --recover	--session-journal on	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>. See <CMD_INSTALL> --help
+--recover	--disk-password on	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>. See <CMD_INSTALL> --help
 --recover	--dry-run	1	0	=> No saved install choices in <TMP>/state/lightxdm/install-choices; run <CMD_INSTALL> with your options first.
 --recover	--non-interactive	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>. See <CMD_INSTALL> --help
 --recover	--no-packages	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>. See <CMD_INSTALL> --help
@@ -658,6 +673,7 @@
 --fix	--autostart-delay off	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>. See <CMD_INSTALL> --help
 --fix	--crash-window default	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>. See <CMD_INSTALL> --help
 --fix	--session-journal on	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>. See <CMD_INSTALL> --help
+--fix	--disk-password on	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>. See <CMD_INSTALL> --help
 --fix	--dry-run	1	0	=> No saved install choices in <TMP>/state/lightxdm/install-choices; run <CMD_INSTALL> with your options first.
 --fix	--non-interactive	1	0	=> No saved install choices in <TMP>/state/lightxdm/install-choices; run <CMD_INSTALL> with your options first.
 --fix	--no-packages	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>. See <CMD_INSTALL> --help
@@ -701,6 +717,7 @@
 --status	--autostart-delay off	1	0	=> --status cannot be combined with any other option. See <CMD_INSTALL> --help
 --status	--crash-window default	1	0	=> --status cannot be combined with any other option. See <CMD_INSTALL> --help
 --status	--session-journal on	1	0	=> --status cannot be combined with any other option. See <CMD_INSTALL> --help
+--status	--disk-password on	1	0	=> --status cannot be combined with any other option. See <CMD_INSTALL> --help
 --status	--dry-run	1	0	=> --status cannot be combined with any other option. See <CMD_INSTALL> --help
 --status	--non-interactive	1	0	=> --status cannot be combined with any other option. See <CMD_INSTALL> --help
 --status	--no-packages	1	0	=> --status cannot be combined with any other option. See <CMD_INSTALL> --help
@@ -730,20 +747,21 @@
 --status	--from-session placeholder	1	0	=> --status cannot be combined with any other option. See <CMD_INSTALL> --help
 --status	--install-session placeholder	1	0	=> --status cannot be combined with any other option. See <CMD_INSTALL> --help
 --status	--de i3	1	0	=> --status cannot be combined with any other option. See <CMD_INSTALL> --help
---pam-only	--list-packages	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
+--pam-only	--list-packages	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --disk-password, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
 --pam-only	--set-owner testuser	1	0	=> --set-owner takes only the account name and optional --dry-run. See <CMD_INSTALL> --help
 --pam-only	--list-sessions	1	0	=> --list-sessions cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --pam-only	--preflight	1	0	=> --preflight cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --pam-only	--guided	1	0	=> --guided takes only optional --dry-run. See <CMD_INSTALL> --help
 --pam-only	--doctor	1	0	=> --doctor cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --pam-only	--shell-snippet zsh	1	0	=> --shell-snippet cannot be combined with any other option. See <CMD_INSTALL> --help
---pam-only	--setup-shell zsh	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
---pam-only	--setup-gpg gnome	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
+--pam-only	--setup-shell zsh	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --disk-password, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
+--pam-only	--setup-gpg gnome	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --disk-password, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
 --pam-only	--gpg-ssh	1	0	=> --gpg-ssh requires --setup-gpg <gnome|kwallet|auto>. See <CMD_INSTALL> --help
 --pam-only	--gpg-replace-pinentry	1	0	=> --gpg-replace-pinentry requires --setup-gpg <gnome|kwallet|auto>. See <CMD_INSTALL> --help
---pam-only	--autostart-delay off	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
---pam-only	--crash-window default	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
---pam-only	--session-journal on	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
+--pam-only	--autostart-delay off	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --disk-password, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
+--pam-only	--crash-window default	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --disk-password, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
+--pam-only	--session-journal on	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --disk-password, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
+--pam-only	--disk-password on	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --disk-password, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
 --pam-only	--dry-run	1	0	=> No saved install choices in <TMP>/state/lightxdm/install-choices; run <CMD_INSTALL> with your options first.
 --pam-only	--non-interactive	1	0	=> No saved install choices in <TMP>/state/lightxdm/install-choices; run <CMD_INSTALL> with your options first.
 --pam-only	--no-packages	1	0	=> No saved install choices in <TMP>/state/lightxdm/install-choices; run <CMD_INSTALL> with your options first.
@@ -756,7 +774,7 @@
 --pam-only	--resume-autostart	1	0	=> --resume-autostart takes only optional --dry-run. See <CMD_INSTALL> --help
 --pam-only	--no-polkit-rule	1	0	=> No saved install choices in <TMP>/state/lightxdm/install-choices; run <CMD_INSTALL> with your options first.
 --pam-only	--autologin	1	0	=> --autologin requires --no-keyring: autologin passes no password, so PAM cannot unlock the keyring. See <CMD_INSTALL> --help
---pam-only	--password-login	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
+--pam-only	--password-login	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --disk-password, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
 --pam-only	--picture tux	1	0	=> --picture goes with --login-mode preset-user or --password-login. See <CMD_INSTALL> --help
 --pam-only	--update	1	0	=> --update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run <CMD_INSTALL> with its options. See <CMD_INSTALL> --help
 --pam-only	--recover	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>. See <CMD_INSTALL> --help
@@ -766,12 +784,12 @@
 --pam-only	--status	1	0	=> --status cannot be combined with any other option. See <CMD_INSTALL> --help
 --pam-only	--pam-only	1	0	=> No saved install choices in <TMP>/state/lightxdm/install-choices; run <CMD_INSTALL> with your options first.
 --pam-only	--take-pacnew	1	0	=> No saved install choices in <TMP>/state/lightxdm/install-choices; run <CMD_INSTALL> with your options first.
---pam-only	--init-template	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
+--pam-only	--init-template	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --disk-password, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
 --pam-only	--wayland	1	0	=> --wayland requires --init-template --de <custom-id> or --install-session <path>. See <CMD_INSTALL> --help
 --pam-only	--uwsm	1	0	=> --uwsm requires --init-template --wayland --de <custom-id> or --install-session <path>. See <CMD_INSTALL> --help
 --pam-only	--json	1	0	=> --json requires --status, --preflight, --doctor, --list-sessions, --check-keyring, or --verify-session. See <CMD_INSTALL> --help
 --pam-only	--from-session placeholder	1	0	=> --from-session requires --init-template --de <custom-id>. See <CMD_INSTALL> --help
---pam-only	--install-session placeholder	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
+--pam-only	--install-session placeholder	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --disk-password, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
 --pam-only	--de i3	1	1	=> Machine login owner: UID <UID> (testuser).
 --init-template	--list-packages	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing. See <CMD_INSTALL> --help
 --init-template	--set-owner testuser	1	0	=> --set-owner takes only the account name and optional --dry-run. See <CMD_INSTALL> --help
@@ -787,6 +805,7 @@
 --init-template	--autostart-delay off	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing. See <CMD_INSTALL> --help
 --init-template	--crash-window default	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing. See <CMD_INSTALL> --help
 --init-template	--session-journal on	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing. See <CMD_INSTALL> --help
+--init-template	--disk-password on	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing. See <CMD_INSTALL> --help
 --init-template	--dry-run	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing. See <CMD_INSTALL> --help
 --init-template	--non-interactive	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing. See <CMD_INSTALL> --help
 --init-template	--no-packages	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing. See <CMD_INSTALL> --help
@@ -807,7 +826,7 @@
 --init-template	--login-mode password	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, (except with autologin) --de <id> / --keyring <gnome|kwallet> / --no-keyring, and (with preset-user) --picture <tux|arch>. See <CMD_INSTALL> --help
 --init-template	--dotfile-updates diff	1	0	=> --dotfile-updates takes only optional --dry-run. See <CMD_INSTALL> --help
 --init-template	--status	1	0	=> --status cannot be combined with any other option. See <CMD_INSTALL> --help
---init-template	--pam-only	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
+--init-template	--pam-only	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --disk-password, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
 --init-template	--take-pacnew	1	0	=> --take-pacnew requires --pam-only. See <CMD_INSTALL> --help
 --init-template	--init-template	1	0	=> --init-template requires --de <id>. See <CMD_INSTALL> --help
 --init-template	--wayland	1	0	=> --init-template requires --de <id>. See <CMD_INSTALL> --help
@@ -830,6 +849,7 @@
 --install-session placeholder	--autostart-delay off	1	0	=> No session entry named placeholder.desktop for --install-session; searched: <TMP>/sess/usr/share/xsessions, <TMP>/sess/usr/share/wayland-sessions. Pass a .desktop path, or run --list-sessions.
 --install-session placeholder	--crash-window default	1	0	=> No session entry named placeholder.desktop for --install-session; searched: <TMP>/sess/usr/share/xsessions, <TMP>/sess/usr/share/wayland-sessions. Pass a .desktop path, or run --list-sessions.
 --install-session placeholder	--session-journal on	1	0	=> No session entry named placeholder.desktop for --install-session; searched: <TMP>/sess/usr/share/xsessions, <TMP>/sess/usr/share/wayland-sessions. Pass a .desktop path, or run --list-sessions.
+--install-session placeholder	--disk-password on	1	0	=> No session entry named placeholder.desktop for --install-session; searched: <TMP>/sess/usr/share/xsessions, <TMP>/sess/usr/share/wayland-sessions. Pass a .desktop path, or run --list-sessions.
 --install-session placeholder	--dry-run	1	0	=> No session entry named placeholder.desktop for --install-session; searched: <TMP>/sess/usr/share/xsessions, <TMP>/sess/usr/share/wayland-sessions. Pass a .desktop path, or run --list-sessions.
 --install-session placeholder	--non-interactive	1	0	=> No session entry named placeholder.desktop for --install-session; searched: <TMP>/sess/usr/share/xsessions, <TMP>/sess/usr/share/wayland-sessions. Pass a .desktop path, or run --list-sessions.
 --install-session placeholder	--no-packages	1	0	=> No session entry named placeholder.desktop for --install-session; searched: <TMP>/sess/usr/share/xsessions, <TMP>/sess/usr/share/wayland-sessions. Pass a .desktop path, or run --list-sessions.
@@ -850,7 +870,7 @@
 --install-session placeholder	--login-mode password	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, (except with autologin) --de <id> / --keyring <gnome|kwallet> / --no-keyring, and (with preset-user) --picture <tux|arch>. See <CMD_INSTALL> --help
 --install-session placeholder	--dotfile-updates diff	1	0	=> --dotfile-updates takes only optional --dry-run. See <CMD_INSTALL> --help
 --install-session placeholder	--status	1	0	=> --status cannot be combined with any other option. See <CMD_INSTALL> --help
---install-session placeholder	--pam-only	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
+--install-session placeholder	--pam-only	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --disk-password, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
 --install-session placeholder	--take-pacnew	1	0	=> --take-pacnew requires --pam-only. See <CMD_INSTALL> --help
 --install-session placeholder	--init-template	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing. See <CMD_INSTALL> --help
 --install-session placeholder	--wayland	1	0	=> No session entry named placeholder.desktop for --install-session; searched: <TMP>/sess/usr/share/xsessions, <TMP>/sess/usr/share/wayland-sessions. Pass a .desktop path, or run --list-sessions.
@@ -873,6 +893,7 @@
 --login-mode password	--autostart-delay off	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, (except with autologin) --de <id> / --keyring <gnome|kwallet> / --no-keyring, and (with preset-user) --picture <tux|arch>. See <CMD_INSTALL> --help
 --login-mode password	--crash-window default	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, (except with autologin) --de <id> / --keyring <gnome|kwallet> / --no-keyring, and (with preset-user) --picture <tux|arch>. See <CMD_INSTALL> --help
 --login-mode password	--session-journal on	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, (except with autologin) --de <id> / --keyring <gnome|kwallet> / --no-keyring, and (with preset-user) --picture <tux|arch>. See <CMD_INSTALL> --help
+--login-mode password	--disk-password on	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, (except with autologin) --de <id> / --keyring <gnome|kwallet> / --no-keyring, and (with preset-user) --picture <tux|arch>. See <CMD_INSTALL> --help
 --login-mode password	--dry-run	1	0	=> Machine login owner: UID <UID> (testuser).
 --login-mode password	--non-interactive	1	0	=> Machine login owner: UID <UID> (testuser).
 --login-mode password	--no-packages	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, (except with autologin) --de <id> / --keyring <gnome|kwallet> / --no-keyring, and (with preset-user) --picture <tux|arch>. See <CMD_INSTALL> --help
@@ -916,6 +937,7 @@
 --dotfile-updates diff	--autostart-delay off	1	0	=> --dotfile-updates takes only optional --dry-run. See <CMD_INSTALL> --help
 --dotfile-updates diff	--crash-window default	1	0	=> --dotfile-updates takes only optional --dry-run. See <CMD_INSTALL> --help
 --dotfile-updates diff	--session-journal on	1	0	=> --dotfile-updates takes only optional --dry-run. See <CMD_INSTALL> --help
+--dotfile-updates diff	--disk-password on	1	0	=> --dotfile-updates takes only optional --dry-run. See <CMD_INSTALL> --help
 --dotfile-updates diff	--dry-run	0	0	
 --dotfile-updates diff	--non-interactive	1	0	=> --dotfile-updates takes only optional --dry-run. See <CMD_INSTALL> --help
 --dotfile-updates diff	--no-packages	1	0	=> --dotfile-updates takes only optional --dry-run. See <CMD_INSTALL> --help
@@ -959,6 +981,7 @@
 --crash-window default	--autostart-delay off	0	0	=> Auto-start delay is already off (<HOME>/.config/lightxdm/autostart-delay not present).
 --crash-window default	--crash-window default	0	0	=> Crash window is already default (30 s; <HOME>/.config/lightxdm/crash-window not present).
 --crash-window default	--session-journal on	0	0	=> Crash window is already default (30 s; <HOME>/.config/lightxdm/crash-window not present).
+--crash-window default	--disk-password on	1	0	=> Standalone --disk-password takes only optional --dry-run and --non-interactive (or combine with --de <id> / --install-session). See <CMD_INSTALL> --help
 --crash-window default	--dry-run	0	0	
 --crash-window default	--non-interactive	1	0	=> --non-interactive requires --de <id>. See <CMD_INSTALL> --help
 --crash-window default	--no-packages	1	0	=> Standalone --autostart-delay, --crash-window and --session-journal take only each other and optional --dry-run (or combine with --de <id> / --install-session). See <CMD_INSTALL> --help
@@ -979,7 +1002,7 @@
 --crash-window default	--login-mode password	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, (except with autologin) --de <id> / --keyring <gnome|kwallet> / --no-keyring, and (with preset-user) --picture <tux|arch>. See <CMD_INSTALL> --help
 --crash-window default	--dotfile-updates diff	1	0	=> --dotfile-updates takes only optional --dry-run. See <CMD_INSTALL> --help
 --crash-window default	--status	1	0	=> --status cannot be combined with any other option. See <CMD_INSTALL> --help
---crash-window default	--pam-only	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
+--crash-window default	--pam-only	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --disk-password, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
 --crash-window default	--take-pacnew	1	0	=> --take-pacnew requires --pam-only. See <CMD_INSTALL> --help
 --crash-window default	--init-template	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing. See <CMD_INSTALL> --help
 --crash-window default	--wayland	1	0	=> --wayland requires --init-template --de <custom-id> or --install-session <path>. See <CMD_INSTALL> --help
@@ -1002,6 +1025,7 @@
 --resume-autostart	--autostart-delay off	1	0	=> --resume-autostart takes only optional --dry-run. See <CMD_INSTALL> --help
 --resume-autostart	--crash-window default	1	0	=> --resume-autostart takes only optional --dry-run. See <CMD_INSTALL> --help
 --resume-autostart	--session-journal on	1	0	=> --resume-autostart takes only optional --dry-run. See <CMD_INSTALL> --help
+--resume-autostart	--disk-password on	1	0	=> --resume-autostart takes only optional --dry-run. See <CMD_INSTALL> --help
 --resume-autostart	--dry-run	1	0	=> No saved install choices in <TMP>/state/lightxdm/install-choices; run <CMD_INSTALL> with your options first.
 --resume-autostart	--non-interactive	1	0	=> --resume-autostart takes only optional --dry-run. See <CMD_INSTALL> --help
 --resume-autostart	--no-packages	1	0	=> --resume-autostart takes only optional --dry-run. See <CMD_INSTALL> --help
@@ -1031,3 +1055,47 @@
 --resume-autostart	--from-session placeholder	1	0	=> --resume-autostart takes only optional --dry-run. See <CMD_INSTALL> --help
 --resume-autostart	--install-session placeholder	1	0	=> --resume-autostart takes only optional --dry-run. See <CMD_INSTALL> --help
 --resume-autostart	--de i3	1	0	=> --resume-autostart takes only optional --dry-run. See <CMD_INSTALL> --help
+--disk-password on	--list-packages	1	0	=> Standalone --disk-password takes only optional --dry-run and --non-interactive (or combine with --de <id> / --install-session). See <CMD_INSTALL> --help
+--disk-password on	--set-owner testuser	1	0	=> --set-owner takes only the account name and optional --dry-run. See <CMD_INSTALL> --help
+--disk-password on	--list-sessions	1	0	=> --list-sessions cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
+--disk-password on	--preflight	1	0	=> --preflight cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
+--disk-password on	--guided	1	0	=> --guided takes only optional --dry-run. See <CMD_INSTALL> --help
+--disk-password on	--doctor	1	0	=> --doctor cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
+--disk-password on	--shell-snippet zsh	1	0	=> --shell-snippet cannot be combined with any other option. See <CMD_INSTALL> --help
+--disk-password on	--setup-shell zsh	1	0	=> Standalone --disk-password takes only optional --dry-run and --non-interactive (or combine with --de <id> / --install-session). See <CMD_INSTALL> --help
+--disk-password on	--setup-gpg gnome	1	0	=> Standalone --disk-password takes only optional --dry-run and --non-interactive (or combine with --de <id> / --install-session). See <CMD_INSTALL> --help
+--disk-password on	--gpg-ssh	1	0	=> --gpg-ssh requires --setup-gpg <gnome|kwallet|auto>. See <CMD_INSTALL> --help
+--disk-password on	--gpg-replace-pinentry	1	0	=> --gpg-replace-pinentry requires --setup-gpg <gnome|kwallet|auto>. See <CMD_INSTALL> --help
+--disk-password on	--autostart-delay off	1	0	=> Standalone --disk-password takes only optional --dry-run and --non-interactive (or combine with --de <id> / --install-session). See <CMD_INSTALL> --help
+--disk-password on	--crash-window default	1	0	=> Standalone --disk-password takes only optional --dry-run and --non-interactive (or combine with --de <id> / --install-session). See <CMD_INSTALL> --help
+--disk-password on	--session-journal on	1	0	=> Standalone --disk-password takes only optional --dry-run and --non-interactive (or combine with --de <id> / --install-session). See <CMD_INSTALL> --help
+--disk-password on	--disk-password on	1	0	=> --disk-password needs the running system; after the first restart run: <CMD_INSTALL> --disk-password on
+--disk-password on	--dry-run	1	0	=> --disk-password needs the running system; after the first restart run: <CMD_INSTALL> --disk-password on
+--disk-password on	--non-interactive	1	0	=> --disk-password needs the running system; after the first restart run: <CMD_INSTALL> --disk-password on
+--disk-password on	--no-packages	1	0	=> Standalone --disk-password takes only optional --dry-run and --non-interactive (or combine with --de <id> / --install-session). See <CMD_INSTALL> --help
+--disk-password on	--no-keyring	1	0	=> Standalone --disk-password takes only optional --dry-run and --non-interactive (or combine with --de <id> / --install-session). See <CMD_INSTALL> --help
+--disk-password on	--keyring gnome	1	0	=> --keyring requires --de <custom-id>. See <CMD_INSTALL> --help
+--disk-password on	--check-keyring gnome	1	0	=> --check-keyring cannot be combined with any other option. See <CMD_INSTALL> --help
+--disk-password on	--verify-session	1	0	=> --verify-session cannot be combined with any other option. See <CMD_INSTALL> --help
+--disk-password on	--sync-env	1	0	=> --sync-env requires --verify-session. See <CMD_INSTALL> --help
+--disk-password on	--session-log	1	0	=> --session-log cannot be combined with any other option. See <CMD_INSTALL> --help
+--disk-password on	--resume-autostart	1	0	=> --resume-autostart takes only optional --dry-run. See <CMD_INSTALL> --help
+--disk-password on	--no-polkit-rule	1	0	=> Standalone --disk-password takes only optional --dry-run and --non-interactive (or combine with --de <id> / --install-session). See <CMD_INSTALL> --help
+--disk-password on	--autologin	1	0	=> --autologin requires --no-keyring: autologin passes no password, so PAM cannot unlock the keyring. See <CMD_INSTALL> --help
+--disk-password on	--password-login	1	0	=> Standalone --disk-password takes only optional --dry-run and --non-interactive (or combine with --de <id> / --install-session). See <CMD_INSTALL> --help
+--disk-password on	--picture tux	1	0	=> --picture goes with --login-mode preset-user or --password-login. See <CMD_INSTALL> --help
+--disk-password on	--update	1	0	=> --update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run <CMD_INSTALL> with its options. See <CMD_INSTALL> --help
+--disk-password on	--recover	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>. See <CMD_INSTALL> --help
+--disk-password on	--fix	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>. See <CMD_INSTALL> --help
+--disk-password on	--login-mode password	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, (except with autologin) --de <id> / --keyring <gnome|kwallet> / --no-keyring, and (with preset-user) --picture <tux|arch>. See <CMD_INSTALL> --help
+--disk-password on	--dotfile-updates diff	1	0	=> --dotfile-updates takes only optional --dry-run. See <CMD_INSTALL> --help
+--disk-password on	--status	1	0	=> --status cannot be combined with any other option. See <CMD_INSTALL> --help
+--disk-password on	--pam-only	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --disk-password, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
+--disk-password on	--take-pacnew	1	0	=> --take-pacnew requires --pam-only. See <CMD_INSTALL> --help
+--disk-password on	--init-template	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing. See <CMD_INSTALL> --help
+--disk-password on	--wayland	1	0	=> --wayland requires --init-template --de <custom-id> or --install-session <path>. See <CMD_INSTALL> --help
+--disk-password on	--uwsm	1	0	=> --uwsm requires --init-template --wayland --de <custom-id> or --install-session <path>. See <CMD_INSTALL> --help
+--disk-password on	--json	1	0	=> --json requires --status, --preflight, --doctor, --list-sessions, --check-keyring, or --verify-session. See <CMD_INSTALL> --help
+--disk-password on	--from-session placeholder	1	0	=> --from-session requires --init-template --de <custom-id>. See <CMD_INSTALL> --help
+--disk-password on	--install-session placeholder	1	0	=> No session entry named placeholder.desktop for --install-session; searched: <TMP>/sess/usr/share/xsessions, <TMP>/sess/usr/share/wayland-sessions. Pass a .desktop path, or run --list-sessions.
+--disk-password on	--de i3	1	0	=> --disk-password needs the running system; after the first restart run: <CMD_INSTALL> --disk-password on

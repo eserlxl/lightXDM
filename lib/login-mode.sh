@@ -11,11 +11,12 @@ _login_mode_has_custom_env() {
     "$AUTOLOGIN_DROPIN_DIR" != "/etc/systemd/system/getty@tty1.service.d" ||
     "$DM_STATE_FILE" != "/etc/lightxdm/disabled-display-managers" ||
     "${POLKIT_RULE:-/etc/polkit-1/rules.d/49-nopasswd.rules}" != "/etc/polkit-1/rules.d/49-nopasswd.rules" ||
-    -n "${SYSTEMD_RUN_DIR:-}" ]]
+    -n "${SYSTEMD_RUN_DIR:-}${INITCPIO_ROOT:-}${SESSION_ROOT:-}${PAM_VENDOR_DIR:-}" ]]
 }
 
 # Show uninstall.sh --keyring-only --dry-run output inside a --login-mode preview: drop its own dry-run
-# headers and autologin hint, and point its needs-root note at a command that inspects as root.
+# headers and autologin hint, and point its needs-root note at a command that inspects as root. With 1 as $1 the same
+# command turns the disk password off first.
 _login_mode_print_keyring_only_preview() {
   local ko_preview_out="" ko_line=""
   if ! ko_preview_out="$(env \
@@ -27,6 +28,7 @@ _login_mode_print_keyring_only_preview() {
     OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" \
     DM_STATE_FILE="$DM_STATE_FILE" \
     POLKIT_RULE="${POLKIT_RULE:-/etc/polkit-1/rules.d/49-nopasswd.rules}" \
+    PREVIEW_DISK_PASSWORD_OFF="$1" \
     bash "$SCRIPT_DIR/uninstall.sh" --keyring-only --dry-run 2>&1)"; then
     printf '%s\n' "$ko_preview_out" >&2
     return 1
@@ -74,6 +76,7 @@ _login_mode_move_gnome_block() {
 
 _login_mode_sudo_script() {
   if _login_mode_has_custom_env; then
+    local name
     local -a env_vars=(
       "MACHINE_OWNER_FILE=$MACHINE_OWNER_FILE"
       "LOGIN_FILE=$LOGIN_FILE"
@@ -84,7 +87,9 @@ _login_mode_sudo_script() {
       "DM_STATE_FILE=$DM_STATE_FILE"
       "POLKIT_RULE=${POLKIT_RULE:-/etc/polkit-1/rules.d/49-nopasswd.rules}"
     )
-    [[ -n "${SYSTEMD_RUN_DIR:-}" ]] && env_vars+=("SYSTEMD_RUN_DIR=$SYSTEMD_RUN_DIR")
+    for name in SYSTEMD_RUN_DIR INITCPIO_ROOT SESSION_ROOT PAM_VENDOR_DIR; do
+      [[ -z "${!name:-}" ]] || env_vars+=("$name=${!name}")
+    done
     sudo env "${env_vars[@]}" bash "$@" <&"${owner_lock_fd:-0}"
   else
     sudo bash "$@" <&"${owner_lock_fd:-0}"
@@ -346,13 +351,14 @@ run_login_mode() {
     if [[ $preview -eq 1 ]]; then
       local gnome_out="" gnome_kept="GNOME session-type config, "
       printf 'Login mode: autologin (dry run; no files or systemd units changed)\n'
-      _login_mode_print_keyring_only_preview || return 1
+      _login_mode_print_keyring_only_preview 1 || return 1
       gnome_out="$(_login_mode_move_gnome_block "$real_user" 1)" || return 1
       [[ -z "$gnome_out" ]] || { gnome_kept=""; printf '%s\n' "$gnome_out"; }
       printf 'Note: dotfiles, packages, shell hooks, %sand display managers stay unchanged.\n' "$gnome_kept"
       printf 'TTY1 autologin: enable for %s (%s/lightxdm-autologin.conf)\n' "$real_user" "$AUTOLOGIN_DROPIN_DIR"
       preview_autologin_dropins
       preview_tty1_picture "$AUTOLOGIN_DROPIN_DIR"
+      preview_disable_disk_password 1
       return 0
     fi
 
@@ -613,6 +619,7 @@ configure_password_login() {
     else
       preview_password_getty
       preview_tty1_picture "$AUTOLOGIN_DROPIN_DIR"
+      preview_disable_disk_password 1
     fi
     if [[ $no_keyring -eq 1 ]]; then
       printf 'PAM keyring: skipped (--no-keyring)\n'
@@ -631,7 +638,7 @@ configure_password_login() {
           return 0
         fi
       fi
-      _login_mode_print_keyring_only_preview || return 1
+      _login_mode_print_keyring_only_preview "$([[ -n "$picture" ]] || echo 1)" || return 1
     else
       configure_pam "$target_de" 1 "$keyring" 0 || return 1
     fi

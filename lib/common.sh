@@ -622,7 +622,8 @@ can_restart_with_sudo() {
   local name
   [[ -t 0 && -t 2 && -z "${SUDO_USER:-}" ]] && command -v sudo >/dev/null || return 1
   for name in TARGET_HOME MACHINE_OWNER_FILE LOGIN_FILE PAM_KEYRING_STATE PAM_LOGIN_BASE_STATE GNOME_SESSION_TYPE_DEST \
-    DM_STATE_FILE DISPLAY_MANAGER_LINK POLKIT_RULE OVERRIDE_DIR SYSTEMD_UNIT_DIRS SYSTEMD_RUN_DIR; do
+    DM_STATE_FILE DISPLAY_MANAGER_LINK POLKIT_RULE OVERRIDE_DIR SYSTEMD_UNIT_DIRS SYSTEMD_RUN_DIR INITCPIO_ROOT \
+    DISK_PASSWORD_RESULT_FILE; do
     [[ "${!name@a}" != *x* ]] || return 1
   done
 }
@@ -651,7 +652,7 @@ pam_rules_awk() {
 
       sub(/^[[:space:]]+/, "")
       type = tolower($1)
-      control = module = target = path = ""
+      control = module = target = path = rest = ""
       if (type == "@include") { target = $2; return NF >= 2 }
       sub(/^-/, "", type)
       if ((type != "auth" && type != "session" && !(walk && type == "account")) || NF < 3) return 0
@@ -662,6 +663,8 @@ pam_rules_awk() {
         sub(/[[:space:]]+$/, "", control)
         $0 = substr($0, RLENGTH + 1)
         path = $1
+        rest = $0
+        sub(/^[^[:space:]]+[[:space:]]*/, "", rest)
         if (!walk) {
           if (control == "[]") return 0
           control = "[]"
@@ -671,13 +674,20 @@ pam_rules_awk() {
         if (control == "include" || control == "substack") { target = $3; return 1 }
         if (control !~ /^(required|requisite|sufficient|optional)$/) return 0
         path = $3
+        rest = $0
+        sub(/^[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]*/, "", rest)
       }
+      gsub(/[[:space:]]+/, " ", rest)
       module = path
       sub(/^.*\//, "", module)
       return 1
     }
     function is_keyring(name) {
       return name == "pam_gnome_keyring.so" || name == "pam_kwallet5.so"
+    }
+    function is_disk_password() {
+      return module == "pam_systemd_loadkey.so" ||
+        (module == "pam_exec.so" && rest == "quiet type=auth /usr/bin/keyctl purge -s user cryptsetup")
     }
   '"$rules"
 }
@@ -692,11 +702,11 @@ pam_has_keyring_rule() {
 }
 
 # Print "empty" or "missing an active authentication rule" when a pam.d stream lacks an
-# authentication rule independent of the keyring hooks, whatever their control; print nothing when valid.
+# authentication rule independent of the keyring and disk password lines, whatever their control; print nothing when valid.
 pam_auth_stack_problem() {
   pam_rules_awk '
     !found && parse_rule() {
-      if (type == "@include" || (type == "auth" && !is_keyring(module))) found = 1
+      if (type == "@include" || (type == "auth" && !is_keyring(module) && !is_disk_password())) found = 1
     }
     END { if (!found) print (NR ? "missing an active authentication rule" : "empty") }
   '
@@ -791,4 +801,17 @@ save_edited_system_file() {
 valid_dm_unit() {
   local LC_ALL=C
   [[ "$1" == ?*.service && "$1" != -* && "$1" != *[!a-zA-Z0-9:_.@\\-]* ]]
+}
+
+# Return 0 (printing "current" when it matches the bundled copy) if the installed TTY1 start script
+# matches a shipped version of lib/tty1-login.sh (either picture); return 1 when missing or edited.
+tty1_login_matches_template() {
+  local file="${1:-${TTY1_LOGIN:-${MACHINE_OWNER_FILE%/*}/tty1-login}}" arch_sum tux_sum
+  [[ -f "$file" && ! -L "$file" && -r "$file" ]] || return 1
+  # The installed picture can differ from the shipped default, Tux through v1.6.0 and Arch since then.
+  arch_sum="$(sed 's/^picture=tux$/picture=arch/' "$file" | sha256sum)"
+  [[ "$arch_sum" != "$(sha256sum <"$SCRIPT_DIR/lib/tty1-login.sh")" ]] || { echo current; return 0; }
+  tux_sum="$(sed 's/^picture=arch$/picture=tux/' "$file" | sha256sum)"
+  grep -Fqx -e "${arch_sum%% *}  lib/tty1-login.sh" -e "${tux_sum%% *}  lib/tty1-login.sh" \
+    "$SCRIPT_DIR/dotfiles/template-history.sha256" 2>/dev/null
 }

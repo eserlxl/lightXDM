@@ -1,0 +1,8 @@
+#!/bin/bash
+build() {
+    add_binary keyctl
+    add_runscript
+}
+help() {
+    echo "Ask for the passphrase of an encrypted root before the hook encrypt does, and keep it for lightXDM's login on TTY1."
+}

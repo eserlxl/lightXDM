@@ -112,6 +112,34 @@ preview_shared_uninstall() {
 
   local gnome_pam_sed=() gnome_config_in_use=0 gnome_pam_issue="" pam_backup_issue=""
   local keyring_pam_sed=() keyring_pam_issue=""
+  local disk_pw_sed=() disk_pw_hits=0 disk_pw_hook_files=() disk_pw_hook_unknown=0
+  if [[ $keyring_only -eq 0 ]]; then
+    local hook_paths=() hook_path=""
+    initcpio_hook_files hook_paths
+    for hook_path in "${hook_paths[@]}"; do
+      if path_needs_sudo "$hook_path"; then
+        disk_pw_hook_unknown=1
+      elif [[ -e "$hook_path" || -L "$hook_path" ]]; then
+        disk_pw_hook_files+=("$hook_path")
+      fi
+    done
+  fi
+  # The preview of --login-mode sets the variable where its command turns the setting off.
+  if [[ $keyring_only -eq 0 || "${PREVIEW_DISK_PASSWORD_OFF:-}" == 1 ]]; then
+    if [[ $pam_unknown -eq 0 && -f "$LOGIN_FILE" ]]; then
+      local dp_line="" dp_hits="" dp_rc=0
+      for dp_line in "${LIGHTXDM_DISK_PASSWORD_LINES[@]}"; do
+        dp_rc=0
+        dp_hits="$(grep -Fxc -- "$dp_line" "$LOGIN_FILE" 2>/dev/null)" || dp_rc=$?
+        if [[ $dp_rc -eq 0 && "$dp_hits" =~ ^[1-9][0-9]*$ ]]; then
+          dp_line="${dp_line//./\\.}"
+          dp_line="${dp_line//\//\\/}"
+          disk_pw_sed+=(-e "/^${dp_line//\[/\\[}\$/d")
+          disk_pw_hits=$((disk_pw_hits + dp_hits))
+        fi
+      done
+    fi
+  fi
   local pam_plan="none" pam_residual_stream_cmd=() pam_residual_target="" has_residual_keyring=0 unproven_lines=""
   if [[ $pam_unknown -eq 0 ]]; then
     if [[ $keyring_only -eq 0 ]] && ! plan_gnome_pam_removal "$backup_file" 2>/dev/null; then
@@ -135,7 +163,7 @@ preview_shared_uninstall() {
           preview_pam_needs_review "$keyring_pam_issue"
           return 0
         fi
-        local all_sed=("${gnome_pam_sed[@]}" "${keyring_pam_sed[@]}")
+        local all_sed=("${disk_pw_sed[@]}" "${gnome_pam_sed[@]}" "${keyring_pam_sed[@]}")
         local -a pam_stream_cmd=(cat -- "$LOGIN_FILE") pipe_status=()
         if [[ ${#all_sed[@]} -gt 0 ]]; then
           pam_stream_cmd=(sed "${all_sed[@]}" -- "$LOGIN_FILE")
@@ -205,6 +233,18 @@ preview_shared_uninstall() {
     local root_opts="--dry-run"
     [[ $keyring_only -eq 0 ]] || root_opts="--keyring-only --dry-run"
     dry_action "PAM ($LOGIN_FILE): unknown (needs root — inspect with: sudo $(script_cmd uninstall.sh) $root_opts)."
+  fi
+
+  if [[ $keyring_only -eq 0 ]]; then
+    if [[ $pam_unknown -eq 0 && $disk_pw_hits -gt 0 ]]; then
+      dry_action "Would turn off the disk password: remove $disk_pw_hits line(s) from $LOGIN_FILE."
+    fi
+    if [[ $disk_pw_hook_unknown -eq 1 ]]; then
+      DRY_NEEDS_ROOT=true
+      dry_action "Initramfs hook: unknown (needs root)."
+    elif [[ ${#disk_pw_hook_files[@]} -gt 0 ]]; then
+      dry_action "Would remove lightXDM initramfs hook (${disk_pw_hook_files[*]}) and rebuild initramfs images."
+    fi
   fi
 
   if [[ $pam_unknown -eq 0 && "$pam_plan" == restore-backup ]]; then

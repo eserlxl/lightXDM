@@ -1,0 +1,30 @@
+#!/usr/bin/ash
+# shellcheck shell=dash
+# lightXDM: ask for the disk passphrase before the hook `encrypt` does, and keep it for the login on TTY1.
+#
+# `encrypt` tries /crypto_keyfile.bin before it asks, and removes the file. A wrong passphrase only makes it ask itself.
+# The key gets the name and the life of the one that systemd-cryptsetup leaves in a systemd initramfs.
+run_hook() {
+    local passphrase key name
+    # With rd.debug the shell writes every command to the console and into a log. The passphrase must not get there.
+    case "$-" in *x*) return 0 ;; esac
+    # Somebody else opens the disk (a key file, a key device, a hook before this one, plymouth), or it is not LUKS:
+    # for a plain mapping, a passphrase in a key file means another key.
+    [ -n "${cryptdevice}" ] && [ -z "${cryptkey}${crypto}" ] && [ ! -e /crypto_keyfile.bin ] || return 0
+    # As `encrypt` reads it: a colon inside the device is escaped.
+    # shellcheck disable=SC2162
+    IFS=: read _ name _ <<EOF
+${cryptdevice}
+EOF
+    [ ! -e "/dev/mapper/${name}" ] || return 0
+    if command -v plymouth >/dev/null 2>&1 && plymouth --ping 2>/dev/null; then return 0; fi
+    echo ""
+    echo "The passphrase of the disk opens the disk and the desktop:"
+    # shellcheck disable=SC3045  # busybox ash supports read -s
+    IFS= read -r -s passphrase
+    echo ""
+    [ -n "${passphrase}" ] || return 0
+    (umask 077 && printf '%s' "${passphrase}" >/crypto_keyfile.bin) || rm -f /crypto_keyfile.bin
+    key="$(printf '%s' "${passphrase}" | keyctl padd user cryptsetup @u 2>/dev/null)" && keyctl timeout "${key}" 150 2>/dev/null
+    return 0
+}
