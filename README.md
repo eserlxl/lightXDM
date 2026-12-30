@@ -7,18 +7,12 @@
 
 *With a [preset user](docs/startx-autologin.md#preset-user-type-only-your-password), TTY1 shows the Arch Linux logo or Tux and asks only for your password. You can [enlarge the console text](docs/startx-autologin.md#larger-text-on-the-console).*
 
-lightXDM replaces the graphical display manager on Arch Linux with Bash scripts. At TTY1 login, PAM can unlock your keyring with your password. Your login shell starts the desktop.
-
-Its goals are a simpler login and less memory use than with a display manager. With Xfce in a [virtual machine](docs/measurements/README.md), SDDM used 164 MiB more at the login prompt and 6 MiB more on the desktop, but showed the desktop half a second sooner. lightXDM suits a computer where one person always starts the same desktop. Keep your display manager if you switch users or choose a session at login.
-
-- Detect or install a desktop.
-- Preview the changes with `--guided --dry-run`.
-- Import a custom X11 or Wayland session from a `.desktop` file.
-- Choose password login, a preset user or autologin.
-- By default, get a shell after [three launches in the previous 30 seconds](docs/startx-autologin.md#why-automatic-startup-pauses).
+lightXDM replaces the graphical display manager on Arch Linux with Bash scripts. You type one password on the first console, TTY1. It opens your desktop, your keyring and, if you set it up, your GPG and SSH keys. On an encrypted disk that password can be the disk passphrase, so you type it once after you switch the computer on.
 
 ## Contents
 
+- [Why lightXDM](#why-lightxdm)
+- [When to keep your display manager](#when-to-keep-your-display-manager)
 - [Quick start](#quick-start)
 - [Install](#install)
 - [Supported desktops](#supported-desktops)
@@ -28,6 +22,21 @@ Its goals are a simpler login and less memory use than with a display manager. W
 - [Documentation](#documentation)
 - [Development](#development)
 - [License](#license)
+
+## Why lightXDM
+
+- **One password.** PAM hands it to KWallet or GNOME Keyring. With [`--disk-password on`](docs/startx-autologin.md#one-password-for-the-disk-and-the-desktop) the passphrase of an encrypted disk opens the desktop and the keyring too, without a permanent autologin: after a logout TTY1 asks again. With [`--setup-gpg`](docs/gpg-agent.md#let-the-login-password-open-your-keys) the keyring opens your signing keys.
+- **An update that would lock you out is named before you restart.** After a package transaction a [pacman hook](docs/installation.md#package-updates) checks what the next login needs: the PAM modules, your login shell and the programs of your desktop. It speaks up only when that login is certain to fail.
+- **The prompt does not wait.** With a [preset user](docs/startx-autologin.md#preset-user-type-only-your-password) it stands as soon as the screen is ready, also while a slow service is still starting. With autologin the desktop starts then.
+- **Nothing waits in memory.** No program of lightXDM runs at the prompt. With Xfce in a [virtual machine](docs/measurements/README.md) SDDM used 164 MiB more there and Ly about the same as lightXDM.
+- **You can read it and repair it.** Your desktop starts from short shell files in your home. After [three launches in 30 seconds](docs/startx-autologin.md#why-automatic-startup-pauses) you get a shell instead of a loop, and `--doctor` names a problem with the command that repairs it.
+
+## When to keep your display manager
+
+- You switch between users or choose the session at login.
+- You use GNOME: it cannot lock the screen without GDM.
+- You need an on-screen keyboard or another aid at the login screen.
+- You want Xfce on the screen as soon as possible: SDDM showed it half a second sooner in the same measurement, because its X server is already running. On the desktop itself the memory use is about the same.
 
 ## Quick start
 

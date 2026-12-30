@@ -8,7 +8,7 @@ It was written to replace the display manager, with less complexity and less mem
 
 ## Why not SDDM/LightDM?
 
-TTY1 needs no graphical greeter. You can inspect the session commands in your home directory. The [VM comparison](measurements/README.md) measures memory and process counts before and after login. With Xfce on X11, lightXDM and Ly showed no clear difference in time and used about the same memory. SDDM used 164 MiB more at the login prompt but showed the desktop half a second sooner, mainly because its X server is already running. After login little of the memory difference was left.
+The README lists [what speaks for lightXDM](../README.md#why-lightxdm) and [when to keep your display manager](../README.md#when-to-keep-your-display-manager). TTY1 needs no graphical greeter. You can inspect the session commands in your home directory. The [VM comparison](measurements/README.md) measures memory and process counts before and after login. With Xfce on X11, lightXDM and Ly showed no clear difference in time and used about the same memory. SDDM used 164 MiB more at the login prompt but showed the desktop half a second sooner, mainly because its X server is already running. After login little of the memory difference was left.
 
 You lose the session chooser and Switch User. [Other differences](installation.md#what-the-display-manager-did) include keyboard, language and power settings.
 
