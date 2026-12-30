@@ -368,6 +368,14 @@ for syntax_session_type in x11 wayland; do
   else
     fail "negated subshell in a $syntax_session_type template without a shebang ($output)"
   fi
+
+  # Extended globs can come from a file that the template sources, so nothing in the template names them.
+  printf '%s\n' '. ~/.config/shell/options' 'case x11 in @(x11|wayland)) : ;; esac' 'exec dwm' >"$syntax_template"
+  if output="$(HOME="$syntax_home" bash -c 'source "$1/install.sh"; check_template_syntax "$2"' bash "$REPO_ROOT" "$syntax_template" 2>&1)"; then
+    pass "check_template_syntax accepts extended globs in a $syntax_session_type template without a shebang"
+  else
+    fail "extended globs in a $syntax_session_type template without a shebang ($output)"
+  fi
 done
 
 # A malformed built-in override must also stop before the real package helper reaches pacman.
@@ -2567,7 +2575,7 @@ printf '[Layout]\nLayoutList=de\n' >"$keymap_dir/kxkbrc"
 printf '#!/bin/sh\nexec true\n' >"$keymap_dir/home/.config/lightxdm/.wayland-session-mywl"
 printf '%s\n' "$((EUID + 2000))" >"$keymap_dir/other-owner"
 keymap_want="=> WARNING: You type the password on TTY1 with the console keymap: console keymap 'us' differs from desktop layout 'de'"
-keymap_want+=" — fix with: sudoedit /etc/vconsole.conf (set the line KEYMAP=de), then restart"
+keymap_want+=" — fix: sudoedit /etc/vconsole.conf (set the line KEYMAP=de), then restart"
 keymap_report=""
 # <warnings>|<console keymap>|<autologin on?>|<owner file>|<options>; the last run updates what the ones before it installed.
 for keymap_case in "1|us|off||--de i3" "1|us|off||--de plasma --no-keyring" "0|de|off||--de i3" \

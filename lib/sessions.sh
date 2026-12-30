@@ -1400,9 +1400,9 @@ check_template_syntax() {
   elif [[ "$first_line" == '#!'* ]] || ! LC_ALL=C grep -Iq '^' -- "$template"; then
     # A shell can run plain text without a shebang. Leave other interpreters and binaries alone.
     return 0
-  elif ! grep -q extglob -- "$template"; then
-    # Extended globs would turn a valid `if !(case ...)` into an error.
-    parser=(bash)
+  elif BASH_ENV="" bash -n -- "$template" >/dev/null 2>&1; then
+    # Extended globs would turn a valid `if !(case ...)` into an error. A sourced file may enable them, so both ways count.
+    return 0
   fi
   # With -n Bash would parse the caller's BASH_ENV too and blame the template for it.
   if ! parse_error="$(BASH_ENV="" "${parser[@]}" -n -- "$template" 2>&1)"; then
