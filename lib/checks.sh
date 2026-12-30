@@ -248,10 +248,12 @@ check_console_keymap() {
       done <"${KBD_MODEL_MAP:-/usr/share/systemd/kbd-model-map}"
     fi
     suggest_keymap="${suggest_keymap:-$desktop_layout}"
-    # localectl refuses a keymap that is not installed; kbd ships none for some layouts (kr), so there is nothing to set.
+    # kbd's de, fr and sg have no keys for letters such as ü and é. Their -latin1 forms do.
+    [[ -z "$(find "$keymaps_dir/" -name "$suggest_keymap-latin1.map*" -print -quit 2>/dev/null)" ]] || suggest_keymap+=-latin1
+    # kbd ships no keymap for some layouts (kr), so there is nothing to set.
     [[ ! -d "$keymaps_dir" || -n "$(find "$keymaps_dir/" -name "$suggest_keymap.map*" -print -quit 2>/dev/null)" ]] || return 0
-    # Without --no-convert, set-keymap also rewrites the X11 keyboard config from kbd-model-map.
-    printf -v km_msg "console keymap '%s' differs from desktop layout '%s' — fix with: sudo localectl --no-convert set-keymap %s" \
+    # Not localectl: even with --no-convert, set-keymap can rewrite a hand-edited 00-keyboard.conf of Xorg.
+    printf -v km_msg "console keymap '%s' differs from desktop layout '%s' — fix with: sudoedit /etc/vconsole.conf (set the line KEYMAP=%s), then restart" \
       "$effective_keymap" "$desktop_layout" "$suggest_keymap"
   fi
   if [[ -n "${1:-}" ]]; then

@@ -104,7 +104,7 @@ None of these options changes a file or needs `sudo`. `--sync-env` is the only o
     - GDM: `${GDM_CUSTOM_CONF:-/etc/gdm/custom.conf}`: `AutomaticLoginEnable=true` or `1` and `AutomaticLogin=` in `[daemon]`.
     - LXDM: `${LXDM_CONF:-/etc/lxdm/lxdm.conf}`: `autologin=` in `[base]`.
     - An enabled manager without a configured session can fall back to `Session=` in `[Desktop]` of a readable, regular, non-symlink `~/.dmrc` you own.
-  - **Console keymap.** `KEYMAP` in `${VCONSOLE_CONF:-/etc/vconsole.conf}` defaults to `us`. A mismatch can prompt `sudo localectl --no-convert set-keymap <map>`. Without a target desktop it compares sources for conflicts. Layout prefixes (`trq` for `tr`), `kbd-model-map` matches (`uk` for `gb`) and recognized Colemak, Dvorak, Neo, Bone, KOY, AdNW and Swiss variants suppress warnings. A missing map in an existing `${KBD_KEYMAPS_DIR:-/usr/share/kbd/keymaps}` suppresses the suggestion. **Check the console layout before entering your password.**
+  - **Console keymap.** `KEYMAP` in `${VCONSOLE_CONF:-/etc/vconsole.conf}` defaults to `us`. A mismatch names the line to set, such as `KEYMAP=de-latin1`. Without a target desktop it compares sources for conflicts. Layout prefixes (`trq` for `tr`), `kbd-model-map` matches (`uk` for `gb`) and recognized Colemak, Dvorak, Neo, Bone, KOY, AdNW and Swiss variants suppress warnings. A missing map in an existing `${KBD_KEYMAPS_DIR:-/usr/share/kbd/keymaps}` suppresses the suggestion. **Check the console layout before entering your password.**
 
     | Desktop | Keyboard layout |
     |---|---|
