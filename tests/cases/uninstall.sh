@@ -2789,10 +2789,11 @@ if [[ "${1:-}" == "-Qq" ]]; then
       ;;
   esac
 elif [[ "${1:-}" == "-T" ]]; then
-  case "${3:-}" in
-    budgie-desktop | i3-wm | nemo) exit 0 ;;
-    *) echo "$3"; exit 127 ;;
-  esac
+  rc=0
+  for name in "${@:3}"; do
+    [[ "$name" == @(budgie-desktop|i3-wm|nemo) ]] || { echo "$name"; rc=127; }
+  done
+  exit $rc
 elif [[ "${1:-}" == "-Qs" ]]; then
   case "${2:-}" in
     *cinnamon* | *nemo* | *i3*)
@@ -2829,10 +2830,11 @@ mkdir -p "$nemo_stub_dir"
 cat >"$nemo_stub_dir/pacman" <<'EOF'
 #!/usr/bin/env bash
 if [[ "${1:-}" == "-T" ]]; then
-  case "${3:-}" in
-    nemo) exit 0 ;;
-    *) echo "$3"; exit 127 ;;
-  esac
+  rc=0
+  for name in "${@:3}"; do
+    [[ "$name" == nemo ]] || { echo "$name"; rc=127; }
+  done
+  exit $rc
 elif [[ "${1:-}" == "-Qs" ]]; then
   case "${2:-}" in
     *cinnamon* | *nemo*)
@@ -2861,6 +2863,29 @@ if [[ $status -eq 0 && "$output" == "unknown" ]]; then
   pass "detect_de returns unknown when only nemo is installed"
 else
   fail "detect_de with only nemo (status=$status, output=$output)"
+fi
+
+# "<exit status>|<names that pacman prints>|<answer>": pacman is asked once, and only 0, or 127 with names, tells what is installed.
+detect_once_case() {
+  local item="" rc="" names="" want="" got="" bin="$TMP_DIR/pacman_once"
+  local all="plasma-desktop gnome-shell xfce4-session lxqt-session lxde-common mate-session-manager cinnamon budgie-desktop i3-wm"
+  mkdir -p "$bin"
+  # shellcheck disable=SC2016  # Expand inside the stand-in.
+  printf '#!/bin/bash\necho "$*" >>"$PACMAN_CALLS"\n[[ -z "$NAMES" ]] || printf "%%s\\n" $NAMES\necho "error: database" >&2\nexit "$RC"\n' >"$bin/pacman"
+  chmod +x "$bin/pacman"
+  for item in "0||plasma gnome xfce lxqt lxde mate cinnamon budgie i3" "127|$all|unknown" "127|${all/ xfce4-session/}|xfce" \
+    "1||unknown" "255|$all|unknown" "255|cinnamon|unknown" "127||unknown"; do
+    IFS='|' read -r rc names want <<<"$item"
+    : >"$bin/calls"
+    got="$(PATH="$bin:$PATH" PACMAN_CALLS="$bin/calls" RC="$rc" NAMES="$names" detect_de 2>&1)" || { echo "[$item]: status $?"; return 1; }
+    [[ "${got//$'\n'/ }" == "$want" && "$(<"$bin/calls")" == "-T -- $all" ]] || { echo "[$item]: $got; calls: $(<"$bin/calls")"; return 1; }
+  done
+  got="$(PATH="$bin/none" detect_de 2>&1)" && [[ "$got" == unknown ]] || { echo "[no pacman]: $got"; return 1; }
+}
+if output="$(detect_once_case)"; then
+  pass "detect_de asks pacman once and finds no desktop without pacman or with a broken database"
+else
+  fail "detect_de with one question (output=$output)"
 fi
 
 # Case 25: copy_dotfiles writes dotfiles to HOME without invoking sudo

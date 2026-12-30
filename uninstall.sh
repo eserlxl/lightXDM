@@ -6,7 +6,7 @@
 set -e
 
 SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+. "$SCRIPT_DIR/lib/common.sh"
 LOGIN_FILE="${LOGIN_FILE:-/etc/pam.d/login}"
 # Every keyring line lightXDM ever appended to the login file; install.sh keeps an identical list.
 readonly LIGHTXDM_KEYRING_LINES=(
@@ -85,27 +85,25 @@ dry_note() {
 
 append_dry_dotfile_json() {
   local dotfile="$1" path="$2" action="$3" rm_new="$4" rm_past="$5" rm_absent="$6" edited_backup="$7"
-  local obj
+  local obj JSON_STRS=()
+  json_strs "$dotfile" "$path" "$action" "$edited_backup"
+  [[ -n "$edited_backup" ]] || JSON_STRS[3]=null
   printf -v obj '{"dotfile": %s, "path": %s, "action": %s, "remove_pending_update": %s, "remove_past_backup": %s, "remove_absent_marker": %s, "edited_backup": %s}' \
-    "$(json_str "$dotfile")" \
-    "$(json_str "$path")" \
-    "$(json_str "$action")" \
-    "$rm_new" \
-    "$rm_past" \
-    "$rm_absent" \
-    "$(json_str_or_null "$edited_backup")"
+    "${JSON_STRS[@]:0:3}" "$rm_new" "$rm_past" "$rm_absent" "${JSON_STRS[3]}"
   DRY_DOTFILE_JSON+=("$obj")
 }
 
 append_dry_shell_hook_json() {
-  local path="$1" status="$2" obj
-  printf -v obj '{"path": %s, "status": %s}' "$(json_str "$path")" "$(json_str "$status")"
+  local path="$1" status="$2" obj JSON_STRS=()
+  json_strs "$path" "$status"
+  printf -v obj '{"path": %s, "status": %s}' "${JSON_STRS[@]}"
   DRY_SHELL_HOOK_JSON+=("$obj")
 }
 
 append_dry_state_file_json() {
-  local name="$1" path="$2" status="$3" obj
-  printf -v obj '{"name": %s, "path": %s, "status": %s}' "$(json_str "$name")" "$(json_str "$path")" "$(json_str "$status")"
+  local name="$1" path="$2" status="$3" obj JSON_STRS=()
+  json_strs "$name" "$path" "$status"
+  printf -v obj '{"name": %s, "path": %s, "status": %s}' "${JSON_STRS[@]}"
   DRY_STATE_FILE_JSON+=("$obj")
 }
 
@@ -149,10 +147,10 @@ path_needs_sudo() {
   return 1
 }
 
-. "$(dirname "${BASH_SOURCE[0]}")/lib/uninstall-home.sh"
-. "$(dirname "${BASH_SOURCE[0]}")/lib/uninstall-pam.sh"
-. "$(dirname "${BASH_SOURCE[0]}")/lib/uninstall-display-managers.sh"
-. "$(dirname "${BASH_SOURCE[0]}")/lib/uninstall-preview.sh"
+. "$SCRIPT_DIR/lib/uninstall-home.sh"
+. "$SCRIPT_DIR/lib/uninstall-pam.sh"
+. "$SCRIPT_DIR/lib/uninstall-display-managers.sh"
+. "$SCRIPT_DIR/lib/uninstall-preview.sh"
 
 # Return 0 if $1 is a regular file matching a lightXDM Polkit rule, 1 if absent/symlink/non-regular/foreign,
 # or 2 if a regular file cannot be read or hashed.

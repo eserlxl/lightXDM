@@ -6638,8 +6638,13 @@ printf '#!/usr/bin/env bash\nexit 0\n' >"$gpg_auto_bin/pinentry-gnome3"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$gpg_auto_bin/pinentry-qt"
 cat >"$gpg_auto_bin/pacman" <<'EOF'
 #!/usr/bin/env bash
-if [[ "${1:-}" == "-T" && $# -eq 3 && "$3" == "${FAKE_PACMAN_PKG:-}" ]]; then
-  exit 0
+if [[ "${1:-}" == "-T" ]]; then
+  # Like pacman, name each package that is not there.
+  rc=0
+  for name in "${@:3}"; do
+    [[ "$name" == "${FAKE_PACMAN_PKG:-}" ]] || { echo "$name"; rc=127; }
+  done
+  exit $rc
 fi
 exit 1
 EOF
@@ -6827,8 +6832,13 @@ gpg_auto_builtin_conflict_case() (
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/pinentry-qt" || return 1
   cat >"$bin/pacman" <<'EOF' || return 1
 #!/usr/bin/env bash
-if [[ "${1:-}" == "-T" && $# -eq 3 && "$3" == "${FAKE_PACMAN_PKG:-}" ]]; then
-  exit 0
+if [[ "${1:-}" == "-T" ]]; then
+  # Like pacman, name each package that is not there.
+  rc=0
+  for name in "${@:3}"; do
+    [[ "$name" == "${FAKE_PACMAN_PKG:-}" ]] || { echo "$name"; rc=127; }
+  done
+  exit $rc
 fi
 exit 1
 EOF
@@ -6915,8 +6925,13 @@ gpg_auto_symlinked_login_file_case() (
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bin/pinentry-qt" || return 1
   cat >"$bin/pacman" <<'EOF' || return 1
 #!/usr/bin/env bash
-if [[ "${1:-}" == "-T" && $# -eq 3 && "$3" == "${FAKE_PACMAN_PKG:-}" ]]; then
-  exit 0
+if [[ "${1:-}" == "-T" ]]; then
+  # Like pacman, name each package that is not there.
+  rc=0
+  for name in "${@:3}"; do
+    [[ "$name" == "${FAKE_PACMAN_PKG:-}" ]] || { echo "$name"; rc=127; }
+  done
+  exit $rc
 fi
 exit 1
 EOF

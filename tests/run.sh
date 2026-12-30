@@ -222,8 +222,13 @@ exit 99
 EOF
 cat >"$onb_case/bin/pacman" <<'EOF'
 #!/bin/bash
-if [[ "${1:-}" == "-T" && $# -eq 3 && " ${ONB_PKGS:-} " == *" $3 "* ]]; then
-  exit 0
+if [[ "${1:-}" == "-T" ]]; then
+  # Like pacman, name each package that is not there.
+  rc=0
+  for name in "${@:3}"; do
+    [[ " ${ONB_PKGS:-} " == *" $name "* ]] || { echo "$name"; rc=127; }
+  done
+  exit $rc
 fi
 exit 1
 EOF

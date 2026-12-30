@@ -40,7 +40,12 @@ case "${1:-}" in
     ;;
 esac
 EOF
-chmod +x "$status_cmd_dir/bin/sudo" "$status_cmd_dir/bin/systemctl"
+cat >"$status_cmd_dir/bin/dirname" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${STATUS_DIRNAME_LOG:-/dev/null}"
+exec /usr/bin/dirname "$@"
+EOF
+chmod +x "$status_cmd_dir/bin/sudo" "$status_cmd_dir/bin/systemctl" "$status_cmd_dir/bin/dirname"
 
 # 1) Fresh / uninstalled state.
 printf '%s\n' '#%PAM-1.0' 'auth       include      system-local-login' 'session    include      system-local-login' >"$status_cmd_dir/fresh_login"
@@ -52,6 +57,7 @@ status_fresh_out="$(
     USER=statususer \
     PATH="$status_cmd_dir/bin:$STUB_BIN:$PATH" \
     STATUS_SUDO_LOG="$status_sudo_log" \
+    STATUS_DIRNAME_LOG="$status_cmd_dir/dirname.log" \
     LOGIN_FILE="$status_cmd_dir/fresh_login" \
     GNOME_SESSION_TYPE_DEST="$status_cmd_dir/missing-gnome.conf" \
     PAM_KEYRING_STATE="$status_cmd_dir/missing-pam-keyring" \
@@ -81,6 +87,9 @@ if [[ $status_fresh_rc -ne 0 || -s "$status_sudo_log" ||
   "$status_fresh_out" == *"Reproduce with:"* ]]; then
   status_cmd_report+=" [fresh: rc=$status_fresh_rc, sudo=$(cat "$status_sudo_log"), home=[$(ls -A "$status_cmd_dir/fresh_home")], out=$status_fresh_out]"
 fi
+# Each script asks dirname once, for its own folder; set_parent_dir answers the rest without a process.
+[[ "$(cat "$status_cmd_dir/dirname.log")" == "-- $REPO_ROOT/install.sh"$'\n'"-- $REPO_ROOT/enable-autologin.sh" ]] ||
+  status_cmd_report+=" [dirname: $(cat "$status_cmd_dir/dirname.log")]"
 
 # 1b) A symlinked ~/.config is never traversed, so the markers inside its target leave pause and journal unknown.
 mkdir -p "$status_cmd_dir/sym_cfg_home" "$status_cmd_dir/sym_cfg_target/lightxdm"
@@ -2701,6 +2710,37 @@ expected = "a\\b\"c\nd\re\tf\bg\fh\x07ü"
 assert val == expected, f"got {val!r} expected {expected!r}"
 ' 2>/dev/null; then
   js_report+=" [json_escape mismatch: $weird_json]"
+fi
+
+# The commands people run most find each parent folder without a program: each script starts dirname once, to find itself.
+dirname_count_case() {
+  local item="" script="" want="" got="" bin="$js_dir/dirname_bin" log="$js_dir/dirname.log"
+  local -a argv=()
+  mkdir -p "$bin" "$js_dir/dirname_home"
+  # shellcheck disable=SC2016  # Expand inside the stand-in.
+  printf '#!/bin/bash\necho "$*" >>"$DIRNAME_LOG"\nexec %q "$@"\n' "$(type -P dirname)" >"$bin/dirname"
+  printf '#!/bin/bash\nexit 1\n' >"$bin/loginctl"
+  cp "$bin/loginctl" "$bin/busctl"
+  chmod +x "$bin/"{dirname,loginctl,busctl}
+  # Each of the others except --verify-session runs enable-autologin.sh --status too.
+  for item in "2|install.sh --status --json" "2|install.sh --doctor --json" "2|install.sh --preflight --json" \
+    "1|install.sh --verify-session" "2|uninstall.sh --dry-run --json" "1|enable-autologin.sh --status"; do
+    IFS='|' read -r want script <<<"$item"
+    read -r -a argv <<<"$script"
+    : >"$log"
+    env -u XDG_SESSION_ID HOME="$js_dir/dirname_home" XDG_STATE_HOME="$js_dir/dirname_home/.local/state" PATH="$bin:$js_dir/bin:$STUB_BIN:$PATH" \
+      DIRNAME_LOG="$log" PKCHECK_BIN=/nonexistent LOGIN_FILE="$js_dir/empty_etc/none/login" PAM_KEYRING_STATE="$js_dir/empty_etc/pam-keyring" \
+      GNOME_SESSION_TYPE_DEST="$js_dir/empty_etc/gnome-session-type.conf" DM_STATE_FILE="$js_dir/empty_etc/disabled-display-managers" \
+      AUTOLOGIN_DROPIN_DIR="$js_dir/empty_getty" OVERRIDE_DIR="$js_dir/empty_getty" \
+      bash "$REPO_ROOT/${argv[0]}" "${argv[@]:1}" >/dev/null 2>&1 || true
+    got="$(wc -l <"$log")"
+    [[ "$got" == "$want" ]] || { echo "$script: $got times, want $want: $(sort "$log" | uniq -c)"; return 1; }
+  done
+}
+if output="$(dirname_count_case)"; then
+  pass "--status, --doctor, --preflight, --verify-session and the uninstall preview start dirname once for each script"
+else
+  fail "programs started for parent folders ($output)"
 fi
 
 # 2) Minimal empty state in both --status --json and --json --status orders

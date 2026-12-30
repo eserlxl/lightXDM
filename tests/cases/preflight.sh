@@ -3573,10 +3573,17 @@ pf_dm_session_case() (
 
   cat >"$bin/pacman" <<'EOF'
 #!/bin/sh
-if [ "${1:-}" = "-T" ] && [ -n "${PREFLIGHT_PKGS:-}" ]; then
-  case " ${PREFLIGHT_PKGS} " in
-    *" ${3:-} "*) exit 0 ;;
-  esac
+if [ "${1:-}" = "-T" ]; then
+  # Like pacman, name each package that is not there.
+  rc=0
+  shift 2
+  for name in "$@"; do
+    case " ${PREFLIGHT_PKGS:-} " in
+      *" $name "*) ;;
+      *) echo "$name"; rc=127 ;;
+    esac
+  done
+  exit $rc
 fi
 exit 1
 EOF
@@ -3881,10 +3888,17 @@ pf_install_pending_case() (
 
   cat >"$bin/pacman" <<'EOF'
 #!/bin/sh
-if [ "${1:-}" = "-T" ] && [ -n "${PREFLIGHT_PKGS:-}" ]; then
-  case " ${PREFLIGHT_PKGS} " in
-    *" ${3:-} "*) exit 0 ;;
-  esac
+if [ "${1:-}" = "-T" ]; then
+  # Like pacman, name each package that is not there.
+  rc=0
+  shift 2
+  for name in "$@"; do
+    case " ${PREFLIGHT_PKGS:-} " in
+      *" $name "*) ;;
+      *) echo "$name"; rc=127 ;;
+    esac
+  done
+  exit $rc
 fi
 exit 1
 EOF

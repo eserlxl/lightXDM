@@ -1607,12 +1607,13 @@ multi_detect_bin="$TMP_DIR/pacman_multi_detect"
 mkdir -p "$multi_detect_bin"
 cat >"$multi_detect_bin/pacman" <<'EOF'
 #!/usr/bin/env bash
-if [[ "${1:-}" == "-T" && $# -eq 3 ]]; then
-  case "$3" in
-    xfce4-session | i3-wm)
-      exit 0
-      ;;
-  esac
+if [[ "${1:-}" == "-T" ]]; then
+  # Like pacman, name each package that is not there.
+  rc=0
+  for name in "${@:3}"; do
+    [[ "$name" == @(xfce4-session|i3-wm) ]] || { echo "$name"; rc=127; }
+  done
+  exit $rc
 fi
 exit 1
 EOF

@@ -629,48 +629,48 @@ preview_uninstall() {
   local owner_json=null
   [[ "$MACHINE_OWNER_UID" =~ ^[1-9][0-9]*$ ]] && owner_json="$MACHINE_OWNER_UID"
   printf '  "machine_owner_uid": %s,\n' "$owner_json"
-  printf '  "target_home": %s,\n' "$(json_str_or_null "$target_home_val")"
-  printf '  "login_file": %s,\n' "$(json_str "$LOGIN_FILE")"
+  json_printf_or_null '  "target_home": %s,\n' "$target_home_val"
+  json_printf '  "login_file": %s,\n' "$LOGIN_FILE"
   printf '  "needs_root": %s,\n' "$DRY_NEEDS_ROOT"
   printf '  "pam": {\n'
-  printf '    "status": %s,\n' "$(json_str "$pam_status")"
-  printf '    "backup_file": %s,\n' "$(json_str "$backup_file")"
+  json_printf '    "status": %s,\n' "$pam_status"
+  json_printf '    "backup_file": %s,\n' "$backup_file"
   printf '    "gnome_lines_to_remove": %d,\n' "$gnome_hits"
   printf '    "lightxdm_lines_to_remove": %d,\n' "$((gnome_hits + keyring_hits))"
   printf '    "keep_backup": %s,\n' "$pam_keep_backup"
   printf '    "residual_keyring_warning": %s\n' "$pam_residual_warning"
   printf '  },\n'
   printf '  "gnome_session_type": {\n'
-  printf '    "path": %s,\n' "$(json_str "$GNOME_SESSION_TYPE_DEST")"
-  printf '    "status": %s\n' "$(json_str "$gnome_session_status")"
+  json_printf '    "path": %s,\n' "$GNOME_SESSION_TYPE_DEST"
+  json_printf '    "status": %s\n' "$gnome_session_status"
   printf '  },\n'
   printf '  "pam_keyring_state": {\n'
-  printf '    "path": %s,\n' "$(json_str "$PAM_KEYRING_STATE")"
-  printf '    "status": %s\n' "$(json_str "$pam_keyring_status")"
+  json_printf '    "path": %s,\n' "$PAM_KEYRING_STATE"
+  json_printf '    "status": %s\n' "$pam_keyring_status"
   printf '  },\n'
   printf '  "pam_login_base_state": {\n'
-  printf '    "path": %s,\n' "$(json_str "$PAM_LOGIN_BASE_STATE")"
-  printf '    "status": %s\n' "$(json_str "$pam_login_base_status")"
+  json_printf '    "path": %s,\n' "$PAM_LOGIN_BASE_STATE"
+  json_printf '    "status": %s\n' "$pam_login_base_status"
   printf '  },\n'
   printf '  "polkit": {\n'
-  printf '    "path": %s,\n' "$(json_str "$POLKIT_RULE")"
-  printf '    "status": %s,\n' "$(json_str "$polkit_status")"
-  printf '    "edited_backup": %s\n' "$(json_str_or_null "$polkit_edited_backup")"
+  json_printf '    "path": %s,\n' "$POLKIT_RULE"
+  json_printf '    "status": %s,\n' "$polkit_status"
+  json_printf_or_null '    "edited_backup": %s\n' "$polkit_edited_backup"
   printf '  },\n'
   printf '  "autologin": {\n'
-  printf '    "override_dir": %s,\n' "$(json_str "$override_dir")"
-  printf '    "status": %s,\n' "$(json_str "$autologin_status")"
+  json_printf '    "override_dir": %s,\n' "$override_dir"
+  json_printf '    "status": %s,\n' "$autologin_status"
   printf '    "remove_files": '
   print_json_string_array "${autologin_remove_files[@]}"
   printf ',\n'
   printf '    "keep_files": '
   print_json_string_array "${autologin_keep_files[@]}"
   printf ',\n'
-  printf '    "recommended_command": %s\n' "$(json_str_or_null "$autologin_recommended_cmd")"
+  json_printf_or_null '    "recommended_command": %s\n' "$autologin_recommended_cmd"
   printf '  },\n'
   printf '  "display_managers": {\n'
-  printf '    "state_file": %s,\n' "$(json_str "$DM_STATE_FILE")"
-  printf '    "status": %s,\n' "$(json_str "$dm_status")"
+  json_printf '    "state_file": %s,\n' "$DM_STATE_FILE"
+  json_printf '    "status": %s,\n' "$dm_status"
   printf '    "reenable": '
   print_json_string_array "${dm_reenable[@]}"
   printf ',\n'
@@ -693,8 +693,8 @@ preview_uninstall() {
   done
   printf '\n  ],\n'
   printf '  "state_files": {\n'
-  printf '    "dir": %s,\n' "$(json_str_or_null "$state_dir_val")"
-  printf '    "status": %s,\n' "$(json_str "$state_status_val")"
+  json_printf_or_null '    "dir": %s,\n' "$state_dir_val"
+  json_printf '    "status": %s,\n' "$state_status_val"
   printf '    "remove_dir_if_empty": %s,\n' "$DRY_STATE_DIR_REMOVE"
   printf '    "files": ['
   for ((idx = 0; idx < ${#DRY_STATE_FILE_JSON[@]}; idx++)); do

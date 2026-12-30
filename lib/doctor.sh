@@ -95,8 +95,7 @@ print_diag_checks_json() {
   local count=0 comma=""
   printf '  "checks": [\n'
   while [[ $# -ge 3 ]]; do
-    printf '%s    {"name": %s, "status": %s, "detail": %s}' \
-      "$comma" "$(json_str "$1")" "$(json_str "$2")" "$(json_str "$3")"
+    json_printf "$comma"'    {"name": %s, "status": %s, "detail": %s}' "$1" "$2" "$3"
     comma=$',\n'
     shift 3
     count=$((count + 1))
@@ -1606,7 +1605,7 @@ keyring_off_remedy() {
 }
 
 doctor_check_pam() {
-  local pam_record="" pam_mismatch=0 builtin_backend=""
+  local pam_record="" pam_record_dir pam_mismatch=0 builtin_backend=""
   # The owner decides about the lines in the shared login file: a second account's own --no-keyring still says that it misses
   # none, but a row about lines that are there names their repair, not their removal.
   # So does the row in an unfinished switch that run_doctor judges by its new desktop: that install added the lines.
@@ -1620,6 +1619,7 @@ doctor_check_pam() {
     second=1 own_backend="${de:+${builtin_backend:-$saved_keyring}}" builtin_backend="" lines_for="the owner's keyring"
     local saved_keyring="" home_wait="" fix_de_arg="" DIAG_UNFINISHED_DE=""
   fi
+  set_parent_dir pam_record_dir "$PAM_KEYRING_STATE"
   if pam_record="$(read_pam_state_file "$PAM_KEYRING_STATE" 1 2>/dev/null)"; then
     case "$pam_record" in
       gnome | kwallet)
@@ -1644,7 +1644,7 @@ doctor_check_pam() {
         warnings=$((warnings + 1))
         ;;
     esac
-  elif [[ -L "$(dirname -- "$PAM_KEYRING_STATE")" || -L "$PAM_KEYRING_STATE" ]]; then
+  elif [[ -L "$pam_record_dir" || -L "$PAM_KEYRING_STATE" ]]; then
     printf -v diag_msg '%s or its directory is a symlink; lightXDM ignores symlinks' "$PAM_KEYRING_STATE"
     diag_record_check "$json_mode" "PAM keyring state" "fail" "$diag_msg"
     issues=$((issues + 1))
@@ -2145,7 +2145,7 @@ run_doctor() {
   local dm_unit_what="" dm_unit_fix="" dm_unmask="" dm_wait="" dm_record_blocks=0
   if command -v systemctl >/dev/null 2>&1; then
     local enabled_dms=() dm_unit dm_state_content dm_state_unreadable=0 dm_state_bad="" dm_state_dir=""
-    dm_state_dir="$(dirname -- "$DM_STATE_FILE")"
+    set_parent_dir dm_state_dir "$DM_STATE_FILE"
     mapfile -t enabled_dms < <(detect_enabled_dms)
     if [[ -L "$dm_state_dir" || -L "$DM_STATE_FILE" ]]; then
       dm_state_bad="$DM_STATE_FILE or its directory is a symlink; lightXDM ignores symlinks"
@@ -2308,11 +2308,11 @@ run_doctor() {
       printf '{\n'
       printf '  "mode": "doctor",\n'
       printf '  "healthy": %s,\n' "$healthy_bool"
-      printf '  "status": %s,\n' "$(json_str "$doc_status")"
+      json_printf '  "status": %s,\n' "$doc_status"
       printf '  "issues": %d,\n' "$issues"
       printf '  "warnings": %d,\n' "$warnings"
-      printf '  "de": %s,\n' "$(json_str_or_null "$de")"
-      printf '  "summary": %s,\n' "$(json_str "$summary_msg")"
+      json_printf_or_null '  "de": %s,\n' "$de"
+      json_printf '  "summary": %s,\n' "$summary_msg"
       if [[ ${#_DIAG_CHECKS[@]} -gt 0 ]]; then
         print_diag_checks_json "${_DIAG_CHECKS[@]}"
       else

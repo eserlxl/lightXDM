@@ -27,6 +27,16 @@ if [[ -d "${SYSTEMD_RUN_DIR:-/run/systemd/system}" ]] && system_is_offline; then
   export SYSTEMD_OFFLINE=1
 fi
 
+# Set the variable named $1 to the parent folder of path $2: the answer of dirname, without starting a program.
+set_parent_dir() {
+  local _spd_path="$2"
+  while [[ "$_spd_path" == ?*/ ]]; do _spd_path="${_spd_path%/}"; done
+  [[ "$_spd_path" == */* ]] || _spd_path=./
+  _spd_path="${_spd_path%/*}"
+  while [[ "$_spd_path" == ?*/ ]]; do _spd_path="${_spd_path%/}"; done
+  printf -v "$1" '%s' "${_spd_path:-/}"
+}
+
 # Succeed when LINK resolves, through symlinks and directories only root can change, to a directory owned
 # by uid WANT_UID (or any readable owner when WANT_UID is "any"): the directory above the resolved one,
 # each directory holding a symlink met on the way, and each directory a '..' on the way returns to (the
@@ -442,7 +452,8 @@ autologin_account_problem() {
   return 0
 }
 
-# Escape $1 for a double-quoted JSON string value (without surrounding quotes).
+# Set JSON_ESCAPED to $1 escaped for a double-quoted JSON string value (without surrounding quotes). A variable, because
+# a command substitution would start a process for every value of a report.
 json_escape() {
   local s="$1" out="" i ch code LC_ALL=C
   s="${s//\\/\\\\}"
@@ -461,14 +472,43 @@ json_escape() {
       fi
       out+="$ch"
     done
-    printf '%s' "$out"
-    return 0
+    s="$out"
   fi
-  printf '%s' "$s"
+  JSON_ESCAPED="$s"
 }
 
 json_str() {
-  printf '"%s"' "$(json_escape "$1")"
+  local JSON_ESCAPED=""
+  json_escape "$1"
+  printf '"%s"' "$JSON_ESCAPED"
+}
+
+# Set the array JSON_STRS to the arguments as JSON strings.
+json_strs() {
+  local JSON_ESCAPED="" item
+  JSON_STRS=()
+  for item in "$@"; do
+    json_escape "$item"
+    JSON_STRS+=("\"$JSON_ESCAPED\"")
+  done
+}
+
+# printf with the format $1 and the other arguments as JSON strings.
+json_printf() {
+  local JSON_STRS=()
+  json_strs "${@:2}"
+  # shellcheck disable=SC2059  # the caller's format
+  printf "$1" "${JSON_STRS[@]}"
+}
+
+# The same for one value, which is null when it is empty.
+json_printf_or_null() {
+  if [[ -n "$2" ]]; then
+    json_printf "$1" "$2"
+  else
+    # shellcheck disable=SC2059  # the caller's format
+    printf "$1" null
+  fi
 }
 
 # Callers pass an empty string for JSON null.
@@ -612,7 +652,7 @@ pacnew_rollback_prev_copies() {
 # Print the visible type error for a state file whose links are checked separately.
 state_file_type_problem() {
   local file="$1" dir
-  dir="$(dirname -- "$file")"
+  set_parent_dir dir "$file"
   if [[ -e "$dir" && ! -d "$dir" ]]; then
     printf '%s is not a directory\n' "$dir"
   elif [[ ! -L "$file" && -e "$file" && ! -f "$file" ]]; then

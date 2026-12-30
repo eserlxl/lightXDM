@@ -40,7 +40,7 @@ machine_login_is_fresh() {
       fi
     fi
   done
-  login_dir="$(dirname -- "$LOGIN_FILE")"
+  set_parent_dir login_dir "$LOGIN_FILE"
   if [[ -r "$login_dir" && -x "$login_dir" ]]; then
     for file in "${LOGIN_FILE}".lightxde.bak.*; do
       [[ ! -e "$file" && ! -L "$file" ]] || return 1

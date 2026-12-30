@@ -61,9 +61,9 @@ inspect_login_keyring() {
   elif [[ ! -e "$LOGIN_FILE" ]]; then
     local resolved probe
     resolved="$(readlink -m -- "$LOGIN_FILE" 2>/dev/null || printf '%s\n' "$LOGIN_FILE")"
-    probe="$(dirname -- "$resolved")"
+    set_parent_dir probe "$resolved"
     while [[ "$probe" != "/" && "$probe" != "." && ! -e "$probe" && ! -L "$probe" ]]; do
-      probe="$(dirname -- "$probe")"
+      set_parent_dir probe "$probe"
     done
     if [[ -d "$probe" && ! -x "$probe" ]]; then
       LOGIN_KEYRING_STATE="null"

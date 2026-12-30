@@ -7,23 +7,24 @@
 pam_resolve_probe_dir() {
   local resolved probe
   resolved="$(readlink -m -- "$1" 2>/dev/null || printf '%s\n' "$1")"
-  probe="$(dirname -- "$resolved")"
+  set_parent_dir probe "$resolved"
   while [[ "$probe" != "/" && "$probe" != "." && ! -e "$probe" && ! -L "$probe" ]]; do
-    probe="$(dirname -- "$probe")"
+    set_parent_dir probe "$probe"
   done
   printf '%s\n' "$probe"
 }
 
 # True when inspecting $1 ($2 == 1 for strict state files, $2 == 2 for PAM backups allowing symlinked parent dirs) cannot be settled without sudo.
 pam_path_needs_sudo() {
-  local file="$1" no_symlink="${2:-0}" dir probe=""
-  dir="$(dirname -- "$file")"
+  local file="$1" no_symlink="${2:-0}" dir parent probe=""
+  set_parent_dir dir "$file"
+  set_parent_dir parent "$dir"
   if [[ ( $no_symlink -eq 1 && ( -L "$dir" || -L "$file" ) ) || ( $no_symlink -eq 2 && -L "$file" ) ]]; then
     return 1
   fi
   if [[ ( -e "$file" && ! -f "$file" ) || ( -e "$dir" && ! -d "$dir" ) ]] ||
     [[ -f "$file" && -r "$file" ]] ||
-    [[ ! -e "$dir" && ! -L "$dir" && -x "$(dirname -- "$dir")" ]]; then
+    [[ ! -e "$dir" && ! -L "$dir" && -x "$parent" ]]; then
     return 1
   fi
   if [[ -d "$dir" && -x "$dir" && ! -e "$file" ]]; then
@@ -85,7 +86,7 @@ inspect_login_pam_path() {
     return 0
   fi
 
-  login_dir="$(dirname -- "$LOGIN_FILE")"
+  set_parent_dir login_dir "$LOGIN_FILE"
   if [[ -e "$probe" && ! -d "$probe" ]]; then
     LOGIN_PATH_STATE="invalid"
     LOGIN_PATH_REASON="$login_dir is not a directory"
@@ -343,7 +344,7 @@ pam_passwordless_auth_before_keyring() (
 # Print regular non-symlink PAM backup or state file $1; use sudo only during a real run ($2 == 0).
 read_pam_state_file() {
   local file="$1" preview="${2:-0}" dir
-  dir="$(dirname -- "$file")"
+  set_parent_dir dir "$file"
   if [[ -L "$dir" || -L "$file" ]]; then
     return 1
   fi
@@ -456,7 +457,7 @@ legacy_pam_backup_candidate() {
     log "ERROR: Could not inspect $LOGIN_FILE for lightXDM keyring lines."
     return 1
   fi
-  login_dir="$(dirname -- "$LOGIN_FILE")"
+  set_parent_dir login_dir "$LOGIN_FILE"
   local candidates=()
   if [[ -r "$login_dir" && -x "$login_dir" ]]; then
     for old_backup in "${LOGIN_FILE}".lightxde.bak.*; do

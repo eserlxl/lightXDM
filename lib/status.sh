@@ -127,7 +127,7 @@ inspect_gnome_pam_status() {
   GNOME_PAM_STATUS_ID="not-configured"
   GNOME_PAM_STATUS_MSG="not configured"
 
-  gnome_dest_dir="$(dirname -- "$GNOME_SESSION_TYPE_DEST")"
+  set_parent_dir gnome_dest_dir "$GNOME_SESSION_TYPE_DEST"
   if [[ -L "$gnome_dest_dir" || -L "$GNOME_SESSION_TYPE_DEST" ]]; then
     GNOME_PAM_STATUS_ID="symlink-ignored"
     GNOME_PAM_STATUS_MSG="symlink ignored ($GNOME_SESSION_TYPE_DEST)"
@@ -989,9 +989,9 @@ status_print_json() {
   printf '{\n'
   printf '  "mode": "status",\n'
   printf '  "install_choices": {\n'
-  printf '    "file": %s,\n' "$(json_str "$choices_file")"
-  printf '    "state": %s,\n' "$(json_str "$choices_kind")"
-  printf '    "de": %s,\n' "$(json_str_or_null "$de")"
+  json_printf '    "file": %s,\n' "$choices_file"
+  json_printf '    "state": %s,\n' "$choices_kind"
+  json_printf_or_null '    "de": %s,\n' "$de"
   printf '    "no_packages": %s,\n' "$no_pkg_json"
   if [[ ${#reproduce_args[@]} -gt 0 ]]; then
     printf '    "reproduce_args": ['
@@ -1020,15 +1020,15 @@ status_print_json() {
   printf '  },\n'
 
   printf '  "session_template": {\n'
-  printf '    "de": %s,\n' "$(json_str_or_null "$de")"
-  printf '    "source": %s,\n' "$(json_str_or_null "$template_source")"
-  printf '    "path": %s,\n' "$(json_str_or_null "$template")"
-  printf '    "dotfile": %s\n' "$(json_str_or_null "$session_dotfile")"
+  json_printf_or_null '    "de": %s,\n' "$de"
+  json_printf_or_null '    "source": %s,\n' "$template_source"
+  json_printf_or_null '    "path": %s,\n' "$template"
+  json_printf_or_null '    "dotfile": %s\n' "$session_dotfile"
   printf '  },\n'
 
   printf '  "tty1": {\n'
-  printf '    "launcher_type": %s,\n' "$(json_str "$launcher_type")"
-  printf '    "launcher_path": %s,\n' "$(json_str_or_null "$launcher_path")"
+  json_printf '    "launcher_type": %s,\n' "$launcher_type"
+  json_printf_or_null '    "launcher_path": %s,\n' "$launcher_path"
   printf '    "autostart_paused": %s,\n' "$autostart_json"
   printf '    "autostart_skipped_this_boot": %s,\n' "$kernel_skip_json"
   printf '    "session_journal": %s,\n' "$journal_json"
@@ -1041,13 +1041,13 @@ status_print_json() {
   printf '  },\n'
 
   printf '  "shell_hook": {\n'
-  printf '    "login_shell": %s,\n' "$(json_str_or_null "$SHELL_HOOK_STATUS_LOGIN_SHELL")"
-  printf '    "kind": %s,\n' "$(json_str "$SHELL_HOOK_STATUS_KIND")"
-  printf '    "path": %s,\n' "$(json_str_or_null "$SHELL_HOOK_STATUS_PATH")"
-  printf '    "display_path": %s,\n' "$(json_str_or_null "$SHELL_HOOK_STATUS_DISPLAY")"
-  printf '    "state": %s' "$(json_str "$SHELL_HOOK_STATUS_STATE")"
+  json_printf_or_null '    "login_shell": %s,\n' "$SHELL_HOOK_STATUS_LOGIN_SHELL"
+  json_printf '    "kind": %s,\n' "$SHELL_HOOK_STATUS_KIND"
+  json_printf_or_null '    "path": %s,\n' "$SHELL_HOOK_STATUS_PATH"
+  json_printf_or_null '    "display_path": %s,\n' "$SHELL_HOOK_STATUS_DISPLAY"
+  json_printf '    "state": %s' "$SHELL_HOOK_STATUS_STATE"
   if [[ "$SHELL_HOOK_STATUS_STATE" == unseen-zdotdir ]]; then
-    printf ',\n    "detail": %s' "$(json_str "$zdotdir_note")"
+    json_printf ',\n    "detail": %s' "$zdotdir_note"
   fi
   printf '\n'
   printf '  },\n'
@@ -1058,59 +1058,61 @@ status_print_json() {
     inspect_dotfile_status "${dotfile_targets[$idx]}" "${dotfile_sources[$idx]}"
     [[ $idx -gt 0 ]] && printf ',\n'
     printf '    {\n'
-    printf '      "path": %s,\n' "$(json_str "${dotfile_targets[$idx]}")"
-    printf '      "state": %s,\n' "$(json_str "$DOTFILE_STATUS_STATE")"
-    printf '      "symlink_target": %s,\n' "$(json_str_or_null "$DOTFILE_STATUS_SYMLINK_TARGET")"
-    printf '      "pending_update": %s,\n' "$(json_str_or_null "$DOTFILE_STATUS_PENDING_UPDATE")"
-    printf '      "backup": %s\n' "$(json_str_or_null "$DOTFILE_STATUS_BACKUP")"
+    json_printf '      "path": %s,\n' "${dotfile_targets[$idx]}"
+    json_printf '      "state": %s,\n' "$DOTFILE_STATUS_STATE"
+    json_printf_or_null '      "symlink_target": %s,\n' "$DOTFILE_STATUS_SYMLINK_TARGET"
+    json_printf_or_null '      "pending_update": %s,\n' "$DOTFILE_STATUS_PENDING_UPDATE"
+    json_printf_or_null '      "backup": %s\n' "$DOTFILE_STATUS_BACKUP"
     printf '    }'
   done
   printf '\n  ],\n'
 
   printf '  "pam": {\n'
-  printf '    "login_file": %s,\n' "$(json_str "$LOGIN_FILE")"
-  printf '    "keyring_record_file": %s,\n' "$(json_str "$PAM_KEYRING_STATE")"
-  printf '    "keyring_record": %s,\n' "$(json_str "$pam_record_kind")"
+  json_printf '    "login_file": %s,\n' "$LOGIN_FILE"
+  json_printf '    "keyring_record_file": %s,\n' "$PAM_KEYRING_STATE"
+  json_printf '    "keyring_record": %s,\n' "$pam_record_kind"
   if [[ "$pam_record_kind" == invalid ]]; then
-    printf '    "keyring_record_raw": %s,\n' "$(json_str "$pam_record_raw")"
+    json_printf '    "keyring_record_raw": %s,\n' "$pam_record_raw"
   else
     printf '    "keyring_record_raw": null,\n'
   fi
   if [[ "$pam_record_kind" == not-regular ]]; then
-    printf '    "keyring_record_detail": %s,\n' "$(json_str "$pam_record_state")"
+    json_printf '    "keyring_record_detail": %s,\n' "$pam_record_state"
   fi
-  printf '    "keyring_status": %s,\n' "$(json_str "$keyring_status_id")"
-  printf '    "gnome_session_type_file": %s,\n' "$(json_str "$GNOME_SESSION_TYPE_DEST")"
-  printf '    "gnome_session_type": %s,\n' "$(json_str "$gnome_status_id")"
+  json_printf '    "keyring_status": %s,\n' "$keyring_status_id"
+  json_printf '    "gnome_session_type_file": %s,\n' "$GNOME_SESSION_TYPE_DEST"
+  json_printf '    "gnome_session_type": %s,\n' "$gnome_status_id"
   printf '    "pacnew_waiting": %s,\n' "$pacnew_json"
   printf '    "pacnew_package_replaced": %s,\n' "$pacnew_replaced_json"
-  printf '    "pre_pacnew_backup": {"path": %s, "state": %s, "kept_previous": %s}\n' \
-    "$(json_str "${LOGIN_FILE}.lightxdm-pre-pacnew")" "$(json_str "$pam_rollback_state")" "$(json_string_array "${pam_rollback_prev[@]}")"
+  json_printf '    "pre_pacnew_backup": {"path": %s, "state": %s, "kept_previous": ' \
+    "${LOGIN_FILE}.lightxdm-pre-pacnew" "$pam_rollback_state"
+  json_string_array "${pam_rollback_prev[@]}"
+  printf '}\n'
   printf '  },\n'
 
-  printf '  "getty_tty1_state": %s,\n' "$(json_str "$getty_state")"
+  json_printf '  "getty_tty1_state": %s,\n' "$getty_state"
 
   printf '  "disabled_display_managers": {\n'
-  printf '    "state_file": %s,\n' "$(json_str "$DM_STATE_FILE")"
-  printf '    "state": %s,\n' "$(json_str "$dm_mode")"
+  json_printf '    "state_file": %s,\n' "$DM_STATE_FILE"
+  json_printf '    "state": %s,\n' "$dm_mode"
   if [[ "$dm_mode" == not-regular ]]; then
-    printf '    "detail": %s,\n' "$(json_str "$dm_invalid_note")"
+    json_printf '    "detail": %s,\n' "$dm_invalid_note"
   fi
   printf '    "units": ['
   for ((idx = 0; idx < ${#dm_units[@]}; idx++)); do
     [[ $idx -gt 0 ]] && printf ', '
-    printf '{"unit": %s, "state": %s}' "$(json_str "${dm_units[$idx]}")" "$(json_str "${dm_unit_states[$idx]}")"
+    json_printf '{"unit": %s, "state": %s}' "${dm_units[$idx]}" "${dm_unit_states[$idx]}"
   done
   printf '],\n'
   printf '    "invalid_unit": %s,\n' "$dm_invalid_json"
-  printf '    "moved_unit": %s\n' "$(json_str_or_null "$dm_moved_unit")"
+  json_printf_or_null '    "moved_unit": %s\n' "$dm_moved_unit"
   printf '  },\n'
 
   printf '  "autologin": {\n'
-  printf '    "state": %s,\n' "$(json_str "$auto_state")"
-  printf '    "user": %s,\n' "$(json_str_or_null "$auto_user")"
-  printf '    "file": %s,\n' "$(json_str_or_null "$auto_file")"
-  printf '    "preset_user": %s,\n' "$(json_str_or_null "$auto_preset_user")"
+  json_printf '    "state": %s,\n' "$auto_state"
+  json_printf_or_null '    "user": %s,\n' "$auto_user"
+  json_printf_or_null '    "file": %s,\n' "$auto_file"
+  json_printf_or_null '    "preset_user": %s,\n' "$auto_preset_user"
   printf '    "warnings": ['
   for ((idx = 0; idx < ${#auto_warnings[@]}; idx++)); do
     [[ $idx -gt 0 ]] && printf ', '
@@ -1126,10 +1128,10 @@ status_print_json() {
   printf '  },\n'
 
   printf '  "gpg_setup": {\n'
-  printf '    "path": %s,\n' "$(json_str_or_null "$GPG_SETUP_STATUS_PATH")"
-  printf '    "display_path": %s,\n' "$(json_str_or_null "$GPG_SETUP_STATUS_DISPLAY")"
-  printf '    "state": %s,\n' "$(json_str "$GPG_SETUP_STATUS_STATE")"
-  printf '    "pinentry_program": %s,\n' "$(json_str_or_null "$GPG_SETUP_STATUS_PINENTRY")"
+  json_printf_or_null '    "path": %s,\n' "$GPG_SETUP_STATUS_PATH"
+  json_printf_or_null '    "display_path": %s,\n' "$GPG_SETUP_STATUS_DISPLAY"
+  json_printf '    "state": %s,\n' "$GPG_SETUP_STATUS_STATE"
+  json_printf_or_null '    "pinentry_program": %s,\n' "$GPG_SETUP_STATUS_PINENTRY"
   printf '    "pinentry_executable": %s,\n' "$GPG_SETUP_STATUS_PINENTRY_OK"
   printf '    "ssh_support": %s\n' "$GPG_SETUP_STATUS_SSH"
   printf '  },\n'
@@ -1137,11 +1139,11 @@ status_print_json() {
   local owner_uid_json="null"
   [[ ! "$MACHINE_OWNER_UID" =~ ^[0-9]+$ ]] || owner_uid_json="$MACHINE_OWNER_UID"
   printf '  "machine_owner": {\n'
-  printf '    "file": %s,\n' "$(json_str "$MACHINE_OWNER_FILE")"
-  printf '    "state": %s,\n' "$(json_str "$MACHINE_OWNER_STATUS_STATE")"
+  json_printf '    "file": %s,\n' "$MACHINE_OWNER_FILE"
+  json_printf '    "state": %s,\n' "$MACHINE_OWNER_STATUS_STATE"
   printf '    "uid": %s,\n' "$owner_uid_json"
-  printf '    "caller": %s,\n' "$(json_str "$MACHINE_OWNER_STATUS_CALLER")"
-  printf '    "note": %s\n' "$(json_str "$OWNER_NOTE")"
+  json_printf '    "caller": %s,\n' "$MACHINE_OWNER_STATUS_CALLER"
+  json_printf '    "note": %s\n' "$OWNER_NOTE"
   printf '  }\n'
   printf '}\n'
 }
@@ -1365,8 +1367,9 @@ status_collect_boot() {
   getty_state="$(systemctl is-enabled getty@tty1.service 2>/dev/null || true)"
   [[ -n "$getty_state" ]] || getty_state="unknown"
 
-  local dm_state_content="" dm_unit dm_state
-  if [[ -L "$(dirname -- "$DM_STATE_FILE")" || -L "$DM_STATE_FILE" ]]; then
+  local dm_state_content="" dm_state_dir dm_unit dm_state
+  set_parent_dir dm_state_dir "$DM_STATE_FILE"
+  if [[ -L "$dm_state_dir" || -L "$DM_STATE_FILE" ]]; then
     dm_mode="symlink-ignored"
   elif dm_invalid_note="$(state_file_type_problem "$DM_STATE_FILE")"; then
     dm_mode="not-regular"
@@ -1520,7 +1523,8 @@ status_collect_choices() {
 
 # Collect the PAM keyring record, login PAM, GNOME session-type and .pacnew state into show_install_status's locals through dynamic scope.
 status_collect_pam() {
-  local pam_record="" login_content=""
+  local pam_record="" pam_record_dir login_content=""
+  set_parent_dir pam_record_dir "$PAM_KEYRING_STATE"
   if pam_record="$(read_pam_state_file "$PAM_KEYRING_STATE" 1 2>/dev/null)"; then
     case "$pam_record" in
       gnome | kwallet)
@@ -1533,7 +1537,7 @@ status_collect_pam() {
         pam_record_state="invalid (${pam_record:-empty})"
         ;;
     esac
-  elif [[ -L "$(dirname -- "$PAM_KEYRING_STATE")" || -L "$PAM_KEYRING_STATE" ]]; then
+  elif [[ -L "$pam_record_dir" || -L "$PAM_KEYRING_STATE" ]]; then
     pam_record_kind="symlink-ignored"
     pam_record_state="symlink ignored"
   elif pam_record_state="$(state_file_type_problem "$PAM_KEYRING_STATE")"; then

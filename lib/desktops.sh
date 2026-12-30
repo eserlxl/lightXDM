@@ -10,7 +10,7 @@ check_package_dependencies() {
 
 # Detect the installed desktop environment
 detect_de() {
-  local pair pkg de found=0
+  local pair missing="" rc=0 found=0
   local pairs=(
     plasma-desktop:plasma
     gnome-shell:gnome
@@ -22,14 +22,17 @@ detect_de() {
     budgie-desktop:budgie
     i3-wm:i3
   )
-  for pair in "${pairs[@]}"; do
-    pkg="${pair%%:*}"
-    de="${pair#*:}"
-    if check_package_dependencies "$pkg" >/dev/null; then
-      echo "$de"
-      found=1
-    fi
-  done
+  missing="$(check_package_dependencies "${pairs[@]%%:*}")" || rc=$?
+  # 0: all are there. 127 with names: the others are. Without names there is no pacman, and any other status comes from a
+  # database that pacman cannot read: neither tells of a desktop.
+  if [[ $rc -eq 0 || ( $rc -eq 127 && -n "$missing" ) ]]; then
+    for pair in "${pairs[@]}"; do
+      if [[ $'\n'"$missing"$'\n' != *$'\n'"${pair%%:*}"$'\n'* ]]; then
+        echo "${pair#*:}"
+        found=1
+      fi
+    done
+  fi
   if [[ $found -eq 0 ]]; then
     echo "unknown"
   fi

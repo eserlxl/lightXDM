@@ -45,24 +45,24 @@ readonly PENDING_OPTIONS_NOTE="(if it still runs in another window, wait for it;
 
 # --- Functions ---
 
-. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+. "$SCRIPT_DIR/lib/common.sh"
 
-. "$(dirname "${BASH_SOURCE[0]}")/lib/verify-session.sh"
+. "$SCRIPT_DIR/lib/verify-session.sh"
 
 # Start empty even if exported. A guided install shares the resolved account between preview and apply.
 DESKTOP_USER=""
-. "$(dirname "${BASH_SOURCE[0]}")/lib/owner.sh"
+. "$SCRIPT_DIR/lib/owner.sh"
 
-. "$(dirname "${BASH_SOURCE[0]}")/lib/desktops.sh"
+. "$SCRIPT_DIR/lib/desktops.sh"
 
-. "$(dirname "${BASH_SOURCE[0]}")/lib/paths.sh"
+. "$SCRIPT_DIR/lib/paths.sh"
 
-. "$(dirname "${BASH_SOURCE[0]}")/lib/x11-startup.sh"
-. "$(dirname "${BASH_SOURCE[0]}")/lib/sessions.sh"
-. "$(dirname "${BASH_SOURCE[0]}")/lib/dotfiles.sh"
-. "$(dirname "${BASH_SOURCE[0]}")/lib/pam.sh"
+. "$SCRIPT_DIR/lib/x11-startup.sh"
+. "$SCRIPT_DIR/lib/sessions.sh"
+. "$SCRIPT_DIR/lib/dotfiles.sh"
+. "$SCRIPT_DIR/lib/pam.sh"
 
-. "$(dirname "${BASH_SOURCE[0]}")/lib/display-managers.sh"
+. "$SCRIPT_DIR/lib/display-managers.sh"
 
 # Refuse a symlink or non-regular rollback-copy path before replacing $LOGIN_FILE; probe via sudo only when $1 == 1.
 check_pacnew_rollback_copy() {
@@ -279,7 +279,7 @@ preview_install() {
   printf 'Dotfile record: %s\n' "$(dotfile_record_file)"
 }
 
-. "$(dirname "${BASH_SOURCE[0]}")/lib/choices.sh"
+. "$SCRIPT_DIR/lib/choices.sh"
 
 # Request sudo credentials upfront; sudoers may grant sudo without wheel, so sudo -v decides.
 authenticate_sudo() {
@@ -306,13 +306,15 @@ authenticate_sudo() {
 print_json_string_array() {
   local key="$1"
   shift
-  printf '  %s: ' "$(json_str "$key")"
+  printf '  '
+  json_str "$key"
+  printf ': '
   json_string_array "$@"
 }
 
 _DIAG_CHECKS=()
 
-. "$(dirname "${BASH_SOURCE[0]}")/lib/status.sh"
+. "$SCRIPT_DIR/lib/status.sh"
 
 # Normalize an absolute directory path without resolving symlinks; return 1 if relative or containing newlines or '..'.
 _normalize_abs_dir_path() {
@@ -372,11 +374,11 @@ _resolve_env_shell_hook_relpath() {
   fi
 }
 
-. "$(dirname "${BASH_SOURCE[0]}")/lib/checks.sh"
-. "$(dirname "${BASH_SOURCE[0]}")/lib/preflight.sh"
-. "$(dirname "${BASH_SOURCE[0]}")/lib/guided.sh"
-. "$(dirname "${BASH_SOURCE[0]}")/lib/doctor.sh"
-. "$(dirname "${BASH_SOURCE[0]}")/lib/repair.sh"
+. "$SCRIPT_DIR/lib/checks.sh"
+. "$SCRIPT_DIR/lib/preflight.sh"
+. "$SCRIPT_DIR/lib/guided.sh"
+. "$SCRIPT_DIR/lib/doctor.sh"
+. "$SCRIPT_DIR/lib/repair.sh"
 
 SHELL_HOOK_BEGIN="# >>> lightXDM TTY1 auto-start >>>"
 SHELL_HOOK_END="# <<< lightXDM TTY1 auto-start <<<"
@@ -503,13 +505,13 @@ _write_managed_fenced_block() {
   [[ $bytes == "$(wc -c <"$target")" ]]
 }
 
-. "$(dirname "${BASH_SOURCE[0]}")/lib/shell-hooks.sh"
+. "$SCRIPT_DIR/lib/shell-hooks.sh"
 
 GPG_CONF_BEGIN="# >>> lightXDM GPG setup >>>"
 GPG_CONF_END="# <<< lightXDM GPG setup <<<"
 
-. "$(dirname "${BASH_SOURCE[0]}")/lib/gpg.sh"
-. "$(dirname "${BASH_SOURCE[0]}")/lib/login-mode.sh"
+. "$SCRIPT_DIR/lib/gpg.sh"
+. "$SCRIPT_DIR/lib/login-mode.sh"
 
 # Print the trimmed ~/.config/lightxdm/<name> path under HOME.
 lightxdm_config_file_path() {

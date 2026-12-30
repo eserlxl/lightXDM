@@ -226,7 +226,7 @@ pacman_log_times() (
 # (one the user cannot search answers 2).
 login_pacnew_logged() {
   local preview="${1:-0}" backup="${LOGIN_FILE}.lightxdm.bak" base="$PAM_LOGIN_BASE_STATE" log_file since
-  local base_time log_time log_times login_time lines owner rc=0 as_root=()
+  local base_dir base_time log_time log_times login_time lines owner rc=0 as_root=()
   log_file="${PACMAN_LOG_FILE:-$(pacman-conf LogFile 2>/dev/null || true)}"
   [[ -n "$log_file" ]] || log_file=/var/log/pacman.log
   # A FIFO would block --status and --doctor.
@@ -237,7 +237,8 @@ login_pacnew_logged() {
     [[ $preview -eq 0 ]] || return 2
     as_root=(sudo)
   fi
-  if "${as_root[@]}" test -L "$(dirname -- "$base")" || "${as_root[@]}" test -L "$base"; then
+  set_parent_dir base_dir "$base"
+  if "${as_root[@]}" test -L "$base_dir" || "${as_root[@]}" test -L "$base"; then
     return 2
   elif "${as_root[@]}" test -f "$base"; then
     base_time="$("${as_root[@]}" stat -c %Y -- "$base" 2>/dev/null)" || return 2

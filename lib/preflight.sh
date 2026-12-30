@@ -570,7 +570,7 @@ run_preflight_checks() {
       printf '{\n'
       printf '  "mode": "preflight",\n'
       printf '  "ready": %s,\n' "$ready_bool"
-      printf '  "status": %s,\n' "$(json_str "$pf_status")"
+      json_printf '  "status": %s,\n' "$pf_status"
       printf '  "blockers": %d,\n' "$blockers"
       printf '  "warnings": %d,\n' "$warnings"
       if [[ ${#detected_des[@]} -gt 0 ]]; then
@@ -592,8 +592,7 @@ run_preflight_checks() {
       fi
       printf ',\n'
       if [[ -n "$_PREFLIGHT_DM_AUTOLOGIN_DM" ]]; then
-        printf '  "display_manager_autologin": {"display_manager": %s, "user": %s},\n' \
-          "$(json_str "$_PREFLIGHT_DM_AUTOLOGIN_DM")" "$(json_str "$_PREFLIGHT_DM_AUTOLOGIN_USER")"
+        json_printf '  "display_manager_autologin": {"display_manager": %s, "user": %s},\n' "$_PREFLIGHT_DM_AUTOLOGIN_DM" "$_PREFLIGHT_DM_AUTOLOGIN_USER"
       else
         printf '  "display_manager_autologin": null,\n'
       fi
@@ -604,8 +603,8 @@ run_preflight_checks() {
       else
         printf '  "display_manager_session": null,\n'
       fi
-      printf '  "next_step": %s,\n' "$(json_str_or_null "$next_step")"
-      printf '  "summary": %s,\n' "$(json_str "$summary_msg")"
+      json_printf_or_null '  "next_step": %s,\n' "$next_step"
+      json_printf '  "summary": %s,\n' "$summary_msg"
       if [[ ${#_DIAG_CHECKS[@]} -gt 0 ]]; then
         print_diag_checks_json "${_DIAG_CHECKS[@]}"
       else

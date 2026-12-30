@@ -217,6 +217,39 @@ for json_entry in install.sh uninstall.sh enable-autologin.sh; do
   fi
 done
 
+# The reports print their values without a process for each. The locale of the caller stays: ü is one character after it.
+json_printf_case() {
+  local value="" old="" new="" JSON_STRS=()
+  for value in "" $'a"b\\c\n' $'\x01\x1f\x7f ü\n\n' '%s %d \n'; do
+    old="$(printf '"a": %s, "b": %s|' "$(json_str "$value")" "$(json_str x)"; printf '"c": %s|' "$(json_str_or_null "$value")")"
+    new="$(json_printf '"a": %s, "b": %s|' "$value" x; json_printf_or_null '"c": %s|' "$value")"
+    [[ "$new" == "$old" ]] || { echo "want $old, got $new"; return 1; }
+  done
+  json_strs "" $'ü"\n'
+  value=ü
+  [[ "${JSON_STRS[*]}" == '"" "ü\"\n"' ]] && LC_ALL=C.UTF-8 && json_strs ü && [[ ${#value} -eq 1 ]] || { echo "array: ${JSON_STRS[*]}, ${#value}"; return 1; }
+}
+if output="$(json_printf_case)"; then
+  pass "json_printf prints what json_str and json_str_or_null print"
+else
+  fail "json_printf (output=$output)"
+fi
+
+# The answer of dirname itself, for every shape of path that a variable of the user can hold.
+parent_dir_case() {
+  local path="" want="" got=""
+  for path in "" . .. x x/ x//y x/y// / // /// /x //x ///x /x/ /x//y/ //x/y ./x -x -x/y $'/a\n/b' $'/a/b\n' $'\n' '/a*/[b]' '/ü/ş'; do
+    IFS= read -r -d '' want < <(dirname -z -- "$path")
+    set_parent_dir got "$path"
+    [[ "$got" == "$want" ]] || { printf '%q: want %q, got %q\n' "$path" "$want" "$got"; return 1; }
+  done
+}
+if output="$(parent_dir_case 2>&1)"; then
+  pass "set_parent_dir gives the answer of dirname"
+else
+  fail "set_parent_dir (output=$output)"
+fi
+
 # The pinned list must name every version of every bundled home template, the current ones included.
 if [[ -e "$REPO_ROOT/.git" ]] && git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   if [[ "$(git -C "$REPO_ROOT" rev-parse --is-shallow-repository 2>/dev/null)" == true ]]; then
@@ -3610,8 +3643,13 @@ detect_pair_bin="$TMP_DIR/pacman_detect_pair"
 mkdir -p "$detect_pair_bin"
 cat >"$detect_pair_bin/pacman" <<'EOF'
 #!/usr/bin/env bash
-if [[ "${1:-}" == "-T" && $# -eq 3 && "$3" == "${STUB_DETECT_PKG:-}" ]]; then
-  exit 0
+if [[ "${1:-}" == "-T" ]]; then
+  # Like pacman, name each package that is not there.
+  rc=0
+  for name in "${@:3}"; do
+    [[ "$name" == "${STUB_DETECT_PKG:-}" ]] || { echo "$name"; rc=127; }
+  done
+  exit $rc
 fi
 exit 1
 EOF

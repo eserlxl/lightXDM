@@ -36,8 +36,13 @@ exit 99
 EOF
 cat >"$guided_case/bin/pacman" <<'EOF'
 #!/bin/bash
-if [[ "${1:-}" == "-T" && $# -eq 3 && " ${GUIDED_PKGS:-} " == *" $3 "* ]]; then
-  exit 0
+if [[ "${1:-}" == "-T" ]]; then
+  # Like pacman, name each package that is not there.
+  rc=0
+  for name in "${@:3}"; do
+    [[ " ${GUIDED_PKGS:-} " == *" $name "* ]] || { echo "$name"; rc=127; }
+  done
+  exit $rc
 fi
 if [[ "${1:-}" == "-S" && -n "${GUIDED_LOG:-}" ]]; then
   printf 'pacman:%s\n' "$1" >>"$GUIDED_LOG"
@@ -234,7 +239,7 @@ guided_quit_out="$(printf 'q\n' | env HOME="$guided_case/home" USER=testuser PAT
   DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
   PS4='+ ' bash -x "$REPO_ROOT/install.sh" --guided 2>"$guided_quit_trace")"
 guided_quit_rc=$?
-guided_pkg_queries="$(grep -Ec '^[+]+ pacman -T -- xfce4-session$' "$guided_quit_trace")"
+guided_pkg_queries="$(grep -Ec '^[+]+ pacman -T -- .* xfce4-session ' "$guided_quit_trace")"
 guided_session_scans="$(grep -Ec '^[+]+ resolve_session_scan_dirs$' "$guided_quit_trace")"
 guided_entry="$guided_case/sess/usr/share/wayland-sessions/hyprland.desktop"
 guided_quit_menu="  1) xfce (detected built-in desktop)
@@ -5399,8 +5404,13 @@ printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$sg_case/bin/pinentry-qt"
 printf '%s\n' '#!/usr/bin/env bash' "printf '%s\n' \"\$*\" >>\"$sg_case/gpgconf.log\"" 'exit 0' >"$sg_case/bin/gpgconf"
 cat <<'EOF' >"$sg_case/bin/pacman"
 #!/usr/bin/env bash
-if [[ "$1" == "-T" && $# -eq 3 && "$3" == "${FAKE_PACMAN_PKG:-}" ]]; then
-  exit 0
+if [[ "${1:-}" == "-T" ]]; then
+  # Like pacman, name each package that is not there.
+  rc=0
+  for name in "${@:3}"; do
+    [[ "$name" == "${FAKE_PACMAN_PKG:-}" ]] || { echo "$name"; rc=127; }
+  done
+  exit $rc
 fi
 if [[ "$1" == "-S" && -n "${SG_LIB_READY:-}" ]]; then
   : >"$SG_LIB_READY"

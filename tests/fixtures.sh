@@ -756,8 +756,17 @@ exit 99
 EOF
   cat >"$preflight_bin/pacman" <<'EOF'
 #!/bin/sh
-if [ "${1:-}" = "-T" ] && [ -n "${PREFLIGHT_PKG:-}" ] && [ "${3:-}" = "$PREFLIGHT_PKG" ]; then
-  exit 0
+if [ "${1:-}" = "-T" ]; then
+  # Like pacman, name each package that is not there.
+  rc=0
+  shift 2
+  for name in "$@"; do
+    case " ${PREFLIGHT_PKG:-} " in
+      *" $name "*) ;;
+      *) echo "$name"; rc=127 ;;
+    esac
+  done
+  exit $rc
 fi
 exit 1
 EOF
