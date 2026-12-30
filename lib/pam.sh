@@ -182,164 +182,232 @@ check_login_pam_auth() (
   return 1
 )
 
-# Print "<file>: <module> (<control>)" for the first password-less auth rule (pam_fprintd.so,
-# pam_u2f.so, or pam_howdy.so with sufficient or a bracketed success=done/jump control) that
-# precedes the first keyring auth rule in $LOGIN_FILE (following include, substack, and @include
-# without sudo, capped at depth 10 with a visited set). With --appended, treat the end of
-# $LOGIN_FILE as the keyring position when no keyring auth rule is reached. Returns 1 when none is found.
-pam_passwordless_auth_before_keyring() (
-  local LC_ALL=C
-  local appended=0
-  if [[ "${1:-}" == "--appended" ]]; then
-    appended=1
-  fi
-  local login_dir="." candidate="" saw_keyring=0 stopped=0
-  local -A visited=()
-  if [[ "$LOGIN_FILE" == */* ]]; then
-    login_dir="${LOGIN_FILE%/*}"
-  fi
-
-  _follow_pam_target() {
-    local target="$1" depth="$2" resolved=""
-    [[ -n "$target" ]] || return 0
-    if [[ "$target" == /* ]]; then
-      resolved="$target"
-    elif [[ "$target" != */* ]]; then
-      resolved="${login_dir}/${target}"
-      if [[ ! -e "$resolved" && ! -L "$resolved" ]]; then
-        resolved="${PAM_VENDOR_DIR:-${SESSION_ROOT:-}/usr/lib/pam.d}/${target}"
-      fi
-    else
-      resolved="${login_dir}/${target}"
+# The hook opens only system PAM files and modules, even when one names a path through a link.
+pam_probe_path() {
+  local path="$1" probe
+  if [[ -n "${pam_probe_home:-}" ]]; then
+    IFS= read -r -d '' path < <(readlink -ez -- "$path") || return 1
+    [[ "$path" != "$pam_probe_home" && "$path" != "${pam_probe_home%/}/"* ]] || return 1
+    if [[ $EUID -eq 0 ]]; then
+      probe="$path"
+      while [[ -n "$probe" ]]; do
+        root_controls_owner_path "$probe" || return 1
+        probe="${probe%/*}"
+      done
     fi
-    _walk_pam_auth "$resolved" $((depth + 1))
+  fi
+  printf '%s\0' "$path"
+}
+
+# Walk the selected login rules in place. NUL separators keep file names and controls intact.
+# An unresolved include is emitted with its directive as control and the target as module. The controls { and } stand
+# around the rules of a substack.
+walk_pam_login_rules() (
+  local login_dir=. vendor_dir="${PAM_VENDOR_DIR:-${SESSION_ROOT:-}/usr/lib/pam.d}"
+  local -A visited=()
+  [[ "$LOGIN_FILE" != */* ]] || login_dir="${LOGIN_FILE%/*}"
+
+  _walk_pam_file() {
+    local file="$1" filter="$2" depth="$3" path type control module target resolved
+    local key="$filter:$file"
+    (( depth <= 10 )) && [[ -z "${visited[$key]-}" ]] || return 0
+    visited["$key"]=1
+    IFS= read -r -d '' path < <(pam_probe_path "$file") || return 0
+    while IFS= read -r -d '' type && IFS= read -r -d '' control && IFS= read -r -d '' module; do
+      [[ "$type" == @include || -z "$filter" || "$type" == "$filter" ]] || continue
+      case "$control" in
+        include | substack | @include)
+          target="$module"
+          if [[ "$target" == /* ]]; then
+            resolved="$target"
+          else
+            resolved="$login_dir/$target"
+            if [[ ! -e "$resolved" ]]; then
+              if [[ "$walk_filter" == auth ]]; then
+                [[ "$target" == */* || -L "$resolved" ]] || resolved="$vendor_dir/$target"
+              elif ! pam_path_needs_sudo "$resolved"; then
+                resolved="$vendor_dir/$target"
+              fi
+            fi
+          fi
+          if [[ ! -e "$resolved" ]] && ! pam_path_needs_sudo "$resolved"; then
+            printf '%s\0' "$file" "$type" "$control" "$target"
+          else
+            [[ "$type" != @include ]] || type="$filter"
+            [[ "$control" != substack ]] || printf '%s\0' "$file" "$type" '{' ''
+            _walk_pam_file "$resolved" "$type" "$((depth + 1))"
+            [[ "$control" != substack ]] || printf '%s\0' "$file" "$type" '}' ''
+          fi
+          ;;
+        *) printf '%s\0' "$file" "$type" "$control" "$module" ;;
+      esac
+    done < <(read_pam_file "$path" 1 2>/dev/null | pam_rules_awk '
+      parse_rule() {
+        if (type == "@include") control = type
+        printf "%s%c%s%c%s%c", type, 0, control, 0, (target == "" ? path : target), 0
+      }
+    ' -v walk=1)
+    # The password-less query historically visits each auth file only once.
+    if [[ "$walk_filter" != auth ]]; then
+      visited["$key"]=""
+    fi
+    return 0
   }
 
-  _walk_pam_auth() {
-    local file="$1" depth="$2"
-    if [[ -z "$file" ]] || (( depth > 10 || stopped )) || [[ -n "${visited[$file]+x}" ]]; then
-      return 0
+  local walk_filter="${1:-}"
+  _walk_pam_file "$LOGIN_FILE" "$walk_filter" 0
+)
+
+# Set $1 to what the PAM control $2 does after the return value $3: ok, done, bad, die, ignore, reset or the number of
+# rules to jump over. As in libpam only the words without brackets may have capitals, and what cannot be read is bad.
+pam_control_action() {
+  local -n _pam_action="$1"
+  local _pam_control="$2" _pam_own="" _pam_default=bad
+  local _pam_pair='^[[:space:]]*([a-z_0-9]+)[[:space:]]*=[[:space:]]*([a-z_0-9]+)([[:space:]]+|$)'
+  _pam_action=bad
+  case "${_pam_control,,}" in
+    required) _pam_control='[success=ok]' ;;
+    requisite) _pam_control='[success=ok default=die]' ;;
+    sufficient) _pam_control='[success=done default=ignore]' ;;
+    \[*\]) ;;
+    *) _pam_control='[success=ok default=ignore]' ;;
+  esac
+  _pam_control="${_pam_control:1:-1}"
+  while [[ "$_pam_control" =~ $_pam_pair ]]; do
+    case "${BASH_REMATCH[1]}" in
+      "$3") _pam_own="${BASH_REMATCH[2]}" ;;
+      default) _pam_default="${BASH_REMATCH[2]}" ;;
+    esac
+    _pam_control="${_pam_control:${#BASH_REMATCH[0]}}"
+  done
+  [[ -n "${_pam_control//[[:space:]]/}" ]] || _pam_action="${_pam_own:-$_pam_default}"
+}
+
+# Print the rules that every login runs, as walk_pam_login_rules does. A result of a rule can end the stack or jump
+# forward, and then the rules after it, or those that it jumps over, are not certain.
+pam_certain_login_rules() {
+  local LC_ALL=C file type control module action="" left
+  local -A uncertain=()
+  local -a outside=()
+  while IFS= read -r -d '' file && IFS= read -r -d '' type &&
+    IFS= read -r -d '' control && IFS= read -r -d '' module; do
+    left="${uncertain[$type]:-0}"
+    # What ends or jumps inside a substack stays inside, and a jump over a substack counts it as one rule.
+    if [[ "$control" == '{' ]]; then
+      outside+=("$left")
+      uncertain["$type"]=$((left ? 1000000 : 0))
+      continue
+    elif [[ "$control" == '}' ]]; then
+      left="${outside[-1]}"
+      unset 'outside[-1]'
+      uncertain["$type"]=$((left ? left - 1 : 0))
+      continue
     fi
-    visited["$file"]=1
+    if [[ $left -gt 0 ]]; then
+      left=$((left - 1))
+    else
+      printf '%s\0' "$file" "$type" "$control" "$module"
+    fi
+    [[ "${control,,}" != sufficient ]] || control='success=done'
+    while [[ "$control" =~ =[[:space:]]*(done|[0-9]{1,7})(.*) ]]; do
+      action="${BASH_REMATCH[1]/done/1000000}"
+      control="${BASH_REMATCH[2]}"
+      ((10#$action <= left)) || left=$((10#$action))
+    done
+    uncertain["$type"]=$left
+  done < <(walk_pam_login_rules)
+}
 
-    local content=""
-    content="$(read_pam_file "$file" 1)" || return 0
-    [[ -n "$content" ]] || return 0
-
-    local -a lines=()
-    mapfile -t lines <<<"$content"
-
-    local continued="" raw_line="" line="" type="" rest="" type_lc=""
-    local control="" control_lc="" module="" after="" target="" bracket_inner=""
-    local is_passwordless_control=0 token="" success_action=""
-    local -a bracket_tokens=()
-    for raw_line in "${lines[@]}"; do
-      line="${raw_line%%#*}"
-      line="${line%"${line##*[![:space:]]}"}"
-      line="${continued}${line}"
-      if [[ "$line" == *\\ ]]; then
-        continued="${line%\\}"
-        continue
-      fi
-      continued=""
-      line="${line#"${line%%[![:space:]]*}"}"
-      [[ -n "$line" ]] || continue
-
-      type="${line%%[[:space:]]*}"
-      rest="${line#"$type"}"
-      rest="${rest#"${rest%%[![:space:]]*}"}"
-      [[ -n "$rest" ]] || continue
-      type_lc="${type,,}"
-
-      if [[ "$type_lc" == "@include" ]]; then
-        target="${rest%%[[:space:]]*}"
-        _follow_pam_target "$target" "$depth"
-        if (( stopped )); then
-          return 0
-        fi
-        continue
-      fi
-      type_lc="${type_lc#-}"
-      [[ "$type_lc" == "auth" ]] || continue
-
-      control=""
-      module=""
-      is_passwordless_control=0
-      if [[ "$rest" == \[* ]]; then
-        [[ "$rest" == *\]* ]] || continue
-        bracket_inner="${rest#\[}"
-        bracket_inner="${bracket_inner%%\]*}"
-        after="${rest#*\]}"
-        [[ "$after" == [[:space:]]* ]] || continue
-        after="${after#"${after%%[![:space:]]*}"}"
-        [[ -n "$after" ]] || continue
-        control="[${bracket_inner}]"
-        module="${after%%[[:space:]]*}"
-        bracket_tokens=()
-        success_action=""
-        IFS=$' \t' read -r -a bracket_tokens <<<"${bracket_inner,,}" || true
-        for token in "${bracket_tokens[@]}"; do
-          if [[ "$token" == success=* ]]; then
-            success_action="${token#success=}"
-          fi
-        done
+# Print the first sufficient or success=done/jump password-less rule before the keyring.
+# With --appended, the end of the login stack counts as a keyring rule.
+pam_passwordless_auth_before_keyring() {
+  local LC_ALL=C file type control module candidate="" success_action=""
+  while IFS= read -r -d '' file && IFS= read -r -d '' type &&
+    IFS= read -r -d '' control && IFS= read -r -d '' module; do
+    [[ "$control" != @(include|substack|@include) ]] || continue
+    module="${module##*/}"
+    case "$module" in
+      pam_gnome_keyring.so | pam_kwallet5.so)
+        [[ -n "$candidate" ]] || return 1
+        printf '%s\n' "$candidate"
+        return 0
+        ;;
+      pam_fprintd.so | pam_u2f.so | pam_howdy.so)
+        [[ -z "$candidate" ]] || continue
+        pam_control_action success_action "$control" success
         if [[ "$success_action" == "done" ]] ||
           { [[ "$success_action" =~ ^[0-9]+$ ]] && (( 10#$success_action > 0 )); }; then
-          is_passwordless_control=1
+          candidate="$file: $module ($control)"
         fi
-      else
-        control="${rest%%[[:space:]]*}"
-        after="${rest#"$control"}"
-        after="${after#"${after%%[![:space:]]*}"}"
-        [[ -n "$after" ]] || continue
-        control_lc="${control,,}"
-        if [[ "$control_lc" == "include" || "$control_lc" == "substack" ]]; then
-          target="${after%%[[:space:]]*}"
-          _follow_pam_target "$target" "$depth"
-          if (( stopped )); then
-            return 0
-          fi
-          continue
-        fi
-        case "$control_lc" in
-          sufficient)
-            control="sufficient"
-            is_passwordless_control=1
-            ;;
-          required | requisite | optional)
-            control="$control_lc"
-            ;;
-          *)
-            continue
-            ;;
-        esac
-        module="${after%%[[:space:]]*}"
-      fi
+        ;;
+    esac
+  done < <(walk_pam_login_rules auth)
+  [[ "${1:-}" == --appended && -n "$candidate" ]] || return 1
+  printf '%s\n' "$candidate"
+}
 
-      module="${module##*/}"
+# Probe only definite failures. Inaccessible files and inconclusive loader output can be normal.
+pam_login_problems() {
+  local LC_ALL=C file type control module path probe deps detail action=""
+  local missing_library=$'(^|\n)[ \t]*([^ \t\n]+)[ \t]+=>[ \t]+not found([ \t]*\n|[ \t]*$)'
+  local -A module_problem=() reported=()
+  while IFS= read -r -d '' file && IFS= read -r -d '' type &&
+    IFS= read -r -d '' control && IFS= read -r -d '' module; do
+    if [[ "$control" == @(include|substack|@include) ]]; then
+      printf -v detail '%q includes %q, which is missing.' "$file" "$module"
+    else
+      pam_control_action action "$control" module_unknown
+      [[ "$action" == @(bad|die) ]] || continue
       case "$module" in
-        pam_gnome_keyring.so | pam_kwallet5.so)
-          saw_keyring=1
-          stopped=1
-          return 0
-          ;;
-        pam_fprintd.so | pam_u2f.so | pam_howdy.so)
-          if (( is_passwordless_control )) && [[ -z "$candidate" ]]; then
-            candidate="${file}: ${module} (${control})"
-          fi
-          ;;
+        *'$'*) continue ;;
+        /*) path="$module" ;;
+        *) path="${SESSION_ROOT:-}/usr/lib/security/$module" ;;
       esac
-    done
-    return 0
-  }
+      if [[ -z "${module_problem[$path]+x}" ]]; then
+        module_problem["$path"]=""
+        if [[ ! -e "$path" ]] && ! pam_path_needs_sudo "$path"; then
+          module_problem["$path"]="which is not installed."
+        elif [[ -f "$path" && -r "$path" ]] &&
+          IFS= read -r -d '' probe < <(pam_probe_path "$path") &&
+          deps="$(timeout -k 1 2 ldd -- "$probe" 2>/dev/null)" && [[ "$deps" =~ $missing_library ]]; then
+          printf -v detail 'which needs the missing library %q.' "${BASH_REMATCH[2]}"
+          module_problem["$path"]="$detail"
+        fi
+      fi
+      [[ -n "${module_problem[$path]}" ]] || continue
+      printf -v detail '%q needs the module %q, %s' "$file" "$module" "${module_problem[$path]}"
+    fi
+    if [[ -z "${reported[$detail]+x}" ]]; then
+      printf '%s\n' "$detail"
+      reported["$detail"]=1
+    fi
+  done < <(pam_certain_login_rules)
+}
 
-  _walk_pam_auth "$LOGIN_FILE" 0
-  if (( saw_keyring || appended )) && [[ -n "$candidate" ]]; then
-    printf '%s\n' "$candidate"
+# A known account with an empty passwd shell field uses /bin/sh.
+pam_login_shell_problem() {
+  local LC_ALL=C shell="${1:-/bin/sh}" shells="${SESSION_ROOT:-}/etc/shells"
+  local path file type control module action="" rc=0
+  if [[ ! -f "$shell" || ! -x "$shell" ]]; then
+    printf 'The login shell %q is missing or not executable.\n' "$shell"
     return 0
   fi
-  return 1
-)
+  if [[ -f "$shells" && -r "$shells" ]] && IFS= read -r -d '' path < <(pam_probe_path "$shells"); then
+    grep -Fxq -- "$shell" "$path" || rc=$?
+    [[ $rc -eq 1 ]] || return 0
+  elif [[ -e "$shells" ]] || pam_path_needs_sudo "$shells"; then
+    return 0
+  fi
+  while IFS= read -r -d '' file && IFS= read -r -d '' type &&
+    IFS= read -r -d '' control && IFS= read -r -d '' module; do
+    [[ "$type" == @(auth|account) && "${module##*/}" == pam_shells.so ]] || continue
+    pam_control_action action "$control" auth_err
+    if [[ "$action" == @(bad|die) ]]; then
+      printf 'The login shell %q is not listed in %q, which %q checks with pam_shells.so.\n' "$shell" "$shells" "$file"
+      return 0
+    fi
+  done < <(pam_certain_login_rules)
+}
 
 # Print regular non-symlink PAM backup or state file $1; use sudo only during a real run ($2 == 0).
 read_pam_state_file() {

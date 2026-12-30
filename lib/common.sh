@@ -222,7 +222,7 @@ inspect_machine_owner() {
       [[ ${#lines[@]} -eq 1 && ${lines[0]} =~ ^[1-9][0-9]*$ ]]; then
       MACHINE_OWNER_UID="${lines[0]}"
       OWNER_NOTE="Machine login owner: UID $MACHINE_OWNER_UID"
-      if entry="$(getent passwd "$MACHINE_OWNER_UID" 2>/dev/null)" &&
+      if [[ "${1:-}" != --uid-only ]] && entry="$(getent passwd "$MACHINE_OWNER_UID" 2>/dev/null)" &&
         IFS=: read -r name _ uid _ <<<"$entry" && [[ "$uid" == "$MACHINE_OWNER_UID" && -n "$name" ]]; then
         OWNER_NOTE+=" ($name)"
       fi
@@ -613,7 +613,7 @@ restart_with_sudo() {
 }
 
 # Run awk checks on a pam.d stream. parse_rule() joins continuations and sets type, control
-# and the module basename for auth/session rules. Include directives have no module.
+# and the module basename for auth/session rules. The walker also needs full controls and paths.
 pam_rules_awk() {
   local rules="$1"
   shift
@@ -622,24 +622,34 @@ pam_rules_awk() {
       sub(/#.*/, "")
       sub(/[[:space:]]+$/, "")
       $0 = continued $0
-      if (sub(/\\$/, "")) { continued = $0; return 0 }
+      # libpam reads the backslash at the end of a line as a space.
+      if (sub(/\\$/, " ")) { continued = $0; return 0 }
       continued = ""
 
+      sub(/^[[:space:]]+/, "")
       type = tolower($1)
-      control = module = ""
-      if (type == "@include") return NF >= 2
+      control = module = target = path = ""
+      if (type == "@include") { target = $2; return NF >= 2 }
       sub(/^-/, "", type)
-      if ((type != "auth" && type != "session") || NF < 3) return 0
+      if ((type != "auth" && type != "session" && !(walk && type == "account")) || NF < 3) return 0
       if ($2 ~ /^\[/) {
-        if (!sub(/^[[:blank:]]*[^[:blank:]]+[[:blank:]]+\[[^]]+\][[:blank:]]+/, "")) return 0
-        control = "[]"
-        module = $1
+        if (!match($0, /^[^[:space:]]+[[:space:]]+\[[^]]*\][[:space:]]+/)) return 0
+        control = substr($0, 1, RLENGTH)
+        sub(/^[^[]+/, "", control)
+        sub(/[[:space:]]+$/, "", control)
+        $0 = substr($0, RLENGTH + 1)
+        path = $1
+        if (!walk) {
+          if (control == "[]") return 0
+          control = "[]"
+        }
       } else {
         control = tolower($2)
-        if (control == "include" || control == "substack") return 1
+        if (control == "include" || control == "substack") { target = $3; return 1 }
         if (control !~ /^(required|requisite|sufficient|optional)$/) return 0
-        module = $3
+        path = $3
       }
+      module = path
       sub(/^.*\//, "", module)
       return 1
     }

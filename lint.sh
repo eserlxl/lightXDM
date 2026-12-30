@@ -34,6 +34,7 @@ scripts=(
   lib/uninstall-preview.sh
   lib/tty1-login.sh
   lib/package-update.sh
+  lib/login-check.sh
   enable-autologin.sh
   uninstall.sh
   bin/lightxdm-install

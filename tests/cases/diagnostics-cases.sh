@@ -253,7 +253,7 @@ fix_no_choices_remedies_case() (
 
   rm -rf -- "$root"
   mkdir -p "$sysroot/usr/lib/security" "$bin"
-  : >"$sysroot/usr/lib/security/pam_gnome_keyring.so"
+  touch "$sysroot/usr/lib/security/"{pam_gnome_keyring.so,pam_unix.so}
 
   ln -sf "$STUB_BIN/stat" "$bin/stat"
   cat >"$bin/id" <<'EOF'
@@ -1048,7 +1048,7 @@ status_autostart_delay_reproduce_case() (
     "$etc/pam.d" "$etc/lightxdm" "$etc/systemd/system" "$etc/getty@tty1.service.d" \
     "$bin" "$sysroot/usr/lib/security"
   chmod 755 "$etc/lightxdm"
-  : >"$sysroot/usr/lib/security/pam_gnome_keyring.so"
+  touch "$sysroot/usr/lib/security/"{pam_gnome_keyring.so,pam_unix.so}
   printf '%s\n' "$caller_uid" >"$etc/lightxdm/owner-uid"
   chmod 644 "$etc/lightxdm/owner-uid"
   printf 'de=i3\nno_packages=1\nno_keyring=1\n' >"$home/.local/state/lightxdm/install-choices"
@@ -1320,7 +1320,7 @@ status_session_journal_reproduce_case() (
     "$etc/pam.d" "$etc/lightxdm" "$etc/systemd/system" "$etc/getty@tty1.service.d" \
     "$bin" "$sysroot/usr/lib/security"
   chmod 755 "$etc/lightxdm"
-  : >"$sysroot/usr/lib/security/pam_gnome_keyring.so"
+  touch "$sysroot/usr/lib/security/"{pam_gnome_keyring.so,pam_unix.so}
   printf '%s\n' "$caller_uid" >"$etc/lightxdm/owner-uid"
   chmod 644 "$etc/lightxdm/owner-uid"
   printf 'de=i3\nno_packages=1\nno_keyring=1\n' >"$home/.local/state/lightxdm/install-choices"
@@ -1554,7 +1554,7 @@ doctor_autostart_delay_remedy_case() (
     "$etc/pam.d" "$etc/lightxdm" "$etc/systemd/system" "$etc/getty@tty1.service.d" \
     "$bin" "$sysroot/usr/lib/security"
   chmod 755 "$etc/lightxdm"
-  : >"$sysroot/usr/lib/security/pam_gnome_keyring.so"
+  touch "$sysroot/usr/lib/security/"{pam_gnome_keyring.so,pam_unix.so}
   printf '%s\n' "$caller_uid" >"$etc/lightxdm/owner-uid"
   chmod 644 "$etc/lightxdm/owner-uid"
   printf 'de=i3\nno_packages=1\nno_keyring=1\n' >"$home/.local/state/lightxdm/install-choices"
@@ -2820,7 +2820,7 @@ doctor_pause_session_log_hint_case() (
   rm -rf -- "$root"
   mkdir -p "$bin" "$sysroot/usr/bin" "$sysroot/usr/lib" "$sysroot/usr/lib/security"
   : >"$empty_cmdline"
-  : >"$sysroot/usr/lib/security/pam_gnome_keyring.so"
+  touch "$sysroot/usr/lib/security/"{pam_gnome_keyring.so,pam_unix.so}
   printf '#!/usr/bin/env bash\nexit 0\n' >"$sysroot/usr/bin/gnome-session"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$sysroot/usr/bin/startplasma-wayland"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$sysroot/usr/bin/sway"

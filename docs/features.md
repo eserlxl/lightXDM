@@ -37,6 +37,8 @@ Wayland runs `~/.wayland-session`. X11 uses `startx` and `~/.xinitrc`. **X11 set
 
 **light-locker locks only under LightDM.** [Choose another locker](installation.md#screen-locking-with-light-locker) and clear any XFCE lock command that still calls light-locker.
 
+- **TTY1 update check.** After relevant package changes, [a pacman hook](installation.md#package-updates) warns the machine login owner about missing PAM includes or modules, an unusable login shell, or a missing desktop program before the next login.
+
 ### Interactive Guided Setup
 
 - **First-Run Wizard** ([`--guided`](cli-reference.md#install-a-desktop)) runs `--preflight` and shows the command and `--dry-run` preview before requesting `sudo`. Choices include `--uwsm`, `--setup-shell`, `--setup-gpg` and `--gpg-ssh` when available.

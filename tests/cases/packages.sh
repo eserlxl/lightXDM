@@ -4055,3 +4055,258 @@ for update_row in \
   fi
 done
 unset -f package_update_case
+
+# Post-transaction login check, with a passwd entry and a non-privileged stand-in for setpriv.
+login_check_case() (
+  # shellcheck source=tests/docker-arch.sh disable=SC1091
+  source "$REPO_ROOT/tests/docker-arch.sh"
+  local group="$1" dir="$TMP_DIR/login-check-$1" out rc rule control
+  local root="$dir/machine" bin="$dir/bin" home="$dir/machine/home"
+  local login="$root/etc/pam.d/login" security="$root/usr/lib/security" vendor="$root/usr/lib/pam.d"
+  local header='lightXDM: the next login on TTY1 would fail. Repair this before you log out or restart:'
+  # What pacman names on standard input: the files of the transaction that match a target of the hook.
+  local targets=$'usr/lib/libc.so.6\nusr/bin/lightxdm-test-tool\n'
+  local desktop='The desktop of amy has lost a program that it starts. As that account, lightxdm-install --doctor names it.'
+  local absent='needs the module pam_tally2.so, which is not installed.'
+  mkdir -p "$bin" "$security" "$vendor" "$root/etc"/{lightxdm,pam.d} "$home"/{.config/lightxdm,.local/state,runtime}
+  printf '2101\n' >"$root/etc/lightxdm/owner-uid"
+  printf 'amy:x:2101:2102::%s:%s\n' "$home" "$root/shell" >"$root/passwd"
+  printf '%s\n' "$root/shell" >"$root/etc/shells"
+  touch "$root/shell" "$security"/{pam_unix.so,pam_shells.so,pam_missing_lib.so,pam_unknown_lib.so}
+  chmod +x "$root/shell"
+  printf 'auth required pam_unix.so\n' >"$login"
+  printf 'exec lightxdm-test-desktop\n' >"$home/.xinitrc"
+  # If a launcher runs a command, the unexpected write shows up in the snapshot.
+  for rule in startx X lightxdm-test-desktop; do
+    cat >"$bin/$rule" <<'STUB'
+#!/bin/bash
+touch "$HOME/ran-a-program"
+STUB
+    chmod +x "$bin/$rule"
+  done
+  cat >"$bin/ldd" <<'STUB'
+#!/bin/bash
+case "${2##*/}" in
+  pam_missing_lib.so) printf '\tlibbefore.so => /usr/lib/libbefore.so (0x123)\n\tlibgone.so => not found\n' ;;
+  pam_unknown_lib.so) echo 'not a dynamic executable' >&2; exit 1 ;;
+  pam_unix.so | pam_shells.so) printf '\tlibpam.so.0 => /usr/lib/libpam.so.0 (0x123)\n' ;;
+  *) touch "$HOME/ldd-inspected-an-unexpected-module"; exit 1 ;;
+esac
+STUB
+  cat >"$bin/getent" <<'STUB'
+#!/bin/bash
+[[ "$*" == 'passwd 2101' && "${LOOKUP_BOUNDED:-}" == yes ]] || exit 1
+cat -- "$SESSION_ROOT/passwd"
+STUB
+  cat >"$bin/timeout" <<'STUB'
+#!/bin/bash
+case "$4" in
+  getent) [[ "$1 $2 $3" == '-k 1 3' ]] || exit 1; export LOOKUP_BOUNDED=yes ;;
+  readlink) [[ "$1 $2 $3" == '-k 1 3' ]] || exit 1; set -- -k 1 0.3 "${@:4}" ;;
+  setpriv) [[ "$1 $2 $3" == '-k 1 5' ]] || exit 1 ;;
+  */bash) [[ "$1 $2 $3" == '-k 1 20' ]] || exit 1; [[ ! -e "${0%/*}/short" ]] || set -- -k 1 1 "${@:4}" ;;
+esac
+exec /usr/bin/timeout "$@"
+STUB
+  cat >"$bin/setpriv" <<'STUB'
+#!/bin/bash
+case "$*" in
+  '--reuid 2101 --regid 2102 --init-groups --reset-env -- env PATH='*) ;;
+  *) exit 1 ;;
+esac
+[[ "$(readlink /proc/$$/fd/0)" == /dev/null && ! -t 1 && ! -t 2 ]] || exit 1
+# Emit hostile text even on success. The hook only gets the exit status.
+printf '\033[31mhome output\n'
+printf '\033[31mhome error\n' >&2
+touch "${0%/*}/called"
+exec "${@:8}"
+STUB
+  chmod +x "$bin"/{getent,ldd,timeout,setpriv}
+  local -a launch=(env -i HOME="$home" PATH="$bin:$STUB_BIN:/usr/bin:/bin"
+    XDG_CONFIG_HOME="$home/.config" XDG_STATE_HOME="$home/.local/state" XDG_RUNTIME_DIR="$home/runtime"
+    SESSION_ROOT="$root" LOGIN_FILE="$login" MACHINE_OWNER_FILE="$root/etc/lightxdm/owner-uid"
+    TMPDIR="$dir" bash "$REPO_ROOT/lib/login-check.sh")
+
+  login_check_snapshot() {
+    file_state "$root"
+    find "$root" -printf '%p %m %T@ %C@\n' | LC_ALL=C sort
+  }
+
+  expect_login_check() {
+    local label="$1" detail="${2:-}" expected=""
+    [[ -z "$detail" ]] || expected="$header"$'\n  '"$detail"
+    login_check_snapshot >"$dir/before"
+    rc=0
+    out="$("${launch[@]}" <<<"$targets" 2>&1)" || rc=$?
+    login_check_snapshot >"$dir/after"
+    diff -u "$dir/before" "$dir/after" || return 1
+    if [[ $rc -ne 0 || "$out" != "$expected" ]]; then
+      printf '%s: status=%s, expected %q, got %q\n' "$label" "$rc" "$expected" "$out"
+      return 1
+    fi
+  }
+
+  case "$group" in
+    controls)
+      expect_login_check healthy || return 1
+      for control in required requisite '[success=1 default=bad]' '[module_unknown = die default=ignore]'; do
+        printf 'auth %s pam_tally2.so\n' "$control" >"$login"
+        expect_login_check "$control" "$login $absent" || return 1
+      done
+      for control in sufficient optional '[success=1 default=ignore]' '[module_unknown=ignore default=bad]' \
+        '[module_unknown=ok default=bad]' '[module_unknown=done default=bad]' '[module_unknown=1 default=bad]'; do
+        printf 'auth %s pam_tally2.so\n' "$control" >"$login"
+        expect_login_check "$control" || return 1
+      done
+      # The success of an earlier rule of the same type can end the stack or jump over the rules that follow.
+      printf '%s\n' 'auth sufficient pam_unix.so' 'auth required pam_tally2.so' >"$login"
+      expect_login_check after-sufficient || return 1
+      printf '%s\n' 'auth [success=2 default=ignore] pam_unix.so' 'auth optional pam_unix.so' 'auth required pam_tally2.so' >"$login"
+      expect_login_check jumped-over || return 1
+      printf '%s\n' 'auth [default=1 success=ignore] pam_unix.so' 'auth required pam_tally2.so' >"$login"
+      expect_login_check jumped-over-after-a-failure || return 1
+      printf '%s\n' 'auth requisite pam_missing_lib.so' >>"$login"
+      expect_login_check after-the-jump "$login needs the module pam_missing_lib.so, which needs the missing library libgone.so." || return 1
+      printf '%s\n' 'auth sufficient pam_unix.so' 'account required pam_tally2.so' >"$login"
+      expect_login_check other-type "$login $absent" || return 1
+      printf '%s\n' '-auth required pam_tally2.so' >"$login"
+      expect_login_check dash "$login $absent" || return 1
+      # libpam knows the words in brackets only in small letters, and every result of a control that it cannot read is bad.
+      for control in '[DEFAULT=IGNORE]' '[success=ok default]'; do
+        printf 'auth %s pam_tally2.so\n' "$control" >"$login"
+        expect_login_check "$control" "$login $absent" || return 1
+      done
+      # It reads a backslash at the end of a line as a space.
+      printf '%s\n' "auth required\\" 'pam_tally2.so' >"$login"
+      expect_login_check continued "$login $absent" || return 1
+      printf '%s\n' 'password required pam_tally2.so' 'password include gone' "auth required /usr/lib/\$ISA/pam_tally2.so" \
+        'auth required pam_unknown_lib.so' >"$login"
+      expect_login_check password-and-unknown || return 1
+      printf 'session required %s/pam_missing_lib.so\n' "$security" >"$login"
+      expect_login_check dependency "$login needs the module $security/pam_missing_lib.so, which needs the missing library libgone.so." || return 1
+      printf 'auth required pam_%s.so\n' $'\e' >"$login"
+      expect_login_check escaped-module "$login needs the module \$'pam_\\E.so', which is not installed." || return 1
+      ;;
+    includes)
+      printf 'auth required pam_tally2.so\n' >"$root/etc/pam.d/common"
+      printf 'auth include common\naccount requisite pam_not_on_auth_stack.so\n' >"$root/etc/pam.d/left"
+      printf 'auth substack common\n' >"$vendor/right"
+      printf 'auth include left\n@include right\n' >"$login"
+      expect_login_check repeated "$root/etc/pam.d/common $absent" || return 1
+      printf 'auth include login\nauth required pam_unix.so\n' >"$root/etc/pam.d/common"
+      printf 'account requisite pam_tally2.so\n' >>"$vendor/right"
+      expect_login_check vendor "$vendor/right $absent" || return 1
+      # What ends a substack ends nothing else, and a jump counts all of it as one rule.
+      printf 'auth sufficient pam_unix.so\n' >"$root/etc/pam.d/part"
+      printf '%s\n' 'auth substack part' 'auth required pam_tally2.so' >"$login"
+      expect_login_check after-a-substack "$login $absent" || return 1
+      printf '%s\n' 'auth optional pam_unix.so' 'auth required pam_tally2.so' >"$root/etc/pam.d/part"
+      printf '%s\n' 'auth [success=1 default=ignore] pam_unix.so' 'auth substack part' >"$login"
+      expect_login_check substack-jumped-over || return 1
+      printf 'auth requisite pam_missing_lib.so\n' >>"$login"
+      expect_login_check after-a-jumped-over-substack \
+        "$login needs the module pam_missing_lib.so, which needs the missing library libgone.so." || return 1
+      printf 'auth include missing-stack\n' >"$login"
+      expect_login_check absent-include "$login includes missing-stack, which is missing." || return 1
+      printf 'auth required pam_tally2.so\n' >"$home/not-a-system-stack"
+      ln -s "$home/not-a-system-stack" "$root/etc/pam.d/in-home"
+      printf '@include in-home\n' >"$login"
+      expect_login_check home-include || return 1
+      ;;
+    shell)
+      chmod -x "$root/shell"
+      expect_login_check nonexecutable "The login shell $root/shell is missing or not executable." || return 1
+      rm "$root/shell"
+      expect_login_check missing "The login shell $root/shell is missing or not executable." || return 1
+      touch "$root/shell"
+      chmod +x "$root/shell"
+      printf '/bin/sh\n' >"$root/etc/shells"
+      expect_login_check unlisted-without-module || return 1
+      for control in 'auth optional' 'auth sufficient' 'auth [default=ignore]' 'session required'; do
+        printf 'auth required pam_unix.so\n%s pam_shells.so\n' "$control" >"$login"
+        expect_login_check "unlisted-$control" || return 1
+      done
+      printf 'auth required pam_shells.so\n' >>"$login"
+      expect_login_check unlisted "The login shell $root/shell is not listed in $root/etc/shells, which $login checks with pam_shells.so." || return 1
+      printf 'amy:x:2101:2102::%s:\n' "$home" >"$root/passwd"
+      expect_login_check default-shell || return 1
+      ;;
+    session)
+      # The login may find this program on a PATH of its own, so only a transaction that took it away tells something.
+      printf 'exec lightxdm-removed-program\n' >"$home/.xinitrc"
+      expect_login_check own-path || return 1
+      printf 'exec /opt/lightxdm-removed/start\n' >"$home/.xinitrc"
+      expect_login_check full-path "$desktop" || return 1
+      targets+=$'usr/bin/lightxdm-removed-program\n'
+      printf 'exec lightxdm-test-desktop\n' >"$home/.xinitrc"
+      expect_login_check other-program || return 1
+      printf 'exec lightxdm-removed-program\n' >"$home/.xinitrc"
+      expect_login_check x11 "$desktop" || return 1
+      [[ -e "$bin/called" ]] || { echo "root read the files of the home itself"; return 1; }
+      cp "$home/.xinitrc" "$home/.wayland-session"
+      printf 'exec lightxdm-test-desktop\n' >"$home/.xinitrc"
+      expect_login_check nonexecutable-wayland || return 1
+      chmod +x "$home/.wayland-session"
+      expect_login_check wayland "$desktop" || return 1
+      touch "$home/.config/lightxdm/no-autostart"
+      expect_login_check paused || return 1
+      rm "$home/.config/lightxdm/no-autostart"
+      # A session entry of a uwsm line, which the user can keep below the home as well.
+      cp "$bin/startx" "$bin/uwsm"
+      printf 'exec uwsm start -- lightxdm-removed.desktop\n' >"$home/.wayland-session"
+      expect_login_check uwsm-unknown-entry || return 1
+      targets+=$'usr/share/wayland-sessions/lightxdm-removed.desktop\n'
+      expect_login_check uwsm-removed-entry "$desktop" || return 1
+      printf 'exec uwsm start -- /usr/share/wayland-sessions/lightxdm-absent.desktop\n' >"$home/.wayland-session"
+      expect_login_check uwsm-entry-with-its-path "$desktop" || return 1
+      printf '\nif then\n' >>"$home/.wayland-session"
+      expect_login_check syntax || return 1
+      rm "$home/.wayland-session"
+      chmod 000 "$home/.xinitrc"
+      expect_login_check unreadable || return 1
+      rm "$home/.xinitrc"
+      expect_login_check absent-launcher || return 1
+      ;;
+    owner)
+      targets+=$'usr/bin/lightxdm-removed-program\n'
+      printf 'exec lightxdm-removed-program\n' >"$home/.xinitrc"
+      printf 'amy%s:x:2101:2102::%s:%s\n' $'\e' "$home" "$root/shell" >"$root/passwd"
+      expect_login_check escaped-account "${desktop/amy/\$\'amy\\E\'}" || return 1
+      printf 'auth required pam_tally2.so\n' >"$login"
+      printf 'amy:x:2101:2102::%s/no-home:%s\n' "$root" "$root/shell" >"$root/passwd"
+      expect_login_check absent-home "$login $absent" || return 1
+      # A home on a server that does not answer. A check that waits for it leaves a file.
+      printf 'amy:x:2101:2102::%s:%s\n' "$home" "$root/shell" >"$root/passwd"
+      printf 'exec lightxdm-test-desktop\n' >"$home/.xinitrc"
+      # shellcheck disable=SC2016  # expands in the stand-in
+      printf '#!/bin/bash\n[[ "${!#}" != @(%q|%q) ]] || { sleep 3; touch "$HOME/pacman-waited"; }\nexec /usr/bin/readlink "$@"\n' \
+        "$home" "$root/etc/pam.d/in-home" >"$bin/readlink"
+      chmod +x "$bin/readlink"
+      expect_login_check silent-home "$login $absent" || return 1
+      # Nor does a login file that leads into it hold pacman.
+      ln -s "$home/stack" "$root/etc/pam.d/in-home"
+      touch "$home/stack" "$bin/short"
+      printf '%s\n' 'auth include in-home' 'auth required pam_tally2.so' >"$login"
+      expect_login_check silent-link || return 1
+      rm "$bin/short"
+      rm "$root/passwd"
+      expect_login_check absent-account || return 1
+      rm "$root/etc/lightxdm/owner-uid"
+      printf 'amy:x:2101:2102::%s:%s\n' "$home" "$root/shell" >"$root/passwd"
+      expect_login_check absent-owner || return 1
+      ;;
+  esac
+)
+login_check_exec="$(sed -n 's/^Exec = //p' "$REPO_ROOT/alpm/zzzz-lightxdm-login-check.hook")"
+if [[ "$login_check_exec" == "/usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/bin /usr/bin/bash /usr/share/lightxdm/lib/login-check.sh" ]]; then
+  pass "the TTY1 login check hook starts with a clean environment"
+else
+  fail "TTY1 login check hook Exec: $login_check_exec"
+fi
+for login_check_group in controls includes shell session owner; do
+  if login_check_report="$(login_check_case "$login_check_group" 2>&1)"; then
+    pass "TTY1 login check reports only definite failures and changes no files ($login_check_group)"
+  else
+    fail "TTY1 login check ($login_check_group): $login_check_report"
+  fi
+done

@@ -2558,7 +2558,8 @@ exclusive_mode_verdicts_case() (
   printf '%s\n' "$caller_uid" >"$etc/lightxdm/owner-uid"
   chmod 755 "$etc/lightxdm"
   chmod 644 "$etc/lightxdm/owner-uid"
-  touch "$sess/usr/lib/security/pam_kwallet5.so" "$sess/usr/lib/security/pam_gnome_keyring.so"
+  touch "$sess/usr/lib/security/"{pam_kwallet5.so,pam_gnome_keyring.so,pam_unix.so}
+  printf 'auth required pam_unix.so\n' >"$root/pam-vendor/system-local-login"
 
   cat >"$bin/sudo" <<'EOF'
 #!/usr/bin/env bash

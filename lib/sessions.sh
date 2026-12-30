@@ -181,7 +181,13 @@ session_command_exists() {
   case "$cmd" in
     /*) path="${SESSION_ROOT:-}$cmd" ;;
     '' | */*) return 1 ;;
-    *) path="$(PATH="$HOME/.local/bin:$PATH" type -P -- "$cmd")" || return 1 ;;
+    *)
+      if ! path="$(PATH="$HOME/.local/bin:$PATH" type -P -- "$cmd")"; then
+        # The login check does not know the PATH of the login, only what a package transaction took away.
+        [[ -n "${login_check_gone:-}" && "$login_check_gone" != */"$cmd"/* ]]
+        return
+      fi
+      ;;
   esac
   [[ -f "$path" && -x "$path" ]]
 }
@@ -1483,16 +1489,17 @@ check_session_command_present() {
   return 1
 }
 
-# Check startup commands before changing the user's session configuration
+# Check startup commands. The hook requests a distinct status for missing programs.
 check_session_commands() {
   local template="$1" base="${2:-${1##*/}}" session_line session_command package="" install_package=""
+  local missing_status="${3:-1}"
   if [[ ! -r "$template" ]]; then
     log "Cannot read $template; fix its permissions and re-run."
     return 1
   fi
   check_session_command_present "$template" || return 1
   if [[ "$base" != .wayland-session && "$base" != .wayland-session-* ]]; then
-    check_x11_startup_commands || return 1
+    check_x11_startup_commands || return "$missing_status"
   fi
 
   session_line="$(template_session_exec "$template")" || return 1
@@ -1503,15 +1510,18 @@ check_session_commands() {
     unwrap_uwsm_start_exec "uwsm $uwsm_args"; then
     if ! session_command_exists "$uwsm_cmd"; then
       log "Missing command: $uwsm_cmd. Install uwsm (or remove the uwsm start wrapper from $template), then re-run."
-      return 1
+      return "$missing_status"
     fi
     if [[ -n "$_UWSM_WRAPPED_MISSING_REASON" ]]; then
       log "uwsm start target unavailable in $template ($_UWSM_WRAPPED_MISSING_REASON). Install your session or fix $template, then re-run."
+      [[ "$_UWSM_WRAPPED_MISSING_REASON" != @('missing command: '|'missing session entry: /')* &&
+        "${login_check_gone:-}" != */"$_UWSM_WRAPPED_MISSING_CMD"/* ]] ||
+        return "$missing_status"
       return 1
     fi
     if [[ -n "$_UWSM_WRAPPED_TRY_EXEC" ]] && ! session_command_exists "$_UWSM_WRAPPED_TRY_EXEC"; then
       log "Missing command: $_UWSM_WRAPPED_TRY_EXEC (missing TryExec: $_UWSM_WRAPPED_TRY_EXEC in $_UWSM_WRAPPED_ENTRY). Install your session and ensure $_UWSM_WRAPPED_TRY_EXEC is available, then re-run."
-      return 1
+      return "$missing_status"
     fi
     session_line="$_UWSM_WRAPPED_EXEC_LINE"
   fi
@@ -1536,7 +1546,20 @@ check_session_commands() {
   else
     log "Missing command: $session_command. Install your session and ensure its command is on PATH, then re-run."
   fi
-  return 1
+  return "$missing_status"
+}
+
+# Run under the login owner's rights with the names of the programs and sessions that a transaction took away. A paused,
+# invalid or uninspectable launcher gives no verdict, and neither does another name that is not on this PATH.
+check_login_session_programs() {
+  local launcher="$HOME/.xinitrc" login_check_gone=""
+  printf -v login_check_gone '/%s' "$@"
+  login_check_gone+=/
+  [[ ! -e "$HOME/.config/lightxdm/no-autostart" ]] || return 0
+  [[ ! -x "$HOME/.wayland-session" ]] || launcher="$HOME/.wayland-session"
+  [[ -f "$launcher" && -r "$launcher" ]] || return 0
+  check_template_syntax "$launcher" || return 0
+  check_session_commands "$launcher" "" 64
 }
 
 # Collect ready non-builtin custom .desktop sessions into _CUSTOM_SESSION_{ENTRIES,TYPES,NAMES,LABELS}, and the labels

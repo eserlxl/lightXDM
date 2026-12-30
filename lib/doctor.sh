@@ -829,7 +829,11 @@ doctor_check_login_hooks() {
     diag_record_check "$json_mode" "Shell syntax" "fail" "$syntax_detail"
     issues=$((issues + 1))
   fi
-  if [[ $installed_any -eq 1 ]]; then
+  local shell_problem=""
+  if [[ -n "$login_shell" ]] && shell_problem="$(pam_login_shell_problem "$login_shell")" && [[ -n "$shell_problem" ]]; then
+    diag_record_check "$json_mode" "Login shell auto-start" "fail" "$shell_problem"
+    issues=$((issues + 1))
+  elif [[ $installed_any -eq 1 ]]; then
     local doc_hook_kind="$SHELL_HOOK_STATUS_KIND" doc_env_name="" doc_env_val="" doc_hook_display="$SHELL_HOOK_STATUS_DISPLAY"
     # For a refused home (unset, not a directory, or a link main did not follow) the Home directory check says
     # why, and --recover, --fix and --setup-shell, the remedies this check would name, refuse that home too.
@@ -1660,13 +1664,20 @@ doctor_check_pam() {
   local login_content="" LOGIN_PATH_STATE="" LOGIN_PATH_REASON=""
   inspect_login_pam_path 1
   if [[ "$LOGIN_PATH_STATE" == "ok" ]] && login_content="$(read_pam_file "$LOGIN_FILE" 1 2>/dev/null)"; then
-    local login_problem="" pam_backup="${LOGIN_FILE}.lightxdm.bak"
+    local login_problem="" login_detail="" pam_backup="${LOGIN_FILE}.lightxdm.bak"
     if login_problem="$(printf '%s' "$login_content" | pam_auth_stack_problem)" && [[ -n "$login_problem" ]]; then
       printf -v diag_msg '%s is %s' "$LOGIN_FILE" "$login_problem"
       if [[ -f "$pam_backup" && ! -L "$pam_backup" ]]; then
         printf -v diag_msg '%s — restore it from the backup with: sudo cp -- %q %q' "$diag_msg" "$pam_backup" "$LOGIN_FILE"
       fi
-      diag_record_check "$json_mode" "PAM login" "fail" "$diag_msg"
+      login_detail="$diag_msg"
+    fi
+
+    while IFS= read -r login_problem; do
+      login_detail+="${login_detail:+ — }$login_problem"
+    done < <(pam_login_problems)
+    if [[ -n "$login_detail" ]]; then
+      diag_record_check "$json_mode" "PAM login" "fail" "$login_detail"
       issues=$((issues + 1))
     fi
 

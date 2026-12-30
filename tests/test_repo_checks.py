@@ -101,6 +101,27 @@ When = PostTransaction
 Exec = /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/bin /usr/bin/bash /usr/share/lightxdm/lib/package-update.sh
 """
 
+VALID_LOGIN_CHECK_HOOK = """\
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Path
+Target = usr/lib/security/*
+Target = usr/lib/lib*.so.*
+Target = usr/lib/pam.d/*
+Target = etc/pam.d/*
+Target = etc/shells
+Target = usr/bin/*
+Target = usr/share/wayland-sessions/*
+Target = usr/share/xsessions/*
+
+[Action]
+When = PostTransaction
+NeedsTargets
+Exec = /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/bin /usr/bin/bash /usr/share/lightxdm/lib/login-check.sh
+"""
+
 # The fixture docs/ tree; every fixture docs/development.md lists it.
 FIXTURE_DOCS_TREE = """\
 ├── docs/
@@ -132,13 +153,13 @@ VALID_MODULE_DOCS = (
 ## Project Structure
 ```
 lightXDM/
-├── lib/                     # modules sourced beside the scripts (common.sh, status.sh), tty1-login.sh and package-update.sh
+├── lib/                     # modules sourced beside the scripts (common.sh, status.sh), tty1-login.sh, package-update.sh and login-check.sh
 """
     + FIXTURE_DOCS_TREE
     + """\
 ```
 
-- **Lint entries:** `lib/tty1-login.sh`, `lib/package-update.sh`, `lib/common.sh` and `lib/status.sh` are listed
+- **Lint entries:** `lib/tty1-login.sh`, `lib/package-update.sh`, `lib/login-check.sh`, `lib/common.sh` and `lib/status.sh` are listed
   in `scripts=()` in `lint.sh`; `lint.sh` checks each `lib/*.sh` standalone.
 
 ### `lib/common.sh` (shared helpers)
@@ -265,6 +286,7 @@ def _create_valid_fixture(root: Path) -> None:
     (root / "lib" / "status.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
     (root / "lib" / "tty1-login.sh").touch()
     (root / "lib" / "package-update.sh").touch()
+    (root / "lib" / "login-check.sh").touch()
     (root / "install.sh").write_text(
         '#!/usr/bin/env bash\n'
         '. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"\n'
@@ -290,6 +312,7 @@ def _create_valid_fixture(root: Path) -> None:
     (root / "pam" / "login-pacnew-note.sh").write_text("#!/usr/bin/env sh\n", encoding="utf-8")
     (root / "alpm" / "lightxdm-login-pacnew.hook").write_text(VALID_ALPM_HOOK, encoding="utf-8")
     (root / "alpm" / "zzz-lightxdm-update.hook").write_text(VALID_UPDATE_HOOK, encoding="utf-8")
+    (root / "alpm" / "zzzz-lightxdm-login-check.hook").write_text(VALID_LOGIN_CHECK_HOOK, encoding="utf-8")
 
     shutil.copyfile(REPO_ROOT / "polkit" / "49-nopasswd.rules", root / "polkit" / "49-nopasswd.rules")
     shutil.copyfile(REPO_ROOT / "LICENSE", root / "LICENSE")
@@ -392,6 +415,11 @@ class RepoIntegrityTests(unittest.TestCase):
             "aur/aurgen.install.yaml": ("Missing packaging manifest: {}",),
             "alpm/lightxdm-login-pacnew.hook": ("Missing ALPM hook: {}",),
             "alpm/zzz-lightxdm-update.hook": ("Missing ALPM hook: {}",),
+            "alpm/zzzz-lightxdm-login-check.hook": ("Missing ALPM hook: {}",),
+            "lib/login-check.sh": (
+                "alpm/zzzz-lightxdm-login-check.hook Exec = target '/usr/share/lightxdm/lib/login-check.sh' "
+                "missing on disk at '{}'",
+            ),
             "lib/package-update.sh": (
                 "alpm/zzz-lightxdm-update.hook Exec = target '/usr/share/lightxdm/lib/package-update.sh' "
                 "missing on disk at '{}'",
@@ -1124,10 +1152,12 @@ class RepoIntegrityTests(unittest.TestCase):
             unmatched_ok = _run_integrity(root)
             self.assertEqual(unmatched_ok.returncode, 0, unmatched_ok.stderr)
 
-    def test_update_hook_and_script_must_be_packaged(self):
+    def test_lib_hooks_and_scripts_must_be_packaged(self):
         cases = (
             ("usr/share/libalpm/hooks", "zzz-lightxdm-update.hook", "path", "alpm"),
             ("usr/share/$pkgname/lib", "package-update.sh", "Exec = target", "lib"),
+            ("usr/share/libalpm/hooks", "zzzz-lightxdm-login-check.hook", "path", "alpm"),
+            ("usr/share/$pkgname/lib", "login-check.sh", "Exec = target", "lib"),
         )
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
@@ -1192,6 +1222,34 @@ class RepoIntegrityTests(unittest.TestCase):
             )
             proc = _run_integrity(root)
             self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_login_check_hook_needs_remove_and_all_paths(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _create_valid_fixture(root)
+            hook = root / "alpm" / "zzzz-lightxdm-login-check.hook"
+            lines = VALID_LOGIN_CHECK_HOOK.splitlines(keepends=True)
+            for line in lines:
+                if not line.startswith(("Operation = Remove", "Target = ")):
+                    continue
+                with self.subTest(line=line.strip()):
+                    hook.write_text(VALID_LOGIN_CHECK_HOOK.replace(line, ""), encoding="utf-8")
+                    proc = _run_integrity(root)
+                    self.assertEqual(proc.returncode, 1, proc.stderr)
+                    self.assertIn(f"alpm/{hook.name} [Trigger] missing {line.strip()}", proc.stderr)
+
+    def test_only_the_login_check_hook_takes_the_targets(self):
+        for name, text, problem in (
+            ("zzzz-lightxdm-login-check", VALID_LOGIN_CHECK_HOOK.replace("NeedsTargets\n", ""), "missing NeedsTargets"),
+            ("zzz-lightxdm-update", VALID_UPDATE_HOOK + "NeedsTargets\n", "has unexpected key 'NeedsTargets'"),
+        ):
+            with self.subTest(hook=name), tempfile.TemporaryDirectory() as tmpdir:
+                root = Path(tmpdir)
+                _create_valid_fixture(root)
+                (root / "alpm" / f"{name}.hook").write_text(text, encoding="utf-8")
+                proc = _run_integrity(root)
+                self.assertEqual(proc.returncode, 1, proc.stderr)
+                self.assertIn(f"alpm/{name}.hook [Action] {problem}", proc.stderr)
 
     def test_broken_alpm_hook_exec_fails(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1727,13 +1785,13 @@ class RepoIntegrityTests(unittest.TestCase):
 ## Project Structure
 ```
 lightXDM/
-├── lib/                     # modules sourced (common.sh, status.sh, uninst.sh), tty1-login.sh and package-update.sh
+├── lib/                     # modules sourced (common.sh, status.sh, uninst.sh), tty1-login.sh, package-update.sh and login-check.sh
 """
                 + FIXTURE_DOCS_TREE
                 + """\
 ```
 
-- **Lint entries:** `lib/tty1-login.sh`, `lib/package-update.sh`, `lib/common.sh`, `lib/status.sh`
+- **Lint entries:** `lib/tty1-login.sh`, `lib/package-update.sh`, `lib/login-check.sh`, `lib/common.sh`, `lib/status.sh`
   and `lib/uninst.sh` are listed
   in `scripts=()` in `lint.sh`; `lint.sh` checks each `lib/*.sh` standalone.
 

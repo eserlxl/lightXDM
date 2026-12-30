@@ -1565,7 +1565,8 @@ fi
 sym_doc_report=""
 chmod 755 "$doctor_dir"
 sym_doc_top="$(readlink -f "$doctor_dir")"
-for sym_doc_shell in /usr/bin/bash /usr/bin/zsh /usr/bin/tcsh; do
+install -Dm755 /dev/null "$doctor_root/usr/bin/tcsh"
+for sym_doc_shell in /usr/bin/bash /usr/bin/zsh "$doctor_root/usr/bin/tcsh"; do
   reset_doctor_gnome_fixture
   mv "$doctor_home" "$doctor_dir/home_real"
   ln -s "$doctor_dir/home_real" "$doctor_home"

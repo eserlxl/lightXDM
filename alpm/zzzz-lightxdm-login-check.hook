@@ -1,0 +1,20 @@
+# Check the next TTY1 login after the package update hook has run.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Path
+Target = usr/lib/security/*
+Target = usr/lib/lib*.so.*
+Target = usr/lib/pam.d/*
+Target = etc/pam.d/*
+Target = etc/shells
+Target = usr/bin/*
+Target = usr/share/wayland-sessions/*
+Target = usr/share/xsessions/*
+
+[Action]
+Description = Checking the next TTY1 login (lightXDM)...
+When = PostTransaction
+NeedsTargets
+Exec = /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/bin /usr/bin/bash /usr/share/lightxdm/lib/login-check.sh

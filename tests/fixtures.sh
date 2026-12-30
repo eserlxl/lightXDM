@@ -353,8 +353,11 @@ for startup_command in startx X startxfce4 startlxqt startlxde mate-session cinn
   cp "$STUB_BIN/chown" "$STUB_BIN/$startup_command"
 done
 export SESSION_ROOT="$TMP_DIR/session_root"
-export PAM_VENDOR_DIR="$TMP_DIR/pam-vendor"
-mkdir -p "$SESSION_ROOT/usr/lib/security" "$SESSION_ROOT/usr/bin"
+export PAM_VENDOR_DIR="$SESSION_ROOT/usr/lib/pam.d"
+mkdir -p "$SESSION_ROOT/usr/lib/"{security,pam.d} "$SESSION_ROOT/usr/bin"
+printf 'auth required pam_unix.so\n' >"$SESSION_ROOT/usr/lib/pam.d/system-login"
+printf 'auth include system-login\n' >"$SESSION_ROOT/usr/lib/pam.d/system-local-login"
+touch "$SESSION_ROOT/usr/lib/security/"{pam_unix.so,pam_nologin.so,pam_permit.so,pam_deny.so}
 touch "$SESSION_ROOT/usr/lib/security/pam_kwallet5.so" "$SESSION_ROOT/usr/lib/security/pam_gnome_keyring.so"
 cp "$STUB_BIN/chown" "$SESSION_ROOT/usr/lib/plasma-dbus-run-session-if-needed"
 cp "$STUB_BIN/chown" "$SESSION_ROOT/usr/bin/startplasma-wayland"

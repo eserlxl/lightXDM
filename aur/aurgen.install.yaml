@@ -48,14 +48,14 @@ pam:
   permissions: read-only
   exclude: []
 
-# The modules install.sh, uninstall.sh and enable-autologin.sh source from lib/ beside them
+# The shared modules and the scripts run by agetty and pacman
 lib:
   source: lib
   destination: usr/share/$pkgname/lib
   permissions: read-only
   exclude: []
 
-# Pacman hooks for the login.pacnew reminder and renewal of unedited login files
+# Pacman hooks for the login.pacnew reminder, renewal of unedited login files and the next TTY1 login check
 alpm:
   source: alpm
   destination: usr/share/libalpm/hooks

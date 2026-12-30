@@ -412,9 +412,9 @@ shell_hook_file_state() {
 inspect_shell_hook_status() {
   local shell_user="${1-$(desktop_user)}" passwd_line="" login_shell=""
   local rel="" home="${HOME%/}" target="" parent="" seg segs=() dir_check="" detail="" link_text=""
-  if [[ -n "$shell_user" ]] && command -v getent >/dev/null 2>&1; then
-    passwd_line="$(getent passwd "$shell_user" 2>/dev/null || true)"
+  if [[ -n "$shell_user" ]] && passwd_line="$(getent passwd "$shell_user" 2>/dev/null)"; then
     login_shell="${passwd_line##*:}"
+    [[ -z "$passwd_line" ]] || login_shell="${login_shell:-/bin/sh}"
   fi
   SHELL_HOOK_STATUS_LOGIN_SHELL="$login_shell"
   SHELL_HOOK_STATUS_KIND="unknown"

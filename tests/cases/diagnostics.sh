@@ -13,6 +13,7 @@ doctor_etc="$doctor_dir/etc"
 doctor_root="$doctor_dir/sysroot"
 rm -rf "$doctor_dir"
 mkdir -p "$doctor_home/.config/lightxdm" "$doctor_state" "$doctor_bin" "$doctor_etc/pam.d" "$doctor_etc/lightxdm" "$doctor_etc/systemd/system" "$doctor_etc/getty@tty1.service.d" "$doctor_root/usr/bin" "$doctor_root/usr/lib/security"
+touch "$doctor_root/usr/lib/security/"{pam_unix.so,pam_nologin.so,pam_permit.so,pam_deny.so}
 
 ln -sf "$STUB_BIN/stat" "$doctor_bin/stat"
 # In a chroot the installed findmnt tells that this system has not booted, and --doctor leaves out the kernel check.
@@ -193,6 +194,7 @@ auth       include      system-local-login
 session    include      system-local-login
 EOF
 }
+
 # The update command the doctor's remedies name.
 doctor_update_cmd="$CMD_INSTALL --update"
 
@@ -662,8 +664,10 @@ if [[ $doc_rc -ne 0 || "$doc_out" != *"Login shell auto-start: ok (/usr/bin/bash
   doctor_ok=0
   doctor_report+=" v110-own-line rc=$doc_rc out=[$doc_out] fix_rc=$doc_fix_rc fix=[$doc_fix_out];"
 fi
-doc_out="$(FAKE_SHELL=/usr/bin/tcsh run_doctor_cmd --doctor 2>&1)" || :
-if [[ "$doc_out" != *"Login shell auto-start: WARN (/usr/bin/tcsh does not read ~/.bash_profile — verify TTY1 auto-start block per \"Other login shells\" in $REPO_ROOT/docs/startx-autologin.md)"* ]] ||
+doc_tcsh="$doctor_root/usr/bin/tcsh"
+install -m755 /dev/null "$doc_tcsh"
+doc_out="$(FAKE_SHELL="$doc_tcsh" run_doctor_cmd --doctor 2>&1)" || :
+if [[ "$doc_out" != *"Login shell auto-start: WARN ($doc_tcsh does not read ~/.bash_profile — verify TTY1 auto-start block per \"Other login shells\" in $REPO_ROOT/docs/startx-autologin.md)"* ]] ||
   ! grep -Eq '^#+ Other login shells$' "$REPO_ROOT/docs/startx-autologin.md"; then
   doctor_ok=0
   doctor_report+=" other-shell-heading out=[$doc_out];"
@@ -2947,6 +2951,31 @@ if [[ $doc_rc -ne 0 || "$doc_out" != *"Doctor: PASS" || "$doc_out" == *"warning(
   "$doc_out" != *"PAM keyring: ok ($doctor_etc/pam.d/login)"* ]]; then
   doctor_ok=0
   doctor_report+=" sym-pamd-dir rc=$doc_rc out=[$doc_out];"
+fi
+
+# The same failures the pacman hook names appear in the normal doctor rows.
+reset_doctor_gnome_fixture
+printf 'auth required pam_tally2.so\n' >"$doctor_etc/pam.d/system-local-login"
+doc_login_want="$doctor_etc/pam.d/system-local-login needs the module pam_tally2.so, which is not installed."
+doc_shell_want="The login shell $doctor_root/removed-shell is missing or not executable."
+doc_login_rc=0 doc_login_json_rc=0
+doc_login_out="$(FAKE_SHELL="$doctor_root/removed-shell" run_doctor_cmd --doctor 2>&1)" || doc_login_rc=$?
+doc_login_json="$(FAKE_SHELL="$doctor_root/removed-shell" run_doctor_cmd --doctor --json 2>"$doctor_dir/login-check.err")" || doc_login_json_rc=$?
+if [[ $doc_login_rc -eq 1 && $doc_login_json_rc -eq 1 && ! -s "$doctor_dir/login-check.err" &&
+  "$doc_login_out" == *"PAM login: FAIL ($doc_login_want)"* &&
+  "$doc_login_out" == *"Login shell auto-start: FAIL ($doc_shell_want)"* ]] &&
+  JSON_OUT="$doc_login_json" PAM_WANT="$doc_login_want" SHELL_WANT="$doc_shell_want" python3 -B - <<'PY'
+import json, os
+checks = json.loads(os.environ["JSON_OUT"])["checks"]
+for name, expected in (("PAM login", "PAM_WANT"), ("Login shell auto-start", "SHELL_WANT")):
+    assert [row for row in checks if row["name"] == name] == [
+        {"name": name, "status": "fail", "detail": os.environ[expected]}
+    ]
+PY
+then
+  pass "--doctor reports the hook's missing module and shell in prose and JSON"
+else
+  fail "--doctor TTY1 login failures: rc=$doc_login_rc/$doc_login_json_rc out=$doc_login_out json=$doc_login_json"
 fi
 
 # Password-less PAM auth rules (sufficient or bracketed success=done/jump) before the keyring rule warn in --doctor

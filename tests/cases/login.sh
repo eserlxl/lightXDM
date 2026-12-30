@@ -7112,7 +7112,8 @@ for sg_lib_row in \
   sg_lib_txt="$(run_sg_lib --status 2>&1)"
   sg_lib_json="$(run_sg_lib --status --json 2>/dev/null)"
   sg_lib_doc="$(run_sg_lib --doctor --json 2>/dev/null)"
-  sg_lib_judged="$(sort -u "$sg_lib/ldd.log")"
+  # --doctor gives the PAM modules to ldd as well.
+  sg_lib_judged="$(sort -u "$sg_lib/ldd.log" | grep -v '/usr/lib/security/')"
   set -e
   if ! TXT="$sg_lib_txt" ST="$sg_lib_json" DOC="$sg_lib_doc" PIN="$sg_lib_pin" PKGS="$sg_lib_pkgs" NOT="$sg_lib_not" \
     JUDGED="$sg_lib_judged" GNOME="$sg_case/bin/pinentry-gnome3" PYTHONDONTWRITEBYTECODE=1 python3 -B - 2>"$sg_lib/py.err" <<'PY'

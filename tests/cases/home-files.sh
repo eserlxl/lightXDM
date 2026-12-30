@@ -3899,7 +3899,7 @@ fi
 
 # Live --install-session on a native uwsm entry also writes no generator and one uwsm
 mkdir -p "$uw_wrap_root/usr/lib/security"
-: >"$uw_wrap_root/usr/lib/security/pam_gnome_keyring.so"
+touch "$uw_wrap_root/usr/lib/security/"{pam_gnome_keyring.so,pam_unix.so}
 rm -rf "$uw_wrap_home"
 mkdir -p "$uw_wrap_home"
 : >"$uw_wrap_dir/sudo.log"
@@ -4326,8 +4326,7 @@ mkdir -p "$fix_home" "$fix_state" "$fix_etc/pam.d" "$fix_etc/lightxdm" "$fix_etc
   "$fix_etc/getty@tty1.service.d" "$fix_root/usr/lib/security" "$fix_root/usr/bin" "$fix_bin"
 
 cp "$setup_shell_bin/"{id,pacman,startx,X,stat} "$fix_bin/"
-: >"$fix_root/usr/lib/security/pam_gnome_keyring.so"
-: >"$fix_root/usr/lib/security/pam_kwallet5.so"
+touch "$fix_root/usr/lib/security/"{pam_gnome_keyring.so,pam_kwallet5.so,pam_unix.so}
 cat >"$fix_root/usr/bin/gnome-session" <<'EOF'
 #!/usr/bin/env bash
 exit 0

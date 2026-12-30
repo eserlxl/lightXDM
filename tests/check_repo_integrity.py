@@ -50,6 +50,7 @@ class AlpmHook:
     trigger: dict[str, tuple[str, ...]]
     when: str
     script_dir: str
+    needs_targets: bool = False
 
 
 ALPM_HOOKS = (
@@ -67,8 +68,29 @@ ALPM_HOOKS = (
         "PostTransaction",
         "lib",
     ),
+    AlpmHook(
+        "alpm/zzzz-lightxdm-login-check.hook",
+        "/usr/share/libalpm/hooks/zzzz-lightxdm-login-check.hook",
+        {
+            "Operation": ("Install", "Upgrade", "Remove"),
+            "Type": ("Path",),
+            "Target": (
+                "usr/lib/security/*",
+                "usr/lib/lib*.so.*",
+                "usr/lib/pam.d/*",
+                "etc/pam.d/*",
+                "etc/shells",
+                "usr/bin/*",
+                "usr/share/wayland-sessions/*",
+                "usr/share/xsessions/*",
+            ),
+        },
+        "PostTransaction",
+        "lib",
+        needs_targets=True,
+    ),
 )
-ALPM_HOOK_ACTION_KEYS = {"Description", "When", "Exec", "Depends"}
+ALPM_HOOK_ACTION_KEYS = {"Description", "When", "Exec", "Depends", "NeedsTargets"}
 
 CONDITIONAL_MAPPINGS = {
     "man": "usr/share/man/man1",
@@ -106,8 +128,8 @@ CASE_SOURCE_RE = re.compile(r"source[ \t]+(tests/cases/[^\s;]+\.sh)(?=[\s;]|$)")
 MODULE_DOCS_PATH = "docs/development.md"
 # lib/x11-startup.sh renders the bundled X11 launchers rather than holding functions extracted from
 # install.sh, so the "Script modules" text describes it instead of a heading of its own.
-# agetty and pacman run tty1-login.sh and package-update.sh as programs.
-MODULE_DOCS_NO_HEADING = {"x11-startup.sh", "tty1-login.sh", "package-update.sh"}
+# agetty and pacman run tty1-login.sh, package-update.sh and login-check.sh as programs.
+MODULE_DOCS_NO_HEADING = {"x11-startup.sh", "tty1-login.sh", "package-update.sh", "login-check.sh"}
 STRUCTURE_LIB_LINE_RE = re.compile(r"^\W*lib/\s+#(.*)$")
 MODULE_NAME_RE = re.compile(r"[A-Za-z0-9_.-]+\.sh")
 DOCS_TREE_LINE_RE = re.compile(r"^[│ ]*[├└]── docs/(?:\s+#.*)?$")
@@ -642,10 +664,10 @@ def _parse_alpm_hook(root: Path, source: str, errors: list[str]) -> dict[str, di
                 sections[sec_name] = active_fields
             continue
 
-        if "=" not in stripped:
+        if "=" not in stripped and (stripped != "NeedsTargets" or current_section != "Action"):
             errors.append(f"{source}:{line_no}: malformed line: {stripped!r}")
             continue
-        key, val = stripped.split("=", 1)
+        key, _, val = stripped.partition("=")
         key = key.strip()
         val = val.strip()
         if not HOOK_KEY_RE.match(key):
@@ -694,6 +716,11 @@ def _validate_alpm_hook_sections(
 
     for key in sorted(set(action) - ALPM_HOOK_ACTION_KEYS):
         errors.append(f"{source} [Action] has unexpected key '{key}'")
+
+    if hook.needs_targets and "NeedsTargets" not in action:
+        errors.append(f"{source} [Action] missing NeedsTargets")
+    elif "NeedsTargets" in action and not hook.needs_targets:
+        errors.append(f"{source} [Action] has unexpected key 'NeedsTargets'")
 
     when_values = action.get("When", [])
     if not when_values:

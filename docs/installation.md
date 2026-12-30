@@ -93,11 +93,20 @@ The [package hook](development.md#packaging-lint-and-fixtures) reads only the re
 
 **Move personal commands outside [zsh and fish markers](startx-autologin.md#zsh-and-fish-users) before any manual update.** In a clone run `git pull` then `bash install.sh --update`. Add `--dry-run` to preview. [Review waiting templates](cli-reference.md#update) and read the final checks even on success.
 
-To update only by hand, disable the hook with the following commands. Each account then runs `lightxdm-update` after a package update.
+To update only by hand, disable the renewal hook with the following commands. Each account then runs `lightxdm-update` after a package update.
 
 ```sh
 sudo mkdir -p /etc/pacman.d/hooks
 sudo ln -s /dev/null /etc/pacman.d/hooks/zzz-lightxdm-update.hook
+```
+
+After the renewal hook, `zzzz-lightxdm-login-check.hook` checks the machine login owner's next TTY1 login when a package transaction changes PAM, shared libraries, programs or session files. If it says **the next login on TTY1 would fail**, repair the listed problem before logging out or restarting. The message names a missing PAM include, a required PAM module that cannot load, an unusable login shell, or a launcher with a missing program. Run `lightxdm-install --doctor` as the owner to see which desktop program is missing.
+
+The check is read-only and prints no diagnostic when it finds no problem. It needs the owner record and the account. PAM and the login shell are checked even when the home directory does not answer. A paused, unreadable or invalid launcher gives no desktop diagnostic. A program is missing when its full path is gone, or when the transaction removed a command that is now neither on the system path nor in the owner's `~/.local/bin`. These commands disable the check independently.
+
+```sh
+sudo mkdir -p /etc/pacman.d/hooks
+sudo ln -s /dev/null /etc/pacman.d/hooks/zzzz-lightxdm-login-check.hook
 ```
 
 ### Updating the PAM login file
