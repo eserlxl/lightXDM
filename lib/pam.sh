@@ -806,7 +806,7 @@ configure_pam() {
       if [[ "$deferred_record" == gnome || "$deferred_record" == kwallet || $deferred_has_rule -eq 1 ]]; then
         local deferred_hint
         deferred_hint="$(pam_restore_hint "$de" "$backend")"
-        log "Some or all of lightXDM's $backend keyring lines are not in $LOGIN_FILE (removed or commented out), which has your own edits, so --update leaves it alone. Add them back with $(script_cmd install.sh) $deferred_hint, or turn keyring unlock off with sudo $(script_cmd uninstall.sh) --keyring-only."
+        log "Some or all of lightXDM's $backend keyring lines are not in $LOGIN_FILE (removed or commented out), which has your own edits, so --update leaves it alone. Add them back with $(script_cmd install.sh) $deferred_hint, or turn keyring unlock off with $(script_cmd uninstall.sh) --keyring-only."
       fi
       return 0
     fi
@@ -869,13 +869,13 @@ configure_pam() {
     if dropin_enables_autologin "$drop_in"; then
       # enable-autologin.sh --disable removes only its own drop-ins; a foreign one is removed by hand.
       local disable_cmd
-      disable_cmd="sudo $(script_cmd enable-autologin.sh) --disable"
+      disable_cmd="$(script_cmd enable-autologin.sh) --disable"
       case "${drop_in##*/}" in
         lightxdm-autologin.conf) ;;
         override.conf) is_legacy_autologin_override "$drop_in" || disable_cmd="sudo rm $(printf '%q' "$drop_in") && sudo systemctl daemon-reload" ;;
         *) disable_cmd="sudo rm $(printf '%q' "$drop_in") && sudo systemctl daemon-reload" ;;
       esac
-      log "WARNING: TTY1 autologin is enabled ($drop_in); it cannot unlock the keyring. Disable it with '$disable_cmd', or keep autologin and remove the keyring lines with 'sudo $(script_cmd uninstall.sh) --keyring-only'."
+      log "WARNING: TTY1 autologin is enabled ($drop_in); it cannot unlock the keyring. Disable it with '$disable_cmd', or keep autologin and remove the keyring lines with '$(script_cmd uninstall.sh) --keyring-only'."
       # shellcheck disable=SC2034  # install_main's local, read only in install.sh
       autologin_active=1
       break
@@ -896,7 +896,7 @@ check_active_autologin_dropin() {
     if [[ "$auto_line" =~ ^enabled\ for\ ([^[:space:]]+)\ \((.*)\)$ ]]; then
       auto_user="${BASH_REMATCH[1]}"
       auto_file="${BASH_REMATCH[2]}"
-      notes+=("enabled for $auto_user ($auto_file); autologin logs in without a password and cannot unlock the keyring — disable with: sudo $(script_cmd enable-autologin.sh) --disable")
+      notes+=("enabled for $auto_user ($auto_file); autologin logs in without a password and cannot unlock the keyring — disable with: $(script_cmd enable-autologin.sh) --disable")
     elif [[ "$auto_line" =~ ^Warning:\ (.*)\ still\ enables\ autologin\.$ ]]; then
       foreign_file="${BASH_REMATCH[1]}"
       notes+=("enabled by $foreign_file; autologin logs in without a password and cannot unlock the keyring — disable with: sudo rm $(printf '%q' "$foreign_file") && sudo systemctl daemon-reload")
@@ -1274,7 +1274,7 @@ skip_keyring_pam() {
   login_content="$(read_pam_file "$LOGIN_FILE" "$preview")" || return 0
   pam_has_keyring_rule <<<"$login_content" || rc=$?
   if [[ $rc -eq 0 ]]; then
-    note="The keyring lines in $LOGIN_FILE stay active; to remove the ones lightXDM added, run: sudo $(script_cmd uninstall.sh) --keyring-only"
+    note="The keyring lines in $LOGIN_FILE stay active; to remove the ones lightXDM added, run: $(script_cmd uninstall.sh) --keyring-only"
     if [[ $preview -eq 1 ]]; then
       printf '  note: %s\n' "$note"
     # enable-autologin.sh names the lines and this command itself, at the end of an --autologin run.

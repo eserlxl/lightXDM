@@ -30,7 +30,7 @@ Run `lightxdm-install --list-packages --de <id>` or `bash install.sh --list-pack
 
 With `--no-packages`, install the desktop, its dependencies and any keyring or [Polkit agent](polkit-support.md#-manual-polkit-agent-startup) yourself. [Custom sessions](#custom-sessions) imply this option, because lightXDM has no package list for them. The installer still [checks the session commands](#what-the-installer-does) and configures the login.
 
-**Keep the X server when removing a display manager.** SDDM, LightDM and LXDM can bring in `xorg-server` as a dependency, so `pacman -Rs` can remove it too. When managing packages for a built-in X11 desktop, the owner's install or update marks the server or its provider as explicitly installed. With `--no-packages`, run `sudo pacman -D --asexplicit xorg-server` yourself before removing the display manager if you use that server.
+**Keep the X server when removing a display manager.** SDDM, LightDM and LXDM can bring in `xorg-server` as a dependency, so `pacman -Rs` can remove it too. When managing packages for a built-in X11 desktop, the owner's install or update marks the server or its provider as explicitly installed. The same happens for a custom X11 session. In an account other than the owner's, the install of a custom X11 session only names the command. For a built-in desktop with `--no-packages`, run `sudo pacman -D --asexplicit xorg-server` yourself before removing the display manager if you use that server.
 
 Optional packages include `uwsm` for [starting a Wayland compositor as a user service](cli-reference.md#custom-sessions-and-templates), `pinentry` and its [backend libraries](gpg-agent.md#automated-setup---setup-gpg) for graphical GPG prompts, and `bash-completion` for Bash completion. Check [screen locking](#screen-locking-with-light-locker) before leaving LightDM.
 
@@ -63,8 +63,8 @@ The [package](https://aur.archlinux.org/packages/lightxdm) installs scripts and 
 |---------|------|
 | `lightxdm-install [options]` | `install.sh` with the same options as `bash install.sh` |
 | `lightxdm-update [--dry-run] [--non-interactive] [--dotfile-updates <diff\|accept\|dismiss\|interactive>]` | `install.sh --update` with the [saved install choices](cli-reference.md#update) |
-| `sudo lightxdm-uninstall [--keyring-only] [--dry-run [--json]]` | `uninstall.sh` with the same options. A preview needs no `sudo` for readable files. |
-| `sudo lightxdm-autologin <user>`, `sudo lightxdm-autologin --preset-user <user> [--picture <tux\|arch>]`, `sudo lightxdm-autologin --disable [--require-password]`, `lightxdm-autologin --status [--json]` | `enable-autologin.sh` |
+| `lightxdm-uninstall [--keyring-only] [--dry-run [--json]]` | `uninstall.sh` with the same options. It [asks for the `sudo` password](cli-reference.md#root-and-user-rules) where it needs root. A preview needs no `sudo` for readable files. |
+| `lightxdm-autologin <user>`, `lightxdm-autologin --preset-user <user> [--picture <tux\|arch>]`, `lightxdm-autologin --disable [--require-password]`, `lightxdm-autologin --status [--json]` | `enable-autologin.sh`. A change asks for the `sudo` password. |
 
 For Bash, install `bash-completion` or source `/usr/share/bash-completion/completions/lightxdm-install` and the other three loaders there. Zsh uses `/usr/share/zsh/site-functions/_lightxdm` with `compinit`. Fish uses `/usr/share/fish/vendor_completions.d/lightxdm-*.fish`.
 
@@ -149,7 +149,7 @@ Confirm only if this account set up the login. The update accepts `y`, `Y`, `yes
 Until an owner is recorded, the following restrictions apply.
 
 - `lightxdm-update` refreshes only your home files. It skips PAM and other shared settings and warns about an old GNOME Keyring line that can accept a wrong password.
-- **If shared login settings remain, `sudo lightxdm-uninstall` stops before changing anything.** Use `--set-owner` first. With no shared settings it can remove your home configuration.
+- **If shared login settings remain, `lightxdm-uninstall` stops before changing anything.** Use `--set-owner` first. With no shared settings it can remove your home configuration.
 - lightXDM refuses `--pam-only`, `--login-mode`, and requests to enable or disable autologin with standalone `lightxdm-autologin`.
 
 You can also assign the owner explicitly. From the account that set up lightXDM, replace `<user>` with its login name and preview first. In a clone substitute `bash install.sh` for `lightxdm-install`.
@@ -166,7 +166,7 @@ The new owner inherits the original PAM backup, the current autologin setting an
 **For 1.1.0 and older**, also make these checks.
 
 - Check both old `optional` keyring `auth` rules. **The GNOME Keyring rule can accept a wrong password if no other rule decides.** The owner's install, `--update` or `--pam-only` can replace a rule for the chosen backend if the backup proves lightXDM added it.
-- With unlock turned off, remove lightXDM's lines with `sudo bash uninstall.sh --keyring-only` or `sudo lightxdm-uninstall --keyring-only`.
+- With unlock turned off, remove lightXDM's lines with `bash uninstall.sh --keyring-only` or `lightxdm-uninstall --keyring-only`.
 - **Run `--doctor` and inspect `/etc/pam.d/login` yourself.** Only the old GNOME rule gets a diagnostic. Replace any remaining old lightXDM `auth` rule you need with `auth       [default=ignore]   pam_gnome_keyring.so` or `auth       [default=ignore]   pam_kwallet5.so`.
 - Refresh the [TTY1 start block](startx-autologin.md#updating-an-old-start-block), [custom Wayland templates](#session-files-and-backups) and [imports with several desktop names](#gnome-session-requirements).
 
@@ -310,7 +310,7 @@ bash install.sh --de sway
 
 For X11, run `bash install.sh --init-template --de dwm`, edit the template, then run `bash install.sh --de dwm`. Both imply `--no-packages`. All nine built-in IDs already have a session type and refuse `--init-template --wayland`. See [launcher checks](#what-the-installer-does) before installing.
 
-**Repeat `--de <id> --keyring kwallet` on every full reinstall of a custom session with KWallet.** Omitting the backend selects GNOME Keyring. Repeat `--no-keyring` if you chose it. For routine upgrades use [`--update`](cli-reference.md#update).
+**Repeat `--de <id> --keyring kwallet` on every full reinstall of a custom session with KWallet.** Omitting the backend selects GNOME Keyring unless the session starts Plasma. Repeat `--no-keyring` if you chose it. For routine upgrades use [`--update`](cli-reference.md#update).
 
 A new custom Wayland template has mode `755`. It sets `DESKTOP_SESSION` and `XDG_CURRENT_DESKTOP` to the ID, sets `XDG_SESSION_TYPE=wayland` and sources `~/.gpg-agent-gnome` if present. The default command is `exec <id>`. Edit it if needed, for example `exec Hyprland` for `hyprland`. Imports use `Exec` with its arguments and any `DesktopNames` from the entry.
 
@@ -411,7 +411,7 @@ The owner can choose password login, a preset user or autologin in `--guided`. R
 
 ### Keyring unlock
 
-Before editing `/etc/pam.d/login`, lightXDM saves a one-time backup at `/etc/pam.d/login.lightxdm.bak`. It appends the missing `auth` and `session` lines for `pam_kwallet5.so` on Plasma and custom sessions with `--keyring kwallet`, or `pam_gnome_keyring.so` elsewhere. The `auth` line uses `[default=ignore]` so the keyring cannot decide whether the login succeeds.
+Before editing `/etc/pam.d/login`, lightXDM saves a one-time backup at `/etc/pam.d/login.lightxdm.bak`. It appends the missing `auth` and `session` lines for `pam_kwallet5.so` on Plasma, for a [custom session that starts Plasma](cli-reference.md#login-and-keyring) and custom sessions with `--keyring kwallet`, or `pam_gnome_keyring.so` elsewhere. The `auth` line uses `[default=ignore]` so the keyring cannot decide whether the login succeeds.
 
 `--no-keyring` adds no keyring lines. [GNOME's session-type block](#gnome-session-requirements) still applies. Switching backends replaces only exact lines the backup shows lightXDM added. [Updates](cli-reference.md#update) refresh old lines of the selected backend only.
 
@@ -429,17 +429,17 @@ On uninstall, lightXDM removes only the PAM lines it can identify as its own. It
 
 **Uninstall in every configured account before `sudo pacman -R lightxdm`.** Removing the package alone leaves the setup in place. If you already removed it, reinstall it to get `lightxdm-uninstall` back.
 
-From an older installation without an owner record, [set the machine login owner](#upgrading-an-existing-installation) first. **Shared settings without an owner stop `sudo lightxdm-uninstall` before it changes anything.**
+From an older installation without an owner record, [set the machine login owner](#upgrading-an-existing-installation) first. **Shared settings without an owner stop `lightxdm-uninstall` before it changes anything.**
 
 **Move personal lines outside [zsh and fish markers](startx-autologin.md#zsh-and-fish-users).** The owner's uninstall saves [edited GNOME settings](#gnome-session-requirements) before removing them. Uninstall keeps packages and GPG settings. To remove the [GPG block](gpg-agent.md#automated-setup---setup-gpg), first run `lightxdm-install --setup-gpg remove` or `bash install.sh --setup-gpg remove` per account without `sudo`.
 
 Add `--dry-run` to an uninstall command to preview it or `--dry-run --json` for [JSON on standard output](cli-reference.md#json-output).
 
 1. In each account other than the machine login owner's, run `lightxdm-uninstall` or `bash uninstall.sh` without `sudo` to restore that user's home files.
-2. As the machine login owner, run `sudo lightxdm-uninstall` or `sudo bash uninstall.sh`. This also rolls back shared settings, including both PAM records and any [old Polkit rule](polkit-support.md#the-rule-older-versions-installed).
+2. As the machine login owner, run `lightxdm-uninstall` or `bash uninstall.sh` in a terminal. It asks for the `sudo` password. In a script, start it with `sudo`. This also rolls back shared settings, including both PAM records and any [old Polkit rule](polkit-support.md#the-rule-older-versions-installed).
 3. Check warnings and retry any failed rollback. With the AUR package you can now run `sudo pacman -R lightxdm`.
 
-**To remove keyring unlock separately**, run `sudo bash uninstall.sh --keyring-only` or `sudo lightxdm-uninstall --keyring-only` as the owner. It removes proven additions and `/etc/lightxdm/pam-keyring`. Restoring the original consumes its backup. **Check warnings for lines left active.** GNOME's block and settings, `pam-login-base`, TTY1 login mode, Polkit, home files and display managers stay in place.
+**To remove keyring unlock separately**, run `bash uninstall.sh --keyring-only` or `lightxdm-uninstall --keyring-only` as the owner. It removes proven additions and `/etc/lightxdm/pam-keyring`. Restoring the original consumes its backup. **Check warnings for lines left active.** GNOME's block and settings, `pam-login-base`, TTY1 login mode, Polkit, home files and display managers stay in place.
 
 lightXDM keeps user state in `~/.local/state/lightxdm` by default. An absolute `XDG_STATE_HOME` without newlines or `..` components selects `$XDG_STATE_HOME/lightxdm`, for the installer and for the TTY1 login hooks. A relative value uses the default in every working directory. **Set the same value for TTY1 and the desktop before installing.** A value that only `~/.config/environment.d` sets reaches the desktop but not the TTY1 login hook, so a command in a desktop terminal and the same command at TTY1 would use different records. The line `XDG_STATE_HOME DEFAULT=@{HOME}/.state` in `/etc/security/pam_env.conf` reaches both, whatever the login shell is, for **every account**.
 
@@ -456,7 +456,7 @@ Uninstall tries to re-enable the display managers in `/etc/lightxdm/disabled-dis
 - If an instance fails, or only instances could be enabled and the alias points to no other enabled unit, failed units stay recorded and uninstall exits with an error.
 - A file moved aside on the installer's advice stays at `display-manager.service.lightxdm-moved`. An earlier copy becomes `display-manager.service.lightxdm-moved.~1~`. If nothing occupies `display-manager.service` and no re-enabled manager takes it, both the preview and uninstall print the command to move it back.
 
-In `/etc/lightxdm/disabled-display-managers`, each linked unit has one line containing its name, a tab, and its absolute target. Before restoring a missing link, `sudo bash uninstall.sh` verifies that the target is still a non-empty regular file outside systemd's unit directories, has the recorded unit name, and is not itself a symlink. It then enables the unit. If restoring the link or enabling the unit fails, uninstall exits with an error and keeps the full entry. Correct the reported problem and run the same command again. Older records containing only unit names still use the original enable-by-name behavior.
+In `/etc/lightxdm/disabled-display-managers`, each linked unit has one line containing its name, a tab, and its absolute target. Before restoring a missing link, `uninstall.sh` verifies that the target is still a non-empty regular file outside systemd's unit directories, has the recorded unit name, and is not itself a symlink. It then enables the unit. If restoring the link or enabling the unit fails, uninstall exits with an error and keeps the full entry. Correct the reported problem and run the same command again. Older records containing only unit names still use the original enable-by-name behavior.
 
 ### What uninstall keeps
 

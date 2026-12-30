@@ -2935,9 +2935,9 @@ PY
 then
   pf_home_report+=" [safe home: out=$pf_home_out json=$pf_home_js]"
 fi
-# Named with two trailing slashes, a home link root alone does not control fails the Home directory check, while the
-# shell hook checks, which strip one slash, accept it: the --setup-shell hint for a missing or an outdated zsh hook
-# waits as well, and stays plain once the link is trusted (run_pf_link's seam, as in the home symlink test above).
+# Named with two trailing slashes, a home link root alone does not control fails the Home directory check under its plain
+# name. The --setup-shell hint for a missing or an outdated zsh hook waits as well, and stays plain once the link is
+# trusted (run_pf_link's seam, as in the home symlink test above).
 pf_home_hooks="$preflight_dir/slash_home"
 mkdir -p "$pf_home_hooks"
 ln -s "$pf_home_hooks" "$preflight_dir/slash_link"
@@ -2953,7 +2953,7 @@ for pf_home_hook in missing outdated; do
   pf_home_safe="$(run_pf_link "$preflight_dir/slash_link//" --preflight)" || true
   # Every --setup-shell left after dropping the qualified ones is a hint that does not wait.
   pf_home_plain="${pf_home_out//"--setup-shell zsh once the Home directory check passes"/}"
-  if [[ "$pf_home_out" != *"Home directory: FAIL ($preflight_dir/slash_link// is a symlink to "* ||
+  if [[ "$pf_home_out" != *"Home directory: FAIL ($preflight_dir/slash_link is a symlink to "* ||
     "$pf_home_out" != *"Login shell: WARN (/usr/bin/zsh "* || "$pf_home_plain" == *--setup-shell* ||
     "$pf_home_safe" != *"$pf_home_want"* || "$pf_home_safe" == *"once the Home directory check passes"* ]]; then
     pf_home_report+=" [untrusted home link// with a $pf_home_hook zsh hook: out=$pf_home_out trusted=$pf_home_safe]"
@@ -3049,14 +3049,14 @@ pf_auto_removed_rc=$?
 set -e
 
 if [[ $pf_auto_lxdm_rc -ne 0 ||
-  "$pf_auto_lxdm_out" != *"TTY1 autologin: WARN ("*"$pf_auto_dropin_lxdm/lightxdm-autologin.conf"*"sudo $CMD_AUTOLOGIN --disable"* ||
+  "$pf_auto_lxdm_out" != *"TTY1 autologin: WARN ("*"$pf_auto_dropin_lxdm/lightxdm-autologin.conf"*"$CMD_AUTOLOGIN --disable"* ||
   "$pf_auto_lxdm_out" != *"Preflight: PASS"* ||
   $pf_auto_foreign_rc -ne 0 ||
   "$pf_auto_foreign_out" != *"TTY1 autologin: WARN ("*"$pf_auto_dropin_foreign/autologin.conf"*"sudo rm $pf_auto_dropin_foreign/autologin.conf && sudo systemctl daemon-reload"* ||
   "$pf_auto_foreign_out" != *"Preflight: PASS"* ||
   $pf_auto_info_lxdm_rc -ne 0 ||
   "$pf_auto_info_lxdm_out" == *"TTY1 autologin: WARN"* ||
-  "$pf_auto_info_lxdm_out" != *"TTY1 autologin: "*"$pf_auto_dropin_lxdm/lightxdm-autologin.conf"*"sudo $CMD_AUTOLOGIN --disable"* ||
+  "$pf_auto_info_lxdm_out" != *"TTY1 autologin: "*"$pf_auto_dropin_lxdm/lightxdm-autologin.conf"*"$CMD_AUTOLOGIN --disable"* ||
   $pf_auto_info_foreign_rc -ne 0 ||
   "$pf_auto_info_foreign_out" == *"TTY1 autologin: WARN"* ||
   "$pf_auto_info_foreign_out" != *"TTY1 autologin: "*"$pf_auto_dropin_foreign/autologin.conf"*"sudo rm $pf_auto_dropin_foreign/autologin.conf && sudo systemctl daemon-reload"* ||
@@ -3086,7 +3086,7 @@ exp_cmd = os.environ["EXP_CMD"]
 
 assert lxdm["ready"] is True and lxdm["status"] == "warn" and lxdm["warnings"] == 1, lxdm
 lxdm_chk = {c["name"]: c for c in lxdm["checks"]}["TTY1 autologin"]
-assert lxdm_chk["status"] == "warn" and lxdm_file in lxdm_chk["detail"] and f"sudo {exp_cmd} --disable" in lxdm_chk["detail"], lxdm_chk
+assert lxdm_chk["status"] == "warn" and lxdm_file in lxdm_chk["detail"] and f"disable with: {exp_cmd} --disable" in lxdm_chk["detail"], lxdm_chk
 
 assert foreign["ready"] is True and foreign["status"] == "warn" and foreign["warnings"] == 1, foreign
 for_chk = {c["name"]: c for c in foreign["checks"]}["TTY1 autologin"]
@@ -3094,7 +3094,7 @@ assert for_chk["status"] == "warn" and foreign_file in for_chk["detail"] and f"s
 
 assert info_lxdm["ready"] is True and info_lxdm["status"] == "pass" and info_lxdm["warnings"] == 0, info_lxdm
 info_lxdm_chk = {c["name"]: c for c in info_lxdm["checks"]}["TTY1 autologin"]
-assert info_lxdm_chk["status"] == "info" and lxdm_file in info_lxdm_chk["detail"] and f"sudo {exp_cmd} --disable" in info_lxdm_chk["detail"], info_lxdm_chk
+assert info_lxdm_chk["status"] == "info" and lxdm_file in info_lxdm_chk["detail"] and f"disable with: {exp_cmd} --disable" in info_lxdm_chk["detail"], info_lxdm_chk
 
 assert info_foreign["ready"] is True and info_foreign["status"] == "pass" and info_foreign["warnings"] == 0, info_foreign
 info_for_chk = {c["name"]: c for c in info_foreign["checks"]}["TTY1 autologin"]

@@ -812,30 +812,30 @@ for status_case in disabled missing enabled enabled-no-newline enabled-equals en
       ;;
     kwallet|gnome)
       if [[ "$output" == *"Warning: PAM keyring unlock is configured in $status_dir/login; the keyring will not unlock automatically with autologin"* &&
-        "$output" == *"run 'sudo $CMD_UNINSTALL --keyring-only'."* ]]; then
+        "$output" == *"run '$CMD_UNINSTALL --keyring-only'."* ]]; then
         status_warnings_ok=1
       fi
       ;;
     account-missing)
-      if [[ "$output" == *"Warning: autologin account 'testuser' does not exist; TTY1 cannot log in — disable with: sudo $CMD_AUTOLOGIN --disable"* &&
+      if [[ "$output" == *"Warning: autologin account 'testuser' does not exist; TTY1 cannot log in — disable with: $CMD_AUTOLOGIN --disable"* &&
         "$output" != *"Note:"* ]]; then
         status_warnings_ok=1
       fi
       ;;
     account-renamed)
-      if [[ "$output" == *"Warning: autologin account 'testuser' does not match passwd entry 'renamed_other'; TTY1 cannot log in — disable with: sudo $CMD_AUTOLOGIN --disable"* &&
+      if [[ "$output" == *"Warning: autologin account 'testuser' does not match passwd entry 'renamed_other'; TTY1 cannot log in — disable with: $CMD_AUTOLOGIN --disable"* &&
         "$output" != *"Note:"* ]]; then
         status_warnings_ok=1
       fi
       ;;
     account-nologin)
-      if [[ "$output" == *"Warning: autologin account 'testuser' has non-interactive shell '/usr/bin/nologin'; TTY1 cannot log in — disable with: sudo $CMD_AUTOLOGIN --disable"* &&
+      if [[ "$output" == *"Warning: autologin account 'testuser' has non-interactive shell '/usr/bin/nologin'; TTY1 cannot log in — disable with: $CMD_AUTOLOGIN --disable"* &&
         "$output" != *"Note:"* ]]; then
         status_warnings_ok=1
       fi
       ;;
     account-uid0)
-      if [[ "$output" == *"Warning: autologin account 'testuser' is root (UID 0); TTY1 cannot log in — disable with: sudo $CMD_AUTOLOGIN --disable"* &&
+      if [[ "$output" == *"Warning: autologin account 'testuser' is root (UID 0); TTY1 cannot log in — disable with: $CMD_AUTOLOGIN --disable"* &&
         "$output" != *"Note:"* ]]; then
         status_warnings_ok=1
       fi
@@ -1276,10 +1276,10 @@ EOF
 printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin checkuser --noclear %%I $TERM\n' >"$auto_json_dir/account.d/lightxdm-autologin.conf"
 for auto_acct_spec in \
   "valid|none|" \
-  "missing|warn|Warning: autologin account 'checkuser' does not exist; TTY1 cannot log in — disable with: sudo $CMD_AUTOLOGIN --disable" \
-  "renamed|warn|Warning: autologin account 'checkuser' does not match passwd entry 'renamed_other'; TTY1 cannot log in — disable with: sudo $CMD_AUTOLOGIN --disable" \
-  "nologin|warn|Warning: autologin account 'checkuser' has non-interactive shell '/usr/bin/nologin'; TTY1 cannot log in — disable with: sudo $CMD_AUTOLOGIN --disable" \
-  "uid0|warn|Warning: autologin account 'checkuser' is root (UID 0); TTY1 cannot log in — disable with: sudo $CMD_AUTOLOGIN --disable" \
+  "missing|warn|Warning: autologin account 'checkuser' does not exist; TTY1 cannot log in — disable with: $CMD_AUTOLOGIN --disable" \
+  "renamed|warn|Warning: autologin account 'checkuser' does not match passwd entry 'renamed_other'; TTY1 cannot log in — disable with: $CMD_AUTOLOGIN --disable" \
+  "nologin|warn|Warning: autologin account 'checkuser' has non-interactive shell '/usr/bin/nologin'; TTY1 cannot log in — disable with: $CMD_AUTOLOGIN --disable" \
+  "uid0|warn|Warning: autologin account 'checkuser' is root (UID 0); TTY1 cannot log in — disable with: $CMD_AUTOLOGIN --disable" \
   "rc3|note|Note: could not verify autologin account 'checkuser' (getent exited 3)."; do
   IFS='|' read -r auto_acct_mode auto_acct_kind auto_acct_msg <<<"$auto_acct_spec"
   set +e
@@ -1309,7 +1309,7 @@ else:
 
   preset_msg="${auto_acct_msg/autologin account/preset user}"
   if [[ "$auto_acct_kind" == warn ]]; then
-    preset_msg="${preset_msg%%;*}, so TTY1 cannot log it in; repair the account or switch the preset user on again with: sudo $CMD_AUTOLOGIN --preset-user <username>"
+    preset_msg="${preset_msg%%;*}, so TTY1 cannot log it in; repair the account or switch the preset user on again with: $CMD_AUTOLOGIN --preset-user <username>"
   fi
   for preset_script in enable-autologin.sh install.sh; do
     preset_cmd=(env PATH="$status_getent_bin:$PATH" STUB_AUTOLOGIN_GETENT="$auto_acct_mode"
@@ -5474,6 +5474,173 @@ elif output="$(uninstall_nonroot_guards_case 2>&1)"; then
   pass "non-root live uninstall refuses --keyring-only and TARGET_HOME != HOME while absent or corrupt owner-uid skips shared rollback and cleans own home"
 else
   fail "non-root live uninstall guards (output=$output)"
+fi
+
+# On a terminal uninstall.sh and enable-autologin.sh start themselves again through sudo, after every check that needs no
+# root. A copy of the scripts has its default paths below the fixture, because an exported path variable, as the other
+# cases use, is one of the reasons against the restart. The sudo stand-in only writes down what it was asked to run.
+restart_with_sudo_case() (
+  local root="$TMP_DIR/restart_with_sudo" tree="$TMP_DIR/restart_with_sudo/tree" home="$TMP_DIR/restart_with_sudo/home"
+  local bin="$TMP_DIR/restart_with_sudo/bin" bare="$TMP_DIR/restart_with_sudo/no-sudo" etc="$TMP_DIR/restart_with_sudo/etc"
+  local tool out rc extra=() redirect=() start="=> This needs root, so it starts again through sudo."
+  local root_text="Please run as root (with sudo)."
+  mkdir -p "$tree" "$home" "$bin" "$bare" "$etc"/{lightxdm,pam.d,systemd/system} "$root/other" || return 1
+  cp -R -- "$REPO_ROOT"/{lib,dotfiles,uninstall.sh,enable-autologin.sh} "$tree" || return 1
+  sed -i "s|/etc/|$etc/|g" "$tree"/*.sh "$tree"/lib/*.sh || return 1
+  write_stock_login "$etc/pam.d/login"
+  printf '%s\n' "$EUID" >"$etc/lightxdm/owner-uid"
+  chmod 755 "$etc/lightxdm" && chmod 644 "$etc/lightxdm/owner-uid" || return 1
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >"%s"\nexit 7\n' "$root/sudo.args" >"$bin/sudo"
+  # The fixture owner stands in for root on the record of the machine login owner.
+  cat >"$bin/stat" <<EOF
+#!/usr/bin/env bash
+if [[ "\$1 \$2" == "-c %u %a" && "\${!#}" == "$etc/lightxdm"* ]]; then
+  echo "0 \$(command -p stat -c %a -- "\${!#}")"
+else
+  command -p stat "\$@"
+fi
+EOF
+  cat >"$bin/getent" <<EOF
+#!/usr/bin/env bash
+[[ "\$1" == passwd && ( "\$2" == $EUID || "\$2" == testuser ) ]] || exit 2
+echo "testuser:x:$EUID:1000::\${PASSWD_HOME:-$home}:/bin/bash"
+EOF
+  chmod +x "$bin"/*
+  for tool in bash cat dirname env grep id readlink sed sha256sum; do
+    ln -s "$(command -v "$tool")" "$bare/$tool" || return 1
+  done
+  ln -s "$bin/stat" "$bin/getent" "$STUB_BIN/systemctl" "$bare/" || return 1
+
+  # Run script $4 with the options $5... on a terminal and compare its status, what sudo got and a part of the output.
+  ask() {
+    local want_rc="$1" want_sudo="$2" want_text="$3" script="$4" got=""
+    shift 4
+    rm -f -- "$root/sudo.args"
+    rc=0
+    out="$(
+      PYTHONDONTWRITEBYTECODE=1 timeout -k 5 60 python3 -B - "${redirect[@]}" env -u SHELLOPTS -u SUDO_USER -u SUDO_UID \
+        -u TARGET_HOME -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u MACHINE_OWNER_FILE -u LOGIN_FILE -u OVERRIDE_DIR \
+        -u PAM_KEYRING_STATE -u PAM_LOGIN_BASE_STATE -u GNOME_SESSION_TYPE_DEST -u DM_STATE_FILE -u DISPLAY_MANAGER_LINK \
+        -u POLKIT_RULE -u SYSTEMD_UNIT_DIRS -u SYSTEMD_RUN_DIR HOME="$home" USER=testuser PATH="$bin:$STUB_BIN:$PATH" \
+        "${extra[@]}" bash "$tree/$script" "$@" <<'PY'
+import os
+import pty
+import sys
+
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[1], sys.argv[1:])
+out = b""
+while True:
+    try:
+        data = os.read(fd, 65536)
+    except OSError:  # how Linux reports that the other side is closed
+        break
+    out += data
+sys.stdout.write(out.replace(b"\r\n", b"\n").decode())
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+PY
+    )" || rc=$?
+    [[ ! -e "$root/sudo.args" ]] || got="$(<"$root/sudo.args")"
+    # The line that says what happens is there exactly when sudo runs.
+    if [[ $rc -ne $want_rc || "$got" != "${want_sudo:+-- bash $tree/$want_sudo}" || "$out" != *"$want_text"* ]] ||
+      { [[ -n "$want_sudo" ]] && [[ "$out" != *"$start"* || "$out" == *"$root_text"* ]]; } ||
+      { [[ -z "$want_sudo" ]] && [[ "$out" == *"$start"* ]]; }; then
+      echo "$script $* (${extra[*]} ${redirect[*]}): rc=$rc sudo=[$got] out=$out"
+      return 1
+    fi
+  }
+
+  # The same script and arguments. The status is that of the run as root.
+  ask 7 "uninstall.sh" "" uninstall.sh &&
+    ask 7 "uninstall.sh --keyring-only" "" uninstall.sh --keyring-only &&
+    ask 7 "enable-autologin.sh testuser" "" enable-autologin.sh testuser &&
+    ask 7 "enable-autologin.sh --picture tux --preset-user testuser" "" enable-autologin.sh --picture tux --preset-user testuser &&
+    ask 7 "enable-autologin.sh --disable --require-password" "" enable-autologin.sh --disable --require-password || return 1
+
+  # Nothing that works without root asks for a password.
+  ask 0 "" "Usage: bash $tree/uninstall.sh" uninstall.sh --help &&
+    ask 0 "" "Dry run complete" uninstall.sh --dry-run &&
+    ask 0 "" "Usage: bash $tree/enable-autologin.sh" enable-autologin.sh --help &&
+    ask 0 "" "disabled" enable-autologin.sh --status || return 1
+
+  # What can be refused without root is refused first.
+  ask 1 "" "=> Unknown option: --bogus." uninstall.sh --bogus &&
+    ask 1 "" "=> --json requires --dry-run." uninstall.sh --json &&
+    ask 1 "" "=> Unknown option: --bogus." enable-autologin.sh --bogus &&
+    ask 1 "" "=> Invalid username: 'a b'." enable-autologin.sh "a b" &&
+    ask 1 "" "User 'ghost' does not exist." enable-autologin.sh ghost || return 1
+  mkdir -p "$etc/systemd/system/getty@tty1.service.d/lightxdm-autologin.conf"
+  ask 1 "" "lightxdm-autologin.conf is a directory" enable-autologin.sh testuser &&
+    ask 1 "" "lightxdm-autologin.conf is a directory" enable-autologin.sh --disable || return 1
+  rm -r -- "$etc/systemd/system/getty@tty1.service.d"
+  printf 'not a unit\n' >"$etc/lightxdm/disabled-display-managers"
+  ask 1 "" "Error: Invalid display manager unit name" uninstall.sh || return 1
+  rm -- "$etc/lightxdm/disabled-display-managers"
+  ln -s "$home" "$root/linked-home"
+  extra=(HOME="$root/linked-home" PASSWD_HOME="$root/linked-home")
+  ask 1 "" "Error: Refusing symlinked target home directory" uninstall.sh || return 1
+
+  # Without a terminal, without sudo, below sudo, or with another target the message of a run without root stays.
+  local reason
+  for reason in stdin stderr no-sudo below-sudo TARGET_HOME="$home" LOGIN_FILE="$etc/pam.d/login" \
+    MACHINE_OWNER_FILE="$etc/lightxdm/owner-uid" OVERRIDE_DIR="$etc/systemd/system/getty@tty1.service.d"; do
+    redirect=() extra=()
+    # shellcheck disable=SC2016  # the inner bash expands them
+    case "$reason" in
+      stdin) redirect=(bash -c '"$@" </dev/null' _) ;;
+      stderr) redirect=(bash -c '"$@" 2>"$0"; rc=$?; cat -- "$0"; exit "$rc"' "$root/stderr") ;;
+      no-sudo) extra=(PATH="$bare") ;;
+      below-sudo) extra=(SUDO_USER=someone) ;;
+      *) extra=("$reason") ;;
+    esac
+    ask 1 "" "$root_text" uninstall.sh && ask 1 "" "$root_text" enable-autologin.sh testuser || return 1
+  done
+  redirect=()
+  # As root the script takes the home folder from the account, and no XDG_STATE_HOME: only a recorded one is found.
+  extra=(PASSWD_HOME="$root/other")
+  ask 1 "" "$root_text" uninstall.sh && ask 7 "uninstall.sh --keyring-only" "" uninstall.sh --keyring-only || return 1
+  extra=(XDG_STATE_HOME="$root/state")
+  ask 1 "" "$root_text" uninstall.sh || return 1
+  printf '%s\n' "$root/state" >"$home/.lightxdm-state-home"
+  ask 7 "uninstall.sh" "" uninstall.sh || return 1
+  rm -- "$home/.lightxdm-state-home"
+  # ZDOTDIR and XDG_CONFIG_HOME lead to a start block that no record names. With their usual values nothing is lost.
+  mkdir -p "$home/.config" "$home/zsh"
+  for reason in ZDOTDIR="$home/zsh" XDG_CONFIG_HOME="$home/zsh"; do
+    extra=("$reason")
+    ask 1 "" "$root_text" uninstall.sh && ask 7 "uninstall.sh --keyring-only" "" uninstall.sh --keyring-only || return 1
+  done
+  extra=(ZDOTDIR="$home" XDG_CONFIG_HOME="$home/.config")
+  ask 7 "uninstall.sh" "" uninstall.sh || return 1
+  extra=()
+
+  # Only root can tell whose computer it is.
+  chmod 000 "$etc/lightxdm/owner-uid"
+  ask 7 "uninstall.sh" "Machine login owner: unknown" uninstall.sh && ask 7 "enable-autologin.sh --disable" "" enable-autologin.sh --disable || return 1
+  chmod 644 "$etc/lightxdm/owner-uid"
+  # Another account than the owner gets its refusal, and removes its own home configuration, without a password.
+  printf '%s\n' "$((EUID + 1))" >"$etc/lightxdm/owner-uid"
+  cp -- "$REPO_ROOT/dotfiles/.xinitrc-i3" "$home/.xinitrc"
+  ask 1 "" "Skipping shared rollback for target UID $EUID" uninstall.sh --keyring-only &&
+    ask 1 "" "Shared login changes require the owner." enable-autologin.sh testuser &&
+    ask 1 "" "Shared login changes require the owner." enable-autologin.sh --disable &&
+    ask 0 "" "Home uninstall complete." uninstall.sh || return 1
+  [[ ! -e "$home/.xinitrc" ]] || { echo "the home configuration is still there"; return 1; }
+
+  # The package starts its own command, because it installs the scripts without the executable bit.
+  # shellcheck disable=SC2016  # the inner bash expands them
+  out="$(PATH="$bin:$PATH" bash -c 'SCRIPT_DIR="$1"; source "$1/lib/common.sh"; packaged_cmd() { echo "command-of-$1"; }
+    restart_with_sudo uninstall.sh --keyring-only' _ "$tree" 2>&1)" || true
+  [[ "$out" == "$start" && "$(<"$root/sudo.args")" == "-- command-of-uninstall.sh --keyring-only" ]] ||
+    { echo "packaged: out=$out sudo=$(<"$root/sudo.args")"; return 1; }
+)
+if [[ $EUID -eq 0 ]] || ! command -v python3 >/dev/null 2>&1; then
+  skip "uninstall.sh and enable-autologin.sh start again through sudo on a terminal (needs python3 and a run without root)"
+elif output="$(restart_with_sudo_case 2>&1)"; then
+  pass "uninstall.sh and enable-autologin.sh start again through sudo on a terminal, after the checks that need no root"
+else
+  fail "uninstall.sh and enable-autologin.sh start again through sudo on a terminal ($output)"
 fi
 
 # Display-manager rollback runs under set -e: failing to remove DM_STATE_FILE or a kept dangling

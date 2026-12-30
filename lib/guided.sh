@@ -416,7 +416,8 @@ run_guided_wizard() {
             *) printf 'Please enter y or n.\n' ;;
           esac
         done
-        if [[ -n "$chosen_setup_gpg" ]]; then
+        # The setup keeps the SSH support that a block has.
+        if [[ -n "$chosen_setup_gpg" && "${gpg_gate[include_ssh]}" -eq 0 ]]; then
           while true; do
             printf 'Also use gpg-agent as your SSH agent (--gpg-ssh)? [y/N]: '
             if ! IFS= read -r reply; then

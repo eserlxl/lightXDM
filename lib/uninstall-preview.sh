@@ -291,8 +291,10 @@ preview_shared_uninstall() {
     local autologin_status_text
     autologin_status_text="$(OVERRIDE_DIR="$override_dir" bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>/dev/null || true)"
     if [[ "$autologin_status_text" != "enabled for"* && "$autologin_status_text" != *"still enables autologin."* ]]; then
-      autologin_recommended_cmd="sudo $(script_cmd enable-autologin.sh) $(autologin_hint_user)"
+      autologin_recommended_cmd="$(script_cmd enable-autologin.sh) $(autologin_hint_user)"
       dry_note "To log in on TTY1 without a password, run: $autologin_recommended_cmd"
+      # The JSON field is for scripts, which have no terminal.
+      autologin_recommended_cmd="sudo $autologin_recommended_cmd"
     fi
     if [[ $DRY_RUN_JSON -eq 0 ]]; then
       return 0

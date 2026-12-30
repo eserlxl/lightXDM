@@ -72,7 +72,7 @@ Restart and log in on TTY1. In a desktop terminal run `lightxdm-install --verify
 | GNOME **(no screen lock without GDM)** | Wayland via `~/.wayland-session` | GNOME Keyring |
 | Budgie | Wayland via `~/.wayland-session` | GNOME Keyring |
 | XFCE, i3, LXDE, MATE, Cinnamon, LXQt | `startx` via `~/.xinitrc` | GNOME Keyring |
-| [Custom session](docs/installation.md#custom-sessions) | X11 or Wayland (install dependencies yourself) | GNOME Keyring by default, KWallet or none |
+| [Custom session](docs/installation.md#custom-sessions) | X11 or Wayland (install dependencies yourself) | GNOME Keyring by default (KWallet for a Plasma session), KWallet or none |
 
 See [desktop IDs, startup commands and Polkit agents](docs/features.md#multi-desktop-environment-support).
 
@@ -106,7 +106,7 @@ To remove the optional [GPG block](docs/gpg-agent.md#automated-setup---setup-gpg
 **[Uninstall](docs/installation.md#uninstall) in every configured account before `sudo pacman -R lightxdm`.** Preview with `--dry-run`.
 
 - All accounts except the owner's run `lightxdm-uninstall` or `bash uninstall.sh` in the clone without `sudo`.
-- The machine login owner runs `sudo lightxdm-uninstall` or `sudo bash uninstall.sh` to restore home files and shared settings.
+- The machine login owner runs the same command in a terminal and types the `sudo` password. It also restores shared settings.
 
 ## Documentation
 

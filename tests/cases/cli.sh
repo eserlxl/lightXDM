@@ -616,7 +616,7 @@ for ls_bad_js in "$bt_sway_js" "$bt_hypr_js" "$bt_ob_js" "$st_sway_js" "$st_ob_j
     ls_report+=" [failing reused template json: $ls_bad_js]"
   fi
 done
-if [[ "$bt_i3_js" != *'"ready": true'* || "$bt_i3_js" != *'"suggested_install_command": null'* ||
+if [[ "$bt_i3_js" != *'"ready": true'* || "$bt_i3_js" != *"\"suggested_install_command\": \"$nx_json_install --de i3\""* ||
   "$bt_i3_js" != *'"suggested_init_command": null'* ]]; then
   ls_report+=" [built-in i3 with a failing custom template json: $bt_i3_js]"
 fi
@@ -649,7 +649,7 @@ if [[ $lk_ls_rc -ne 0 || $lk_ls_json_rc -ne 0 ||
   "$lk_sway_js" != *'"ready": false'* || "$lk_sway_js" != *'"suggested_init_command": null'* ||
   "$lk_sway_js" != *'"suggested_install_command": null'* ||
   "$lk_i3_js" != *'"ready": true'* || "$lk_i3_js" != *'"suggested_init_command": null'* ||
-  "$lk_i3_js" != *'"suggested_install_command": null'* ||
+  "$lk_i3_js" != *"\"suggested_install_command\": \"$nx_json_install --de i3\""* ||
   $lk_is_rc -ne 1 || "$lk_is_out" != *"Refusing unsafe directory path: $ls_link_home/.config/lightxdm"* ]]; then
   ls_report+=" [symlinked template directory: rc=$lk_ls_rc/$lk_ls_json_rc/$lk_is_rc, out=$lk_ls_out, json=$lk_ls_json, gate=$lk_is_out]"
 fi
@@ -926,7 +926,7 @@ i3u = by_file[os.path.join(ls_dir, "user_x/I3.desktop")]
 assert i3u["session_type"] == "x11" and i3u["scope"] == "user"
 assert i3u["ready"] is True and i3u["builtin_id"] == "i3" and i3u["suggested_id"] == "i3-custom"
 assert i3u["other_template_path"] == os.path.join(ls_home, ".config/lightxdm/.wayland-session-i3-custom")
-assert i3u["suggested_init_command"] is None and i3u["suggested_install_command"] is None
+assert i3u["suggested_init_command"] is None and i3u["suggested_install_command"].endswith(" --de i3")
 
 badf = by_file[os.path.join(ls_dir, "user_x/bad-field.desktop")]
 assert badf["valid"] is False and badf["ready"] is False and badf["status"] == "unsupported"

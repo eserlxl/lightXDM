@@ -21,11 +21,12 @@ show_help() {
   local cmd
   cmd="$(packaged_cmd enable-autologin.sh || printf 'bash %s' "$0")"
   cat <<EOF
-Usage: sudo $cmd <username> | --preset-user <username> [--picture <tux|arch>] | --disable [--require-password]; $cmd --status [--json] | -h | --help
+Usage: $cmd <username> | --preset-user <username> [--picture <tux|arch>] | --disable [--require-password] | --status [--json] | -h | --help
 
 Turn passwordless TTY1 autologin, or a TTY1 login that asks only for the password, on or off
 (changes apply at the next login or reboot).
 Run changes from the machine login owner's account. Both can target that account.
+A change asks for the sudo password in a terminal. Anywhere else, start it with sudo.
 The script saves an edited drop-in as lightxdm-autologin.conf.lightxdm-edited before replacing or removing it.
   <username>  log <username> in on TTY1 without a password
   --preset-user <username>  show a picture on TTY1 and ask only for the password of <username>
@@ -53,7 +54,7 @@ inspect_login_keyring() {
     fi
     if pam_has_keyring_rule <"$LOGIN_FILE"; then
       LOGIN_KEYRING_STATE="true"
-      LOGIN_KEYRING_WARNING="Warning: PAM keyring unlock is configured in $LOGIN_FILE; the keyring will not unlock automatically with autologin and will ask for its password in the desktop, unless its password is empty. To remove the keyring lines lightXDM added, run 'sudo $(script_cmd uninstall.sh) --keyring-only'."
+      LOGIN_KEYRING_WARNING="Warning: PAM keyring unlock is configured in $LOGIN_FILE; the keyring will not unlock automatically with autologin and will ask for its password in the desktop, unless its password is empty. To remove the keyring lines lightXDM added, run '$(script_cmd uninstall.sh) --keyring-only'."
     fi
   elif [[ ! -e "$LOGIN_FILE" ]]; then
     local resolved probe
@@ -301,7 +302,7 @@ show_status() {
   preset_user="$(dropin_preset_user "$OVERRIDE_FILE")" || true
   # Unlike install.sh --login-mode, this command leaves the keyring lines and the saved choices alone.
   local again again_picture=""
-  again="switch the preset user on again with: sudo $(script_cmd enable-autologin.sh)"
+  again="switch the preset user on again with: $(script_cmd enable-autologin.sh)"
   ! grep -qx picture=tux "$TTY1_LOGIN" 2>/dev/null || again_picture=" --picture tux"
   if [[ -n "$preset_user" ]] && grep -Fq -- "--login-program $TTY1_LOGIN " "$OVERRIDE_FILE" &&
     { [[ ! -f "$TTY1_LOGIN" || ! -x "$TTY1_LOGIN" ]] || ! bash -n -- "$TTY1_LOGIN" 2>/dev/null ||
@@ -324,7 +325,7 @@ show_status() {
     if [[ $account_rc -eq 1 ]]; then
       local account_warn=""
       if [[ -n "$status_file" ]]; then
-        account_warn="Warning: autologin account '$target_user' $account_problem; TTY1 cannot log in — disable with: sudo $(script_cmd enable-autologin.sh) --disable"
+        account_warn="Warning: autologin account '$target_user' $account_problem; TTY1 cannot log in — disable with: $(script_cmd enable-autologin.sh) --disable"
       else
         account_warn="Warning: preset user '$preset_user' $account_problem, so TTY1 cannot log it in; repair the account or $again --preset-user <username>$again_picture"
       fi
@@ -486,7 +487,7 @@ refresh_tty1_login() (
   [[ "$picture" == arch || "$picture" == tux ]] || return 0
   if ! match="$(tty1_login_matches_template)"; then
     echo "$TTY1_LOGIN has your own edits, so --update leaves it alone." >&2
-    printf 'Install the current script with sudo %s --preset-user %q --picture %s\n' \
+    printf 'Install the current script with %s --preset-user %q --picture %s\n' \
       "$(script_cmd enable-autologin.sh)" "$user" "$picture" >&2
     return 0
   fi
@@ -751,7 +752,7 @@ publish_autologin() (
 )
 
 main() {
-  local saw_status=0 saw_json=0 saw_disable=0 saw_require=0 arg args=()
+  local saw_status=0 saw_json=0 saw_disable=0 saw_require=0 arg args=() typed_args=("$@")
   for arg in "$@"; do
     case "$arg" in
       -h | --help) show_help ;;
@@ -809,9 +810,14 @@ change_autologin() {
     option_error "Invalid username: '$1'." enable-autologin.sh
   fi
 
+  # Without root the checks below still refuse what root would, before sudo asks for the password.
+  local before_sudo=()
   if [[ $EUID -ne 0 ]]; then
-    echo "Please run as root (with sudo)." >&2
-    exit 1
+    if ! can_restart_with_sudo; then
+      echo "Please run as root (with sudo)." >&2
+      exit 1
+    fi
+    before_sudo=(--before-sudo)
   fi
 
   local actor_uid owner_lock_fd
@@ -819,7 +825,11 @@ change_autologin() {
   if [[ "$1" == "--disable" ]]; then
     local require_password=0
     [[ "${2:-}" != --require-password ]] || require_password=1
-    require_machine_owner "$actor_uid" || return 1
+    require_machine_owner "${before_sudo[@]}" "$actor_uid" || return 1
+    if [[ ${#before_sudo[@]} -gt 0 ]]; then
+      validate_override_paths 0 || exit 1
+      restart_with_sudo enable-autologin.sh "${typed_args[@]}"
+    fi
     disable_autologin "$require_password"
     return
   fi
@@ -849,8 +859,12 @@ change_autologin() {
     exit 1
   fi
 
-  require_machine_owner "$pw_uid" "$actor_uid" || return 1
+  require_machine_owner "${before_sudo[@]}" "$pw_uid" "$actor_uid" || return 1
   check_tty1_getty || return 1
+  if [[ ${#before_sudo[@]} -gt 0 ]]; then
+    validate_override_paths 1 || exit 1
+    restart_with_sudo enable-autologin.sh "${typed_args[@]}"
+  fi
 
   if [[ "${2:-}" != --preset-user ]] && command -v homectl >/dev/null 2>&1 && homectl inspect "$target_user" >/dev/null 2>&1; then
     echo "Warning: account '$target_user' is managed by systemd-homed; its home may not unlock with passwordless autologin." >&2

@@ -704,6 +704,31 @@ else
   fail "trailing-slash HOME dotfile record keys:$rec_slash_report"
 fi
 
+# install.sh names the same paths for a HOME with slashes at the end as for a plain one. --fix names paths only while the
+# doctor finds an issue, here the missing login file.
+rec_slash_report=""
+rec_slash_home="$rec_dir/home_slash_cli"
+mkdir -p "$rec_slash_home"
+printf '%s\n' "$((EUID + 1))" >"$rec_dir/slash-owner-uid"
+rec_slash_run() {
+  env -u XDG_STATE_HOME -u SUDO_USER HOME="$1" USER=testuser MACHINE_OWNER_FILE="$rec_dir/slash-owner-uid" \
+    LOGIN_FILE="$rec_dir/no-login" bash "$REPO_ROOT/install.sh" "${@:2}" 2>&1 || echo "status $?"
+}
+rec_slash_got="$(rec_slash_run "$rec_slash_home//" --de xfce)"
+[[ -f "$rec_slash_home/.xinitrc" && "$rec_slash_got" != *"$rec_slash_home//"* ]] || rec_slash_report+=" [install: $rec_slash_got]"
+for rec_slash_case in --status --doctor "--fix --dry-run" "--update --dry-run"; do
+  read -r -a rec_slash_args <<<"$rec_slash_case"
+  rec_slash_want="$(rec_slash_run "$rec_slash_home" "${rec_slash_args[@]}")"
+  rec_slash_got="$(rec_slash_run "$rec_slash_home//" "${rec_slash_args[@]}")"
+  [[ "$rec_slash_want" == *"$rec_slash_home/.xinitrc"* && "$rec_slash_got" == "$rec_slash_want" ]] ||
+    rec_slash_report+=" [$rec_slash_case: $(diff <(printf '%s\n' "$rec_slash_want") <(printf '%s\n' "$rec_slash_got") || :)]"
+done
+if [[ -z "$rec_slash_report" ]]; then
+  pass "install.sh names the same paths for a HOME with slashes at the end"
+else
+  fail "HOME with slashes at the end:$rec_slash_report"
+fi
+
 if [[ $can_unshare -eq 0 ]]; then
   skip "uninstall.sh honors recorded installed-dotfiles hashes only when markers exist (unshare -r unavailable)"
 else
@@ -4359,7 +4384,7 @@ EOF
     install -m 755 -- "$ps/edited" "$start"
     preset_update "$with_startx" "$owner_file" ${ps_item:+"$ps_item"} && cmp -s -- "$ps/edited" "$start" &&
       [[ "$out" == *"$start has your own edits, so --update leaves it alone"* &&
-        "$out" == *"sudo $CMD_AUTOLOGIN --preset-user testuser --picture tux"* &&
+        "$out" == *"$CMD_AUTOLOGIN --preset-user testuser --picture tux"* &&
         "$out" != *"renew $start"* && "$(<"$root/sudo.log")" != *enable-autologin.sh* ]] ||
       { ps_bad "edited script ${ps_item:-live}"; return 1; }
   done

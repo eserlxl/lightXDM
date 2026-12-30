@@ -3441,7 +3441,7 @@ doctor_keyring_off_case() {
   local login="$doctor_etc/pam.d/login" kw_module="$doctor_root/usr/lib/security/pam_kwallet5.so"
   local gnome_module="$doctor_root/usr/lib/security/pam_gnome_keyring.so" old_row
   local choices=$'de=gnome\nno_packages=1\nno_keyring=1' off="keyring unlock is off (--no-keyring), so remove the"
-  local by_command="with: sudo $CMD_UNINSTALL --keyring-only" state record lines active want out
+  local by_command="with: $CMD_UNINSTALL --keyring-only" state record lines active want out
   local -a remedy=()
   old_row="PAM keyring: WARN ($login has a keyring line of an older lightXDM (auth       optional   pam_gnome_keyring.so), which accepts a wrong password when no other rule decides — $off pam_gnome_keyring.so lines $by_command)"
   for state in none unreadable whole other half foreign-half old old-foreign-half old-half old-no-module no-module own-half own-kwallet; do
@@ -3542,7 +3542,7 @@ PY
 
     # The command it names, as printed, ends the complaint and leaves the choice and GNOME's block alone.
     [[ $can_unshare -eq 1 && "$want" == *"$by_command)" ]] || continue
-    read -r -a remedy <<<"${by_command#with: sudo }"
+    read -r -a remedy <<<"${by_command#with: }"
     if ! out="$(env -u SUDO_USER TARGET_HOME= LOGIN_FILE="$login" PAM_KEYRING_STATE="$doctor_etc/lightxdm/pam-keyring" \
       PAM_LOGIN_BASE_STATE="$doctor_etc/lightxdm/pam-login-base" GNOME_SESSION_TYPE_DEST="$doctor_etc/lightxdm/gnome-session-type.conf" \
       OVERRIDE_DIR="$doctor_etc/getty@tty1.service.d" POLKIT_RULE="$doctor_etc/polkit.rules" \
@@ -4257,7 +4257,7 @@ doctor_second_account_keyring_case() (
   fi
   for state in owner unassigned; do
     off="$(second_account_rows old off "$state")"
-    if [[ "$off" != *"keyring unlock is off (--no-keyring), so remove the pam_gnome_keyring.so lines with: sudo $CMD_UNINSTALL --keyring-only"* ]]; then
+    if [[ "$off" != *"keyring unlock is off (--no-keyring), so remove the pam_gnome_keyring.so lines with: $CMD_UNINSTALL --keyring-only"* ]]; then
       echo "[$state] off=[$off]"
       return 1
     fi

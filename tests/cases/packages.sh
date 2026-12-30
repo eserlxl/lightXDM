@@ -3192,8 +3192,8 @@ mkdir -p "$TMP_DIR/launcher_home"
 launcher_report=""
 for launcher_case in "lightxdm-install|--help|0|Usage: bash $REPO_ROOT/install.sh " \
   "lightxdm-update|--dry-run|1|No saved install choices in $TMP_DIR/launcher_home/" \
-  "lightxdm-uninstall|--help|0|Usage: sudo bash $REPO_ROOT/uninstall.sh " \
-  "lightxdm-autologin|--help|0|Usage: sudo bash $REPO_ROOT/enable-autologin.sh "; do
+  "lightxdm-uninstall|--help|0|Usage: bash $REPO_ROOT/uninstall.sh " \
+  "lightxdm-autologin|--help|0|Usage: bash $REPO_ROOT/enable-autologin.sh "; do
   IFS='|' read -r launcher launcher_arg launcher_status launcher_text <<<"$launcher_case"
   set +e
   launcher_out="$(cd / && HOME="$TMP_DIR/launcher_home" LIGHTXDM_DIR="$REPO_ROOT" "$REPO_ROOT/bin/$launcher" "$launcher_arg" 2>&1)"
@@ -3331,8 +3331,8 @@ for pkg_names_case in \
   "$pkg_names_dir/share|lightxdm-uninstall --bogus|1|err|=> Unknown option: --bogus. See lightxdm-uninstall --help" \
   "$pkg_names_dir/share|lightxdm-autologin --bogus|1|err|=> Unknown option: --bogus. See lightxdm-autologin --help" \
   "$pkg_names_dir/share|lightxdm-install --help|0|out|Usage: lightxdm-install [" \
-  "$pkg_names_dir/share|lightxdm-uninstall --help|0|out|Usage: sudo lightxdm-uninstall [" \
-  "$pkg_names_dir/share|lightxdm-autologin --help|0|out|lightxdm-autologin --status" \
+  "$pkg_names_dir/share|lightxdm-uninstall --help|0|out|Usage: lightxdm-uninstall [" \
+  "$pkg_names_dir/share|lightxdm-autologin --help|0|out|Usage: lightxdm-autologin <username> |" \
   "$REPO_ROOT|lightxdm-install --bogus|1|err|=> Unknown option: --bogus. See $(LC_ALL=C.UTF-8 printf 'bash %q' "$REPO_ROOT/install.sh") --help" \
   "$REPO_ROOT|lightxdm-update --bogus|1|err|=> Unknown option: --bogus. See $(LC_ALL=C.UTF-8 printf 'bash %q' "$REPO_ROOT/install.sh") --update --help"; do
   pkg_names_check "$pkg_names_case"
@@ -3569,12 +3569,12 @@ EOF
             fi
             ;;
           uninstall-help)
-            if [[ "$out_text" != *"Usage: sudo bash $REPO_ROOT/uninstall.sh "* ]]; then
+            if [[ "$out_text" != *"Usage: bash $REPO_ROOT/uninstall.sh "* ]]; then
               report+=" [control $launcher $args_str: unexpected help]"
             fi
             ;;
           autologin-help)
-            if [[ "$out_text" != *"Usage: sudo bash $REPO_ROOT/enable-autologin.sh "* ]]; then
+            if [[ "$out_text" != *"Usage: bash $REPO_ROOT/enable-autologin.sh "* ]]; then
               report+=" [control $launcher $args_str: unexpected help]"
             fi
             ;;

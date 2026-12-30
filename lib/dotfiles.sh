@@ -1020,18 +1020,19 @@ run_dotfile_updates() {
       interactive)
         _print_dotfile_update_diff "$target" "$new_file" || had_error=1
         while true; do
-          printf 'Action for %s ([a]dopt new / [k]eep current / [s]kip / [q]uit): ' "$target"
+          printf 'Action for %s ([a]ccept the new file / [d]ismiss it / [s]kip / [q]uit): ' "$target"
           if ! IFS= read -r reply; then
             log "Input closed (EOF); remaining pending updates left untouched."
             stopped=1
             break
           fi
           case "$reply" in
-            a | A | adopt)
+            # adopt and keep are the words of older versions.
+            a | A | accept | adopt)
               _adopt_dotfile_update "$target" "$new_file" "$mode" "$preview" || had_error=1
               break
               ;;
-            k | K | keep | d | D | dismiss)
+            d | D | dismiss | k | K | keep)
               _dismiss_dotfile_update "$target" "$new_file" "$preview" || had_error=1
               break
               ;;
@@ -1045,7 +1046,7 @@ run_dotfile_updates() {
               break
               ;;
             *)
-              printf 'Invalid choice (%s); enter a, k, s, or q.\n' "$reply"
+              printf 'Invalid choice (%s); enter a, d, s, or q.\n' "$reply"
               ;;
           esac
         done

@@ -2185,7 +2185,7 @@ printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-loca
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 1 ||
-  "$doc_out" != *"Autologin: WARN (enabled for testuser while PAM keyring is configured; autologin leaves keyring locked — disable with: sudo $CMD_AUTOLOGIN --disable)"* ]]; then
+  "$doc_out" != *"Autologin: WARN (enabled for testuser while PAM keyring is configured; autologin leaves keyring locked — disable with: $CMD_AUTOLOGIN --disable)"* ]]; then
   doctor_ok=0
   doctor_report+=" autologin-recorded-keyring rc=$doc_rc out=[$doc_out];"
 fi
@@ -2248,7 +2248,7 @@ doc_out="$(DOCTOR_GETENT_FAIL_USER=missinguser DOCTOR_GETENT_FAIL_RC=2 run_docto
 doc_js_rc=0
 doc_js_out="$(DOCTOR_GETENT_FAIL_USER=missinguser DOCTOR_GETENT_FAIL_RC=2 run_doctor_cmd --doctor --json 2>"$doctor_dir/doc_auto_miss.err")" || doc_js_rc=$?
 if [[ $doc_rc -ne 1 || $doc_js_rc -ne 1 || -s "$doctor_dir/doc_auto_miss.err" ||
-  "$doc_out" != *"Autologin: FAIL (enabled for missinguser — autologin account 'missinguser' does not exist; TTY1 cannot log in — disable with: sudo $CMD_AUTOLOGIN --disable)"* ||
+  "$doc_out" != *"Autologin: FAIL (enabled for missinguser — autologin account 'missinguser' does not exist; TTY1 cannot log in — disable with: $CMD_AUTOLOGIN --disable)"* ||
   "$doc_out" != *"Doctor: FAIL (1 issue(s) found above)"* ]] ||
   ! JSON_OUT="$doc_js_out" EXP_CMD="$CMD_AUTOLOGIN" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
@@ -2259,7 +2259,7 @@ auto = checks["Autologin"]
 assert auto["status"] == "fail", auto
 assert auto["detail"] == (
     f"enabled for missinguser — autologin account 'missinguser' does not exist; "
-    f"TTY1 cannot log in — disable with: sudo {os.environ['EXP_CMD']} --disable"
+    f"TTY1 cannot log in — disable with: {os.environ['EXP_CMD']} --disable"
 ), auto
 PY
 then
@@ -2289,7 +2289,7 @@ EOF
   doc_detail="disabled (TTY1 asks only for the password of $doc_user)"
   doc_want_rc=0
   if [[ "$doc_level" == FAIL ]]; then
-    doc_detail="disabled — preset user '$doc_user' $doc_problem, so TTY1 cannot log it in; repair the account or switch the preset user on again with: sudo $CMD_AUTOLOGIN --preset-user <username>"
+    doc_detail="disabled — preset user '$doc_user' $doc_problem, so TTY1 cannot log it in; repair the account or switch the preset user on again with: $CMD_AUTOLOGIN --preset-user <username>"
     doc_want_rc=1
   elif [[ "$doc_level" == WARN ]]; then
     doc_detail="disabled — could not verify preset user '$doc_user' (getent exited 3)."
@@ -3450,7 +3450,7 @@ for doc_pending in regular linked mixed; do
     ln -s "$doc_original" "$doc_link"
     printf 'exec startxfce4\n' >"$doc_link.lightxdm-new"
     doc_files="${doc_files:+$doc_files }$doc_link.lightxdm-new"
-    doc_choices="for links, compare and merge by hand, then choose keep in --dotfile-updates interactive"
+    doc_choices="for links, compare and merge by hand, then choose dismiss in --dotfile-updates interactive"
   fi
   doc_detail="$doc_files — review with: $CMD_INSTALL --dotfile-updates diff ($doc_choices)"
   if doc_out="$(run_doctor_cmd --doctor 2>&1)" &&

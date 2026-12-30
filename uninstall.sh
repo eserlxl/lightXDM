@@ -329,11 +329,27 @@ shared_login_state_present() {
   return 2
 }
 
+# True when a run through sudo works on the files of this one. That run takes the home folder from the account database
+# and loses XDG_STATE_HOME, which the record of an install replaces (older installations have none). It also loses ZDOTDIR
+# and XDG_CONFIG_HOME, which lead to a start block that no record names.
+root_finds_this_home() {
+  # shellcheck disable=SC2034  # saved_state_home is scoped for resolve_uninstall_state_dir in lib/uninstall-home.sh
+  local home state_dir saved_state_home own_state_dir
+  home="$(getent passwd "$EUID")" || return 1
+  IFS=: read -r _ _ _ _ _ home _ <<<"$home"
+  [[ -n "$home" && "${HOME:-}" -ef "$home" && ( -z "${ZDOTDIR:-}" || "$ZDOTDIR" -ef "$home" ) &&
+    ( -z "${XDG_CONFIG_HOME:-}" || "$XDG_CONFIG_HOME" -ef "$home/.config" ) ]] || return 1
+  resolve_uninstall_state_dir "$home"
+  own_state_dir="$state_dir"
+  XDG_STATE_HOME="" resolve_uninstall_state_dir "$home"
+  [[ "$state_dir" == "$own_state_dir" ]]
+}
+
 main() {
   local keyring_only=0 dry_run=0 json_mode=0 arg
-  local target_uid="" target_gid="" actor_uid shared_login=0 owner_lock_fd
+  local target_uid="" target_gid="" actor_uid shared_login=0 owner_lock_fd before_sudo=0
   local usage
-  usage="Usage: sudo $(packaged_cmd uninstall.sh || printf 'bash %s' "$0") [-h|--help] [--keyring-only] [--dry-run [--json]]"
+  usage="Usage: $(packaged_cmd uninstall.sh || printf 'bash %s' "$0") [-h|--help] [--keyring-only] [--dry-run [--json]]"
   for arg in "$@"; do
     case "$arg" in
       -h | --help)
@@ -341,7 +357,8 @@ main() {
         echo "  --keyring-only  remove only the keyring lines lightXDM added to /etc/pam.d/login (for switching to autologin)"
         echo "  --dry-run       preview the changes uninstall would make without modifying files or systemd units (no sudo needed for readable files)"
         echo "  --json          emit machine-readable JSON on stdout (requires --dry-run; implies no writes or prompts)"
-        echo "Run it with sudo from your user account; as root without sudo, set TARGET_HOME=/home/<user>."
+        echo "Run it from your user account: where it needs root, it asks for the sudo password in a terminal. Anywhere else, start it with sudo."
+        echo "As root without sudo, set TARGET_HOME=/home/<user>."
         echo "For an older installation with a custom state directory, supply the target user's absolute XDG_STATE_HOME."
         echo "The machine login owner also rolls back shared settings. Other accounts can remove their own home configuration without sudo."
         exit 0
@@ -372,10 +389,13 @@ main() {
       if [[ "$MACHINE_OWNER_UID" == unknown ]]; then
         log "$OWNER_NOTE"
       fi
-      echo "Please run as root (with sudo)." >&2
-      exit 1
-    fi
-    if [[ -n "${TARGET_HOME:-}" && "$TARGET_HOME" != "${HOME:-}" ]]; then
+      if ! can_restart_with_sudo || { [[ $keyring_only -eq 0 ]] && ! root_finds_this_home; }; then
+        echo "Please run as root (with sudo)." >&2
+        exit 1
+      fi
+      # The checks below still refuse what root would, before sudo asks for the password.
+      before_sudo=1
+    elif [[ -n "${TARGET_HOME:-}" && "$TARGET_HOME" != "${HOME:-}" ]]; then
       log "Run without TARGET_HOME to remove your own home configuration."
       return 1
     fi
@@ -449,7 +469,7 @@ main() {
       echo "Error: Target home directory does not exist: $TARGET_HOME" >&2
       exit 1
     fi
-    if [[ $dry_run -eq 0 && $EUID -ne 0 && ! -O "$TARGET_HOME" ]]; then
+    if [[ $dry_run -eq 0 && $EUID -ne 0 && $before_sudo -eq 0 && ! -O "$TARGET_HOME" ]]; then
       log "UID $EUID does not own $TARGET_HOME."
       return 1
     fi
@@ -474,7 +494,7 @@ main() {
   inspect_machine_owner
   if machine_owner_matches "$target_uid" "$actor_uid"; then
     shared_login=1
-    if [[ $dry_run -eq 0 ]]; then
+    if [[ $dry_run -eq 0 && $before_sudo -eq 0 ]]; then
       # Ownership may have changed since the initial privilege check.
       if [[ $EUID -ne 0 ]]; then
         echo "Please run as root (with sudo)." >&2
@@ -486,7 +506,7 @@ main() {
   fi
   # A root uninstall without a valid owner probes all shared records for a legacy install.
   local probe_unowned=0 state_file state_files=()
-  if [[ $EUID -eq 0 && ! "$MACHINE_OWNER_UID" =~ ^[1-9][0-9]*$ ]]; then
+  if [[ ( $EUID -eq 0 || ( $before_sudo -eq 1 && "$MACHINE_OWNER_UID" != unknown ) ) && ! "$MACHINE_OWNER_UID" =~ ^[1-9][0-9]*$ ]]; then
     probe_unowned=1
   fi
   if [[ $shared_login -eq 1 || $probe_unowned -eq 1 ]]; then
@@ -497,6 +517,18 @@ main() {
     for state_file in "${state_files[@]}"; do
       check_state_file_parents "$state_file" || return 1
     done
+  fi
+  local dm_units=() dm_records=() polkit_plan="" polkit_issue=""
+  # What follows changes files or reads some that only root may read.
+  if [[ $before_sudo -eq 1 && ( $shared_login -eq 1 || "$MACHINE_OWNER_UID" == unknown ) ]]; then
+    if [[ $keyring_only -eq 0 && $shared_login -eq 1 ]]; then
+      [[ ! -r "$DM_STATE_FILE" ]] || read_dm_records || return 1
+      if ! plan_polkit_rollback 1; then
+        echo "Error: $polkit_issue" >&2
+        return 1
+      fi
+    fi
+    restart_with_sudo uninstall.sh "$@"
   fi
   local owner_blocked_issue="" unowned_probe_issue="" unowned_probe_reason="" unowned_probe_rc=0
   if [[ $shared_login -eq 0 ]]; then
@@ -552,7 +584,6 @@ main() {
     exit 0
   fi
 
-  local dm_units=() dm_records=() polkit_plan="" polkit_issue=""
   if [[ $keyring_only -eq 0 ]]; then
     read_dm_records || return 1
     if ! plan_polkit_rollback 0; then
@@ -577,7 +608,7 @@ main() {
     local autologin_status
     autologin_status="$(OVERRIDE_DIR="${OVERRIDE_DIR:-/etc/systemd/system/getty@tty1.service.d}" bash "$SCRIPT_DIR/enable-autologin.sh" --status 2>/dev/null)"
     if [[ "$autologin_status" != "enabled for"* && "$autologin_status" != *"still enables autologin."* ]]; then
-      echo "To log in on TTY1 without a password, run: sudo $(script_cmd enable-autologin.sh) $(autologin_hint_user)"
+      echo "To log in on TTY1 without a password, run: $(script_cmd enable-autologin.sh) $(autologin_hint_user)"
     fi
     exit 0
   fi

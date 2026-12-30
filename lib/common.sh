@@ -287,9 +287,18 @@ machine_owner_matches() {
   done
 }
 
+# Take the lock for the owner and refuse everybody else. --before-sudo first only refuses: the root run that follows
+# takes the lock, and reads a record that only root can read.
 require_machine_owner() {
+  local before_sudo=0
+  if [[ "${1:-}" == --before-sudo ]]; then
+    before_sudo=1
+    shift
+  fi
   inspect_machine_owner
+  [[ $before_sudo -eq 0 || "$MACHINE_OWNER_UID" != unknown ]] || return 0
   if machine_owner_matches "$@"; then
+    [[ $before_sudo -eq 0 ]] || return 0
     lock_machine_owner || return 1
     machine_owner_matches "$@" && return 0
   fi
@@ -581,6 +590,26 @@ check_root() {
     log "Install it as root, then re-run: su -c 'pacman -S sudo'"
     exit 1
   fi
+}
+
+# True when this run can start itself again through sudo: a person at a terminal can type the password, and no variable
+# of theirs names another target, because sudo would drop it. The scripts' own defaults are not exported. With SUDO_USER
+# set, sudo has already started this run for an account other than root and would ask again without end.
+can_restart_with_sudo() {
+  local name
+  [[ -t 0 && -t 2 && -z "${SUDO_USER:-}" ]] && command -v sudo >/dev/null || return 1
+  for name in TARGET_HOME MACHINE_OWNER_FILE LOGIN_FILE PAM_KEYRING_STATE PAM_LOGIN_BASE_STATE GNOME_SESSION_TYPE_DEST \
+    DM_STATE_FILE DISPLAY_MANAGER_LINK POLKIT_RULE OVERRIDE_DIR SYSTEMD_UNIT_DIRS SYSTEMD_RUN_DIR; do
+    [[ "${!name@a}" != *x* ]] || return 1
+  done
+}
+
+# Replace this run by bundled script $1 with the arguments $2... as root.
+restart_with_sudo() {
+  local name restart_cmd=(bash "$SCRIPT_DIR/$1")
+  ! name="$(packaged_cmd "$1")" || restart_cmd=("$name")
+  log "This needs root, so it starts again through sudo."
+  exec sudo -- "${restart_cmd[@]}" "${@:2}"
 }
 
 # Run awk checks on a pam.d stream. parse_rule() joins continuations and sets type, control

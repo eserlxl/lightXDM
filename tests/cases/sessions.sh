@@ -3824,6 +3824,7 @@ mkdir -p "$no_kr_custom_dir"
 cp -R "$REPO_ROOT/dotfiles" "$REPO_ROOT/polkit" "$no_kr_custom_dir/"
 cp "$no_kr_custom_dir/dotfiles/.xinitrc-i3" "$no_kr_custom_dir/dotfiles/.xinitrc-dwm"
 
+# A custom X11 desktop asks pacman whether the X server is only a dependency, and installs nothing.
 for combo_spec in \
   "detected|--no-keyring --no-packages|i3" \
   "custom-np-first|--no-packages --no-keyring --de dwm|dwm" \
@@ -3854,7 +3855,7 @@ for combo_spec in \
   set -e
   log_content="$(cat "$STUB_LOG")"
   if [[ $status -eq 0 ]] &&
-    [[ "$log_content" != *"configure_pam"* && "$log_content" != *"pacman"* ]] &&
+    [[ "$log_content" != *"configure_pam"* && "${log_content/"pacman -Qdq -- xorg-server"/}" != *"pacman"* ]] &&
     [[ "$log_content" != *"gnome-keyring"* && "$log_content" != *"kwallet-pam"* ]] &&
     grep -Fxq -- "sudo -v" "$STUB_LOG" &&
     grep -Fq -- "systemctl list-unit-files" "$STUB_LOG" &&
@@ -4624,12 +4625,12 @@ for autologin_pam_case in without bare reset-foreign with with-equals with-short
   set -e
   if [[ $status -eq 0 ]] && {
     [[ ( "$autologin_pam_case" == with || "$autologin_pam_case" == legacy-* ) &&
-      "$output" == *"TTY1 autologin is enabled"* && "$output" == *"sudo $CMD_AUTOLOGIN --disable"* &&
-      "$output" == *"sudo $CMD_UNINSTALL --keyring-only"* ]] ||
+      "$output" == *"TTY1 autologin is enabled"* && "$output" == *"$CMD_AUTOLOGIN --disable"* &&
+      "$output" == *"$CMD_UNINSTALL --keyring-only"* ]] ||
     [[ "$autologin_pam_case" == with-* &&
       "$output" == *"TTY1 autologin is enabled"* && "$output" != *"$CMD_AUTOLOGIN --disable"* &&
       "$output" == *"sudo rm $autologin_pam_dir/getty.d/00-${autologin_pam_case#with-}.conf && sudo systemctl daemon-reload"* &&
-      "$output" == *"sudo $CMD_UNINSTALL --keyring-only"* ]] ||
+      "$output" == *"$CMD_UNINSTALL --keyring-only"* ]] ||
     [[ "$autologin_pam_case" == edited-* &&
       "$output" == *"TTY1 autologin is enabled"* && "$output" != *"$CMD_AUTOLOGIN --disable"* &&
       "$output" == *"sudo rm $autologin_pam_dir/getty.d/override.conf && sudo systemctl daemon-reload"* ]] ||
@@ -4660,7 +4661,7 @@ autologin_sum_run() {
 autologin_sum_report=""
 for autologin_sum_case in "with||The keyring lines are set, but TTY1 autologin cannot unlock the keyring" "without||Auto-unlock is set" \
   "with|--no-keyring|Keyring setup skipped" \
-  "with|--no-keyring --autologin|Keyring setup skipped; TTY1 autologin is enabled (sudo $CMD_AUTOLOGIN --disable reverts it)" \
+  "with|--no-keyring --autologin|Keyring setup skipped; TTY1 autologin is enabled ($CMD_AUTOLOGIN --disable reverts it)" \
   "with|--password-login|Auto-unlock is set; TTY1 requires a password" \
   "with|--no-keyring --password-login|lightXDM keyring unlock is off; TTY1 requires a password"; do
   IFS='|' read -r autologin_sum_dropin autologin_sum_flags autologin_sum_want <<<"$autologin_sum_case"

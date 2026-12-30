@@ -231,11 +231,13 @@ preview_install() {
   fi
   if [[ $shared_login -eq 0 ]]; then
     printf 'Packages: skipped (home files only)\n'
+    keep_custom_x_server "$de" "$template" 1
     printf 'Install choices: %s\nDotfile record: %s\n' "$(install_choices_file)" "$(dotfile_record_file)"
     warn_gnome_needs_owner
     return 0
   elif [[ $no_packages -eq 1 ]]; then
     printf 'Packages: skipped (--no-packages)\n'
+    keep_custom_x_server "$de" "$template" 1
   elif [[ "${UPDATE_RUN:-0}" == 1 ]]; then
     local what pkg
     printf 'Packages (--update installs only the ones this lightXDM version adds):\n'
@@ -674,7 +676,7 @@ login_file_lacks_setting() {
   if [[ "$SHELL_HOOK_STATUS_KIND" == bash ]]; then
     remedy="run: $(script_cmd install.sh --update) (if you edited the profile, use $install_cmd --dotfile-updates interactive to review and adopt only ~/.bash_profile, skipping other files; without saved install choices, run instead: $install_cmd --recover --de <id>; <id> is the installed desktop)."
     [[ ! -L "$SHELL_HOOK_STATUS_PATH" ]] ||
-      remedy="compare and merge $SCRIPT_DIR/dotfiles/.bash_profile by hand, then choose keep for any pending update in $install_cmd --dotfile-updates interactive."
+      remedy="compare and merge $SCRIPT_DIR/dotfiles/.bash_profile by hand, then choose dismiss for any pending update in $install_cmd --dotfile-updates interactive."
   else
     # A zsh or fish file that starts nothing has nothing to remove.
     shell_has_tty1_hook "$SHELL_HOOK_STATUS_KIND" || [[ $? -eq 2 ]] || return 1
@@ -980,7 +982,7 @@ Options:
                     outside the block exists (--gpg-ssh then adds nothing) unless --gpg-replace-pinentry is given;
                     remove restores lines commented under '# lightXDM replaced: ' when no other pinentry-program line remains
   --gpg-ssh         with --setup-gpg <gnome|kwallet|auto>, also write enable-ssh-support in the managed block
-                    The pinentry repair commands from --doctor and --guided keep this setting.
+                    A later --setup-gpg without it keeps the setting; --setup-gpg remove takes it out.
   --gpg-replace-pinentry with --setup-gpg <gnome|kwallet|auto>, comment out existing unmanaged pinentry-program lines under
                     '# lightXDM replaced: ' and write the managed block (restored by --setup-gpg remove when safe)
   --autostart-delay <seconds|off> set (1-30) or remove (off) ~/.config/lightxdm/autostart-delay for the TTY1
@@ -1034,7 +1036,7 @@ Options:
                     permissions, and installed-dotfiles hashes), or dismiss pending *.lightxdm-new updates
                     left by --update without sudo (optional --dry-run; also combinable with --update)
                     Adopting a launcher checks its syntax and session commands, including in a preview.
-                    If a dotfile links to its waiting copy, keep and dismiss refuse to remove that copy.
+                    If a dotfile links to its waiting copy, dismiss refuses to remove that copy.
 
 uninstall.sh reverts these changes; installed packages stay.
 EOF
@@ -1396,7 +1398,7 @@ print_install_summary() {
   fi
 
   if [[ "$install_login" == --autologin ]]; then
-    unlock_summary+="; TTY1 autologin is enabled (sudo $(script_cmd enable-autologin.sh) --disable reverts it)"
+    unlock_summary+="; TTY1 autologin is enabled ($(script_cmd enable-autologin.sh) --disable reverts it)"
   elif [[ "$install_login" == --password-login ]]; then
     [[ $no_keyring -eq 0 ]] || unlock_summary="lightXDM keyring unlock is off"
     unlock_summary+="; TTY1 requires a password"
@@ -1607,7 +1609,7 @@ note_unasked_changes() {
   # An update repeats the saved choices and leaves an enabled display manager alone.
   [[ "${UPDATE_RUN:-0}" != 1 ]] || return 0
   # Both are refused beside --no-keyring.
-  [[ -z "$keyring" ]] || with=", and leave out --keyring $keyring"
+  [[ -z "$keyring" || -n "$session_keyring" ]] || with=", and leave out --keyring $keyring"
   [[ "$setup_gpg" != auto ]] || with+=", and write --setup-gpg gnome or --setup-gpg kwallet instead of --setup-gpg auto"
   if [[ $shared_login -eq 1 && -z "$install_login" ]]; then
     for dm in "${DM_LIST[@]}"; do
@@ -1621,12 +1623,12 @@ note_unasked_changes() {
   fi
   read_install_choices && [[ "$SAVED_CHOICES_DE" == "$de" ]] || return 0
   [[ "$SAVED_CHOICES_NO_PACKAGES" != 1 || $no_packages -eq 1 ]] || dropped+=" --no-packages"
-  if [[ $no_keyring -eq 0 && -z "$keyring" ]]; then
+  if [[ $no_keyring -eq 0 && ( -z "$keyring" || -n "$session_keyring" ) ]]; then
     if [[ "$SAVED_CHOICES_NO_KEYRING" == 1 ]]; then
       dropped+=" --no-keyring"
-    elif [[ "$SAVED_CHOICES_KEYRING" == kwallet ]] && ! is_builtin_de_id "$de"; then
-      # A custom desktop gets GNOME Keyring without the option.
-      dropped+=" --keyring kwallet"
+    elif [[ -n "$SAVED_CHOICES_KEYRING" && "$SAVED_CHOICES_KEYRING" != "${session_keyring:-gnome}" ]] && ! is_builtin_de_id "$de"; then
+      # A custom desktop gets the keyring of its session without the option, or GNOME Keyring.
+      dropped+=" --keyring $SAVED_CHOICES_KEYRING"
       # Without --de the option is refused, and the desktop came from the menu.
       [[ ${#session_args[@]} -eq 0 ]] || add=" --de $de"
     fi
@@ -1676,6 +1678,7 @@ apply_install() {
   fi
   install_step="check_session_commands"
   check_session_commands "$template" || exit 1
+  keep_custom_x_server "$de" "$template"
   install_step="copy_dotfiles"
   copy_dotfiles "$de"
   completed_steps+=("$install_step")
@@ -2343,6 +2346,10 @@ install_main() {
     refuse_options "--gpg-replace-pinentry requires --setup-gpg <gnome|kwallet|auto>."
   fi
 
+  # Paths are written, compared and recorded as "$HOME/x".
+  while [[ "${HOME:-}" == ?*/ ]]; do
+    HOME="${HOME%/}"
+  done
   # PAM and login modes check the home below when they need user state.
   # Other modes follow a trusted link here so diagnostics also see the real home.
   if [[ $pam_only -eq 0 && -z "$login_mode" ]]; then
@@ -2430,8 +2437,8 @@ install_main() {
       ;;
   esac
 
+  local custom_template="" session_keyring=""
   if [[ $de_specified -eq 1 && -z "$install_session" && $pam_only_saved -eq 0 ]] && ! is_builtin_de_id "$de"; then
-    local custom_template=""
     if is_valid_de_id "$de"; then
       custom_template="$(xinitrc_template "$de")" || exit 1
     fi
@@ -2444,6 +2451,13 @@ install_main() {
     fi
     # lightXDM has no package list for it.
     no_packages=1
+  fi
+  # A custom session that starts Plasma gets KWallet without --keyring too. An update names the saved keyring.
+  if [[ -n "$de" && $pam_only -eq 0 && $no_keyring -eq 0 && -z "$keyring" && "${UPDATE_RUN:-0}" != 1 ]] && ! is_builtin_de_id "$de"; then
+    local session_file="${custom_template:-$install_session}"
+    [[ $install_session_template_exists -eq 0 ]] || session_file="$install_session_dest"
+    session_keyring="$(session_file_keyring "$session_file")" || session_keyring=""
+    keyring="$session_keyring"
   fi
 
   # The packaged file has none of lightXDM's lines, so a takeover would switch keyring unlock that is off back on.

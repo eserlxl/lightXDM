@@ -355,8 +355,8 @@ doc_env=(env -u SUDO_USER LC_ALL=C HOME="$doctor_home" TARGET_HOME="$doctor_home
 doc_out="$("${doc_env[@]}" bash "$doc_checkout/uninstall.sh" --keyring-only --dry-run 2>&1)" || doc_out+=" rc=$?"
 printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser tty1\n' >"$doc_etc/getty.d/lightxdm-autologin.conf"
 doc_out+="$("${doc_env[@]}" bash "$doc_checkout/enable-autologin.sh" --status 2>&1)" || doc_out+=" rc=$?"
-if [[ "$doc_out" == *"run: sudo bash ${doc_checkout// /\\ }/enable-autologin.sh "* &&
-  "$doc_out" == *"run 'sudo bash ${doc_checkout// /\\ }/uninstall.sh --keyring-only'"* ]]; then
+if [[ "$doc_out" == *"run: bash ${doc_checkout// /\\ }/enable-autologin.sh "* &&
+  "$doc_out" == *"run 'bash ${doc_checkout// /\\ }/uninstall.sh --keyring-only'"* ]]; then
   pass "uninstall.sh and enable-autologin.sh print their commands with a readable İ in the path"
 else
   fail "commands of uninstall.sh and enable-autologin.sh from a path with İ ($doc_out)"

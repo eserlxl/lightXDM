@@ -224,7 +224,7 @@ record_and_disable_unit() {
   # The disable deleted the unit's link to its linked unit file in /etc/systemd/system too: linked back, uninstall.sh's
   # systemctl enable restores the unit.
   if [[ $linked_rc -eq 0 ]] && ! sudo systemctl link -- "$unit_linked"; then
-    log "ERROR: Could not link $unit_linked back for $unit. Run sudo $(script_cmd uninstall.sh) to retry using $DM_STATE_FILE."
+    log "ERROR: Could not link $unit_linked back for $unit. Run $(script_cmd uninstall.sh) to retry using $DM_STATE_FILE."
     return 1
   fi
   return 0

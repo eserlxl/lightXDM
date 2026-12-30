@@ -1859,7 +1859,7 @@ pam_tp_f7_report=""
 pam_tp_f7_login="$pam_tp_etc/pam.d/login"
 pam_tp_f7_rec="$pam_tp_etc/lightxdm/pam-keyring"
 pam_tp_f7_kwallet="$PAM_KWALLET_AUTH"$'\n'"$PAM_KWALLET_SESSION"
-pam_tp_f7_stay="The keyring lines in $pam_tp_f7_login stay active; to remove the ones lightXDM added, run: sudo $CMD_UNINSTALL --keyring-only"
+pam_tp_f7_stay="The keyring lines in $pam_tp_f7_login stay active; to remove the ones lightXDM added, run: $CMD_UNINSTALL --keyring-only"
 pam_tp_f7_gone="Removed the keyring record $pam_tp_f7_rec: $pam_tp_f7_login has no keyring lines."
 # Each row: name|options of the run|record (none, link or present)|keyring lines|what follows (stay, gone or nothing)
 for pam_tp_f7_row in "switch|--no-packages --de gnome|present|yes|stay" "switch, --pam-only|--pam-only --de gnome|present|yes|stay" \

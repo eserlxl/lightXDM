@@ -290,13 +290,19 @@ resolve_package_groups() {
 }
 
 # Keep the X server that the package list $1 needs. SDDM, LightDM and LXDM bring it as a dependency, and pacman -Rs
-# would take it away with the display manager that lightXDM has turned off. $2=1 only prints what would happen.
+# would take it away with the display manager that lightXDM has turned off. $2=1 only prints what would happen. An
+# account other than the machine login owner gets the command, once and not at every update.
 keep_x_server() {
   local preview="${2:-0}" x_server=""
   if grep -qx 'xorg-server' <<<"$1"; then
     x_server="$(pacman -Qdq -- xorg-server 2>/dev/null)" || :  # the installed name: xorg-server or its provider
   fi
   [[ -n "$x_server" ]] || return 0
+  if [[ "${shared_login:-1}" -eq 0 ]]; then
+    [[ "${UPDATE_RUN:-0}" == 1 ]] ||
+      log "Note: removing an unused display manager can take $x_server with it, which this desktop needs. To keep it, run: sudo pacman -D --asexplicit $x_server"
+    return 0
+  fi
   if [[ "$preview" -eq 1 ]]; then
     printf 'Would mark %s as explicitly installed, so that it stays when you remove an unused display manager\n' "$x_server"
     return 0
@@ -306,6 +312,13 @@ keep_x_server() {
     update_note "Marked $x_server as explicitly installed"
   else
     log "WARNING: Could not mark $x_server. Run this before you remove a display manager: sudo pacman -D --asexplicit $x_server"
+  fi
+}
+
+# Do the same for custom desktop $1, which has no package list, when startx runs its start file $2. $3 as $2 above.
+keep_custom_x_server() {
+  if ! is_builtin_de_id "$1" && [[ "${2##*/}" == .xinitrc-* ]]; then
+    keep_x_server xorg-server "${3:-0}"
   fi
 }
 

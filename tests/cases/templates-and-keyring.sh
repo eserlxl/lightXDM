@@ -1410,7 +1410,7 @@ set -e
 if [[ $dr_auto_none_rc -eq 0 && "$dr_auto_none_out" != *"autologin logs in without a password"* &&
   $dr_auto_lxdm_rc -eq 0 &&
   "$dr_auto_lxdm_out" == *"$dr_auto_dropin_dir/lightxdm-autologin.conf"* &&
-  "$dr_auto_lxdm_out" == *"sudo $CMD_AUTOLOGIN --disable"* &&
+  "$dr_auto_lxdm_out" == *"$CMD_AUTOLOGIN --disable"* &&
   $dr_auto_nokeyring_rc -eq 0 &&
   "$dr_auto_nokeyring_out" != *"autologin logs in without a password"* &&
   $dr_auto_foreign_rc -eq 0 &&
@@ -2692,7 +2692,7 @@ else
   output="$(env -u SUDO_USER TARGET_HOME= LOGIN_FILE="$ko_dir/login" OVERRIDE_DIR="$ko_dir/getty.d" POLKIT_RULE="$ko_dir/polkit.rules" DM_STATE_FILE="$ko_dir/dm" GNOME_SESSION_TYPE_DEST="$ko_dir/gnome-session-type.conf" unshare -r bash "$REPO_ROOT/uninstall.sh" --keyring-only 2>&1)"
   status=$?
   set -e
-  if [[ $status -eq 0 && "$output" == *"To log in on TTY1 without a password, run: sudo $CMD_AUTOLOGIN <user>"* ]]; then
+  if [[ $status -eq 0 && "$output" == *"To log in on TTY1 without a password, run: $CMD_AUTOLOGIN <user>"* ]]; then
     pass "uninstall.sh --keyring-only suggests enabling autologin when disabled"
   else
     fail "uninstall.sh --keyring-only autologin hint (status=$status, output=$output)"

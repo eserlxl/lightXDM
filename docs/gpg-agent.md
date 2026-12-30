@@ -43,7 +43,9 @@ Choose `gnome` for `/usr/bin/pinentry-gnome3` or `kwallet` for `/usr/bin/pinentr
 
 Arch's `pinentry` lists some required libraries as optional dependencies. The GNOME program needs `gcr`. The Qt program needs `kguiaddons` and `kwindowsystem`. A keyring can pull them in. Without them, setup leaves `gpg-agent.conf` unchanged and prints the commands to finish. Standalone setup exits with status 1 and a desktop install continues.
 
-**Check for an existing `pinentry-program`.** A valid line outside the block prevents changes and reload even with `--gpg-ssh`. Use `--gpg-replace-pinentry` to comment it out. Repeat `--gpg-ssh` when rewriting the block to keep SSH support.
+**Check for an existing `pinentry-program`.** A valid line outside the block prevents changes and reload even with `--gpg-ssh`. Use `--gpg-replace-pinentry` to comment it out.
+
+**A later `--setup-gpg` keeps SSH support**, also with another pinentry, and says so. To turn it off, run `--setup-gpg remove` and then `--setup-gpg` again without `--gpg-ssh`.
 
 **After enabling SSH support, log out and log in again on TTY1.** The launcher can then select the GPG SSH socket. Run `bash install.sh --verify-session` in the desktop.
 

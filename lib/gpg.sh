@@ -287,13 +287,13 @@ validate_setup_gpg() {
     _check_gpg_pinentry_bin "$pinentry_bin" 0 || return 1
   fi
   edit[pinentry_bin]="$pinentry_bin"
-  if [[ $gpg_ssh -eq 1 ]]; then
-    if [[ ${ssh_support[0]} -eq 1 ]]; then
-      edit["note"]=" (enable-ssh-support already configured outside managed block)"
-    else
-      edit[include_ssh]=1
-      edit["note"]=" + enable-ssh-support"
-    fi
+  if [[ $gpg_ssh -eq 1 && ${ssh_support[0]} -eq 1 ]]; then
+    edit["note"]=" (enable-ssh-support already configured outside managed block)"
+  elif [[ $gpg_ssh -eq 1 || ${ssh_support[1]} -eq 1 ]]; then
+    edit[include_ssh]=1
+    edit["note"]=" + enable-ssh-support"
+    # Repeating the setup, for example for another pinentry, must not cut off the user's SSH keys.
+    [[ $gpg_ssh -eq 1 ]] || edit["note"]+=" as before; to turn it off, run --setup-gpg remove first"
   fi
   return 0
 }
@@ -545,7 +545,7 @@ apply_gpg_setup() {
         if [[ $preview -eq 1 ]]; then
           printf 'GPG configuration (%s): already up to date in %s (%s%s)\n' "$resolved" "$target" "$pinentry_bin" "$ssh_note"
         else
-          log "GPG configuration ($resolved) is already up to date in $target."
+          log "GPG configuration ($resolved) is already up to date in $target ($pinentry_bin$ssh_note)."
         fi
         return 0
       fi

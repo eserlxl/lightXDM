@@ -655,12 +655,12 @@ doctor_check_boot() {
     fi
     if [[ $has_keyring_auto_warn -eq 0 && ( -n "$pam_expected" || $keyring_configured -eq 1 ) ]]; then
       if [[ ${#auto_details[@]} -eq 0 && $auto_needs_root -eq 0 && ${#auto_other_notes[@]} -eq 0 ]]; then
-        printf -v diag_msg 'enabled for %s while PAM keyring is configured; autologin leaves keyring locked — disable with: sudo %s --disable' "$auto_user" "$(script_cmd enable-autologin.sh)"
+        printf -v diag_msg 'enabled for %s while PAM keyring is configured; autologin leaves keyring locked — disable with: %s --disable' "$auto_user" "$(script_cmd enable-autologin.sh)"
         diag_record_check "$json_mode" "Autologin" "warn" "$diag_msg"
         warnings=$((warnings + 1))
         auto_state="handled"
       else
-        auto_details+=("PAM keyring is configured; autologin leaves keyring locked — disable with: sudo $(script_cmd enable-autologin.sh) --disable")
+        auto_details+=("PAM keyring is configured; autologin leaves keyring locked — disable with: $(script_cmd enable-autologin.sh) --disable")
       fi
     fi
     if [[ "$auto_state" == enabled ]]; then
@@ -1005,7 +1005,7 @@ doctor_check_dotfiles() {
     home_target_parent_is_safe "$candidate_dot" || continue
     if [[ -e "${candidate_dot}.lightxdm-new" || -L "${candidate_dot}.lightxdm-new" ]]; then
       pending_files+=("${candidate_dot}.lightxdm-new")
-      [[ ! -L "$candidate_dot" ]] || review="for links, compare and merge by hand, then choose keep in --dotfile-updates interactive"
+      [[ ! -L "$candidate_dot" ]] || review="for links, compare and merge by hand, then choose dismiss in --dotfile-updates interactive"
     fi
   done
   if [[ ${#pending_files[@]} -gt 0 ]]; then
@@ -1600,7 +1600,7 @@ keyring_off_remedy() {
   if pam_has_keyring_rule "$module" <<<"$(grep -Fvx -- "$removable" <<<"$login_content")"; then
     printf 'by hand\n'
   else
-    printf 'with: sudo %s --keyring-only\n' "$(script_cmd uninstall.sh)"
+    printf 'with: %s --keyring-only\n' "$(script_cmd uninstall.sh)"
   fi
 }
 

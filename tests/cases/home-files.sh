@@ -2798,6 +2798,109 @@ else
   fail "session desktop names: $is_names_out"
 fi
 
+# A custom id for a session of a desktop that lightXDM knows gets the keyring of that desktop, unless the command names one.
+check_known_session_keyring() (
+  local isess_wl="$isess_dir/known/wayland-sessions" choices="$isess_state/lightxdm/install-choices" name args want out
+  mkdir -p "$isess_wl"
+  # What the entry starts counts: a file named after Plasma can start something else, and Plasma can have any name.
+  printf '[Desktop Entry]\nExec=waybox\n' | tee "$isess_wl/plasma.desktop" >"$isess_wl/waybox.desktop"
+  printf '[Desktop Entry]\nExec=waybox /usr/bin/startplasma-wayland\nDesktopNames=KDE\n' >"$isess_wl/work-desk.desktop"
+  cp "$isess_bin/waybox" "$isess_bin/startplasma-x11"
+  printf '[Desktop Entry]\nExec=startplasma-x11\n' >"$isess_wl/plasmax11.desktop"
+  while IFS='|' read -r name args want; do
+    reset_isess_fixture
+    # shellcheck disable=SC2086  # the options of the row
+    if ! out="$(run_isess_cmd --install-session "$name" $args 2>&1)" || ! grep -Fxq "keyring=$want" "$choices" ||
+      ! grep -Fq "pam_${want/%kwallet/kwallet5}" "$isess_etc/pam.d/login"; then
+      echo "$name $args: $out"
+      return 1
+    fi
+  done <<'EOF'
+work-desk||kwallet
+work-desk|--de work|kwallet
+work-desk|--keyring gnome|gnome
+plasmax11||kwallet
+plasma||gnome
+waybox||gnome
+EOF
+  # A template that is there already is what the install uses, so its own command counts and not that of the entry.
+  reset_isess_fixture
+  if ! run_isess_cmd --init-template --from-session work-desk --de work ||
+    ! sed -i 's/^exec .*/exec waybox/' "$isess_home/.config/lightxdm/.wayland-session-work" ||
+    ! out="$(run_isess_cmd --install-session work-desk --de work 2>&1)" || ! grep -Fxq keyring=gnome "$choices"; then
+    echo "edited template: $out"
+    return 1
+  fi
+  # The printed init: command leads to the same keyring, and an update keeps the choice of the last install.
+  reset_isess_fixture
+  run_isess_cmd --init-template --from-session work-desk --de work && run_isess_cmd --de work --no-packages --keyring gnome &&
+    out="$(run_isess_cmd --update 2>&1)" && grep -Fxq keyring=gnome "$choices" && [[ "$out" != *"saved choice is dropped"* ]] ||
+    { echo "chosen keyring: $out"; return 1; }
+  out="$(run_isess_cmd --de work --no-packages 2>&1)" && grep -Fxq keyring=kwallet "$choices" &&
+    [[ "$out" == *"the last install of work used --keyring gnome. This command does not, so that saved choice is dropped."* ]] ||
+    { echo "imported template: $out"; return 1; }
+  out="$(run_isess_cmd --de work --no-packages 2>&1)" && [[ "$out" != *"saved choice is dropped"* ]] || { echo "repeated: $out"; return 1; }
+  # The keyring comes from the session here, so the way to keep --no-keyring names no --keyring to leave out.
+  run_isess_cmd --de work --no-packages --no-keyring >/dev/null 2>&1 && out="$(run_isess_cmd --de work --no-packages 2>&1)" &&
+    [[ "$out"$'\n' == *"To keep it, add: --no-keyring"$'\n'* ]] || { echo "dropped --no-keyring: $out"; return 1; }
+)
+if is_known_out="$(check_known_session_keyring 2>&1)"; then
+  pass "a custom session that starts Plasma gets KWallet whatever its name is, and a named keyring wins"
+else
+  fail "keyring of a custom Plasma session: $is_known_out"
+fi
+
+# The X server that only a display manager brought is kept for a custom X11 desktop too: the owner's install marks it once,
+# another account gets the command, and a Wayland session needs none.
+check_custom_x_server() (
+  local bin="$isess_dir/x_server_bin" mark="pacman -D --asexplicit -- xorg-server" out kind
+  local ISESS_PATH="$bin:$isess_bin:/usr/bin:/bin" MACHINE_OWNER_FILE="$isess_etc/lightxdm/owner-uid"
+  export MACHINE_OWNER_FILE
+  mkdir -p "$bin"
+  cat >"$bin/pacman" <<EOF
+#!/usr/bin/env bash
+case "\$*" in
+  "-Qdq -- xorg-server") [[ ! -e "$bin/marked" ]] && echo xorg-server ;;
+  "-D --asexplicit -- xorg-server") : >"$bin/marked" ;;
+  *) exit 1 ;;
+esac
+EOF
+  chmod +x "$bin/pacman"
+  reset_isess_fixture
+  out="$(run_isess_cmd --install-session openbox --dry-run 2>&1)" && [[ ! -s "$isess_sudo_log" &&
+    "$out" == *"Would mark xorg-server as explicitly installed"* ]] || { echo "preview: $out"; return 1; }
+  out="$(run_isess_cmd --install-session sway 2>&1)" && [[ "$out" != *xorg-server* && ! -e "$bin/marked" ]] || { echo "Wayland: $out"; return 1; }
+  # An install that stops at a missing program changes no package either.
+  mkdir -p "$isess_home/.config/lightxdm"
+  printf '#!/bin/bash\nexec no-such-program\n' >"$isess_home/.config/lightxdm/.xinitrc-broken"
+  out="$(run_isess_cmd --de broken 2>&1)" && { echo "missing program: $out"; return 1; }
+  [[ "$out" == *no-such-program* && ! -e "$bin/marked" ]] || { echo "missing program: $out"; return 1; }
+  reset_isess_fixture
+  if ! out="$(run_isess_cmd --install-session openbox 2>&1)" || ! grep -Fxq -- "$mark" "$isess_sudo_log"; then
+    echo "install: $out"
+    return 1
+  fi
+  : >"$isess_sudo_log"
+  if ! out="$(run_isess_cmd --update 2>&1)" || [[ "$out" == *xorg-server* ]] || grep -Fq pacman "$isess_sudo_log"; then
+    echo "update: $out"
+    return 1
+  fi
+
+  rm -- "$bin/marked"
+  reset_isess_fixture
+  printf '%s\n' "$((EUID + 1))" >"$MACHINE_OWNER_FILE"
+  for kind in --dry-run ""; do
+    out="$(run_isess_cmd --install-session openbox ${kind:+"$kind"} 2>&1)" && [[ ! -s "$isess_sudo_log" && ! -e "$bin/marked" &&
+      "$out" == *"To keep it, run: sudo pacman -D --asexplicit xorg-server"* ]] || { echo "other account $kind: $out"; return 1; }
+  done
+  out="$(run_isess_cmd --update 2>&1)" && [[ "$out" != *xorg-server* ]] || { echo "update of the other account: $out"; return 1; }
+)
+if is_x_server_out="$(check_custom_x_server 2>&1)"; then
+  pass "a custom X11 desktop keeps the X server: marked by the owner's install, named for another account"
+else
+  fail "the X server of a custom X11 desktop: $is_x_server_out"
+fi
+
 is_ok=1
 is_report=""
 

@@ -32,7 +32,7 @@ For a matching desktop, `--login-mode` records `no_keyring=1` in `install-choice
 
 For a new install use `bash install.sh --no-keyring --autologin`. The installer refuses `--autologin` alone. **Existing keyring lines stay active.** After setting up login and disabling display managers, the installer calls `enable-autologin.sh` before saving choices. **If setup fails late, autologin may already be enabled. Check `bash enable-autologin.sh --status` before rebooting.**
 
-On an existing setup, `--login-mode autologin` removes proven keyring additions and the backend record. It keeps GNOME's settings and updates a former owner's name when needed. [Check for remaining lines](installation.md#uninstall). Alternatively run `sudo bash uninstall.sh --keyring-only` then `sudo bash enable-autologin.sh YOURUSER`. Use `--password-login` to restore the prompt during installation. A plain reinstall can leave autologin active.
+On an existing setup, `--login-mode autologin` removes proven keyring additions and the backend record. It keeps GNOME's settings and updates a former owner's name when needed. [Check for remaining lines](installation.md#uninstall). Alternatively run `bash uninstall.sh --keyring-only` then `bash enable-autologin.sh YOURUSER`. Use `--password-login` to restore the prompt during installation. A plain reinstall can leave autologin active.
 
 ## Preset user: type only your password
 
@@ -46,7 +46,7 @@ bash install.sh --login-mode password                     # back to user name an
 
 Only a live interactive switch asks which picture to show. Without `--picture` a preview or unattended run uses the Arch Linux logo. For a new install choose a preset user in `--guided` or add `--password-login --picture arch` or `--password-login --picture tux`.
 
-- **Only the machine login owner can be the preset user.** `sudo bash enable-autologin.sh --preset-user YOURUSER` changes only TTY1 and leaves keyring rules in place. After renaming the account, repeat `bash install.sh --login-mode preset-user` under the new name, adding `--no-keyring` if you chose that. Until then, `--doctor` fails the `Autologin` check.
+- **Only the machine login owner can be the preset user.** `bash enable-autologin.sh --preset-user YOURUSER` changes only TTY1 and leaves keyring rules in place. After renaming the account, repeat `bash install.sh --login-mode preset-user` under the new name, adding `--no-keyring` if you chose that. Until then, `--doctor` fails the `Autologin` check.
 - **After a wrong password** `login` asks for the user name too, as on every console. Type your user name and your password. Enter alone counts as a wrong password. On a standard Arch Linux system three wrong passwords lock the account for ten minutes (`man faillock`).
 - **After a minute without a login** (`LOGIN_TIMEOUT` in `/etc/login.defs`) the screen starts over. That does not count as a wrong password, but what you had typed is gone. It repeats until someone logs in, and systemd writes a few lines to the journal each time.
 - **Another account** can use a free console (Ctrl+Alt+F2 or Ctrl+Alt+F3). For automatic startup on TTY1, press Enter to reach the user name prompt. This counts as a failed attempt for the preset user. See [Switch User](installation.md#what-the-display-manager-did) for two desktops.
@@ -551,16 +551,16 @@ sudo rm /etc/systemd/system/getty@tty1.service.d/lightxdm-autologin.conf
 sudo systemctl daemon-reload
 ```
 
-To remove lightXDM's override and a recognized legacy `override.conf` and verify password login, run `sudo bash enable-autologin.sh --disable --require-password`.
+To remove lightXDM's override and a recognized legacy `override.conf` and verify password login, run `bash enable-autologin.sh --disable --require-password`.
 
 ### Optional: Helper Script
 
-`enable-autologin.sh` changes TTY1 at the next login or reboot. It leaves keyring rules and saved choices alone. The [package command](installation.md#install-from-the-aur) accepts the same arguments. Use `sudo lightxdm-autologin YOURUSER`, `sudo lightxdm-autologin --disable` or `lightxdm-autologin --status [--json]`.
+`enable-autologin.sh` changes TTY1 at the next login or reboot. It leaves keyring rules and saved choices alone. The [package command](installation.md#install-from-the-aur) accepts the same arguments. Use `lightxdm-autologin YOURUSER`, `lightxdm-autologin --disable` or `lightxdm-autologin --status [--json]`. In a terminal a change [asks for the `sudo` password](cli-reference.md#root-and-user-rules). In a script, start it with `sudo`.
 
 In a clone, replace `YOURUSER` with the machine login owner's name.
 
 ```sh
-sudo bash enable-autologin.sh YOURUSER
+bash enable-autologin.sh YOURUSER
 ```
 
 The helper saves an edited regular `lightxdm-autologin.conf` as `lightxdm-autologin.conf.lightxdm-edited` before replacement or removal. Backup failure leaves the file intact. **A symlink can be removed or replaced without that backup.** The helper refuses a linked override directory. Only the [machine login owner](installation.md#shared-login-settings) or root can change the login. Transfer ownership with `sudo bash install.sh --set-owner <user>`.
@@ -570,7 +570,7 @@ When enabling autologin or a preset user, a persistent mask or disabled `getty@t
 To turn off autologin or a preset user, run the following command.
 
 ```sh
-sudo bash enable-autologin.sh --disable
+bash enable-autologin.sh --disable
 ```
 
 Add `--require-password` to reload and verify the active `getty@tty1.service` command. The helper fails if the reload fails, autologin remains or it cannot verify password login. [Before first boot](installation.md#quick-install-arch-linux) it checks unit files on disk. `--login-mode password` and `--password-login` without a picture use this check. With `--picture` the installer uses `--preset-user` and checks that login instead.
@@ -732,7 +732,7 @@ Remove the wrapper to start the launcher directly again.
 
 From 1.1.0 or older, update the login file before relying on `--autostart-delay` or `--crash-window`. With zsh or fish this also applies to `--session-journal`. An old start block ignores these settings even if the command saves them. The command prints a note when it detects this.
 
-- For Bash, run `bash install.sh --update` and then `bash install.sh --dotfile-updates interactive`. [Review the changes](cli-reference.md#update) and adopt only `~/.bash_profile` if appropriate. Choose `skip` to leave other updates waiting. For a linked profile, merge it by hand and choose `keep`. **`--dotfile-updates accept` would adopt every waiting file.**
+- For Bash, run `bash install.sh --update` and then `bash install.sh --dotfile-updates interactive`. [Review the changes](cli-reference.md#update) and accept only `~/.bash_profile` if appropriate. Choose `skip` to leave other updates waiting. For a linked profile, merge it by hand and choose `dismiss`. **`--dotfile-updates accept` would adopt every waiting file.**
 - Without saved install choices, run `bash install.sh --recover --de <id>` with the installed desktop's ID.
 - For managed zsh or fish blocks run `bash install.sh --setup-shell auto`. Replace manual blocks with [current `--shell-snippet` output](#zsh-and-fish-users) in the file behind any link. On an unlinked path you can remove the manual block and switch to managed setup.
 

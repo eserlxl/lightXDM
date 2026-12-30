@@ -280,6 +280,12 @@ builtin_session_entry_id() {
   printf '%s\n' "$name"
 }
 
+# Print the keyring of the custom session that session entry or start file $1 starts, or fail when it is the default.
+# Plasma keeps its passwords in KWallet. What the file runs counts, because its name can be anything.
+session_file_keyring() {
+  LC_ALL=C grep -Eqs '^[^#]*[[:blank:]/=]startplasma-(wayland|x11)([[:blank:]]|$)' -- "$1" && printf 'kwallet\n'
+}
+
 # Normalize a .desktop filename into a valid custom session id under LC_ALL=C.
 suggest_custom_session_id() {
   local LC_ALL=C stem="${1##*/}"
@@ -693,7 +699,7 @@ list_desktop_sessions() {
     checked_dirs=("${_SESSION_SCAN_DIRS[@]}")
   fi
 
-  local idx session_type scope dir entry label raw_stem suggested_id status_note init_cmd install_session_cmd existing_tmpl other_tmpl
+  local idx session_type scope dir entry label raw_stem suggested_id status_note init_cmd install_session_cmd recommended_cmd existing_tmpl other_tmpl
   local found=0 ready_count=0 miss_rc
   local dir_exists_json dir_readable_json dir_json entry_json
   local entry_valid entry_ready entry_status entry_error exec_value missing_cmd builtin_id tmpl_exists_json
@@ -748,6 +754,7 @@ list_desktop_sessions() {
       entry_error=""
       init_cmd=""
       install_session_cmd=""
+      recommended_cmd=""
       existing_tmpl=""
       other_tmpl=""
       tmpl_exists_json="false"
@@ -820,23 +827,20 @@ list_desktop_sessions() {
               "$install_cmd" "$wayland_flag" "$suggested_id" "$entry"
           fi
         fi
+        # The built-in install adds xorg-xinit and xorg-server before it checks startx and X.
+        recommended_cmd="$install_session_cmd"
+        if [[ -n "$builtin_id" && ( "$entry_ready" == true || "$missing_cmd" == @(startx|X) ) ]]; then
+          recommended_cmd="$install_cmd --de $builtin_id"
+        fi
         if [[ $json_mode -eq 0 ]]; then
           printf '[%s] %s (%s) — %s\n' "$session_type" "$label" "$entry" "$status_note"
-          if [[ "$entry_ready" == true ]]; then
-            if [[ -n "$init_cmd" ]]; then
-              printf '  init: %s\n' "$init_cmd"
-            fi
-            if [[ -n "$builtin_id" && "$builtin_id" != "$suggested_id" && -n "$install_session_cmd" ]]; then
-              printf '  install: %s --de %s   (or custom: %s --de %s)\n' \
-                "$install_cmd" "$builtin_id" "$install_session_cmd" "$suggested_id"
-            elif [[ -n "$builtin_id" ]]; then
-              printf '  install: %s --de %s\n' "$install_cmd" "$builtin_id"
-            elif [[ -n "$install_session_cmd" ]]; then
-              printf '  install: %s\n' "$install_session_cmd"
-            fi
-          elif [[ -n "$builtin_id" && "$missing_cmd" == @(startx|X) ]]; then
-            # The built-in install adds xorg-xinit and xorg-server before it checks startx and X.
-            printf '  install: %s --de %s\n' "$install_cmd" "$builtin_id"
+          if [[ "$entry_ready" == true && -n "$init_cmd" ]]; then
+            printf '  init: %s\n' "$init_cmd"
+          fi
+          if [[ -n "$builtin_id" && "$builtin_id" != "$suggested_id" && -n "$install_session_cmd" ]]; then
+            printf '  install: %s   (or custom: %s --de %s)\n' "$recommended_cmd" "$install_session_cmd" "$suggested_id"
+          elif [[ -n "$recommended_cmd" ]]; then
+            printf '  install: %s\n' "$recommended_cmd"
           fi
         fi
         if [[ -n "$install_session_cmd" && -n "$_SESSION_REUSE_WARNING" ]]; then
@@ -886,7 +890,7 @@ list_desktop_sessions() {
           "$tmpl_exists_json" \
           "$(json_str_or_null "$other_tmpl")" \
           "$(json_str_or_null "$init_cmd")" \
-          "$(json_str_or_null "$install_session_cmd")"
+          "$(json_str_or_null "$recommended_cmd")"
         session_entries_json+=("$entry_json")
       fi
     done

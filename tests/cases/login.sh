@@ -1111,6 +1111,15 @@ EOF
     echo "row 2e (managed block other backend) failed (rc=$rc): $out"
     return 1
   fi
+  # A block with SSH support keeps it, so there is nothing to ask.
+  sed -i '2a enable-ssh-support' "$conf"
+  rc=0
+  out="$(run_guided_gpg '4\n1\nY\n' "$root/home_other" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" == *"Also use gpg-agent as your SSH agent"* ||
+    "$out" != *"GPG configuration (gnome): would update managed block in $conf"*"+ enable-ssh-support as before"* ]]; then
+    echo "row 2e (managed block with SSH support) failed (rc=$rc): $out"
+    return 1
+  fi
 
   # 2f. Refused/malformed or unsafe gpg-agent.conf -> gate closed silently (no skip note) and file untouched.
   conf="$root/home_refused/.gnupg/gpg-agent.conf"
@@ -3589,7 +3598,7 @@ EOF
       rm -- "$dropins/zz-later.conf"
       chmod 644 -- "$start"
       getty --status
-      [[ "$out" == *$'\n'"Warning: $start is missing, broken or cannot be executed, so TTY1 cannot ask for a password; switch the preset user on again with: sudo bash $lm_case/sim/enable-autologin.sh --preset-user testuser" ]] ||
+      [[ "$out" == *$'\n'"Warning: $start is missing, broken or cannot be executed, so TTY1 cannot ask for a password; switch the preset user on again with: bash $lm_case/sim/enable-autologin.sh --preset-user testuser" ]] ||
         broken "status without an executable start script"
       # A drop-in of v1.4.0 needs no start script.
       cp -- "$dropin" "$lm_case/dropin"
@@ -4855,7 +4864,7 @@ if [[ $du_dis_rc -ne 0 || -e "$du_dis_new" || ! -f "$du_dis_new.lightxdm-edited"
   du_report+=" [dismiss-live rc=$du_dis_rc out=$du_dis_out]"
 fi
 
-# Interactive mode: [a]dopt, [k]eep (dismiss), [s]kip, [q]uit + dry-run
+# Interactive mode: [a]ccept, [d]ismiss, [s]kip, [q]uit + dry-run. Older versions asked for adopt and keep.
 printf '# bp v1\n' >"$du_case/home/.bash_profile"
 printf '# bp v2\n' >"$du_case/home/.bash_profile.lightxdm-new"
 printf '#!/bin/bash\nexec sway\n' >"$du_case/home/.wayland-session.lightxdm-new"
@@ -4866,9 +4875,14 @@ set +e
 du_int_dry_out="$(printf 'a\nk\ns\nq\n' | run_du_cmd --dotfile-updates interactive --dry-run 2>&1)"
 du_int_dry_rc=$?
 set -e
+for du_int_words in 'accept\ndismiss' 'a\nd' 'adopt\nkeep'; do
+  du_int_word_out="$(printf '%b\ns\nq\n' "$du_int_words" | run_du_cmd --dotfile-updates interactive --dry-run 2>&1)" || :
+  [[ "$du_int_word_out" == "$du_int_dry_out" ]] || { du_ok=0; du_report+=" [interactive answers $du_int_words: $du_int_word_out]"; }
+done
 if [[ $du_int_dry_rc -ne 0 ||
   "$du_int_dry_out" != *"Would adopt $du_case/home/.bash_profile.lightxdm-new"* ||
   "$du_int_dry_out" != *"Would dismiss $du_case/home/.wayland-session.lightxdm-new"* ||
+  "$du_int_dry_out" != *"Action for $du_case/home/.bash_profile ([a]ccept the new file / [d]ismiss it / [s]kip / [q]uit): "* ||
   ! -f "$du_case/home/.bash_profile.lightxdm-new" ||
   ! -f "$du_case/home/.wayland-session.lightxdm-new" ]]; then
   du_ok=0
@@ -4880,7 +4894,7 @@ du_int_out="$(printf 'invalid\na\nk\ns\nq\n' | run_du_cmd --dotfile-updates inte
 du_int_rc=$?
 set -e
 if [[ $du_int_rc -ne 0 ||
-  "$du_int_out" != *"Invalid choice (invalid)"* ||
+  "$du_int_out" != *"Invalid choice (invalid); enter a, d, s, or q."* ||
   "$(cat "$du_case/home/.bash_profile")" != "# bp v2" ||
   -e "$du_case/home/.bash_profile.lightxdm-new" ||
   -e "$du_case/home/.wayland-session.lightxdm-new" ||
@@ -5574,7 +5588,8 @@ if [[ $sg_idem_rc -ne 0 || "$sg_idem_out" != *"already up to date"* || "$sg_idem
   sg_report+=" [idempotent rc=$sg_idem_rc out=$sg_idem_out]"
 fi
 
-# Switch to kwallet + --gpg-ssh, then drop --gpg-ssh declaratively
+# Switch to kwallet + --gpg-ssh. Repeating the setup without --gpg-ssh, with this or another pinentry, keeps the SSH
+# support and says how to turn it off; remove and a new setup do that.
 set +e
 sg_kw_out="$(run_sg_cmd --setup-gpg kwallet --gpg-ssh 2>&1)"
 sg_kw_rc=$?
@@ -5587,15 +5602,25 @@ if [[ $sg_kw_rc -ne 0 || "$(wc -l <"$sg_case/gpgconf.log")" -ne 2 ]] ||
   sg_report+=" [kwallet-ssh rc=$sg_kw_rc out=$sg_kw_out]"
 fi
 
-set +e
-sg_nossh_out="$(run_sg_cmd --setup-gpg kwallet 2>&1)"
-sg_nossh_rc=$?
-set -e
-if [[ $sg_nossh_rc -ne 0 || "$(wc -l <"$sg_case/gpgconf.log")" -ne 3 ]] ||
-  grep -Fq "enable-ssh-support" "$sg_conf"; then
+sg_keep_note=" + enable-ssh-support as before; to turn it off, run --setup-gpg remove first)"
+sg_keep_dry="$(run_sg_cmd --setup-gpg gnome --dry-run 2>&1)" || sg_keep_dry+=" [failed]"
+sg_keep_out="$(run_sg_cmd --setup-gpg kwallet 2>&1)" || sg_keep_out+=" [failed]"
+sg_keep_other_out="$(run_sg_cmd --setup-gpg gnome 2>&1)" || sg_keep_other_out+=" [failed]"
+if [[ "$sg_keep_dry" != *"($sg_case/bin/pinentry-gnome3$sg_keep_note"* || "$sg_keep_dry" == *"[failed]" ||
+  "$sg_keep_out" != *"is already up to date in $sg_conf ($sg_case/bin/pinentry-qt$sg_keep_note"* || "$sg_keep_out" == *"[failed]" ||
+  "$sg_keep_other_out" != *"(gnome: $sg_case/bin/pinentry-gnome3$sg_keep_note"* || "$sg_keep_other_out" == *"[failed]" ||
+  "$(wc -l <"$sg_case/gpgconf.log")" -ne 3 || "$(grep -Fxc "enable-ssh-support" "$sg_conf")" -ne 1 ]] ||
+  ! grep -Fxq "pinentry-program $sg_case/bin/pinentry-gnome3" "$sg_conf"; then
   sg_ok=0
-  sg_report+=" [drop-ssh rc=$sg_nossh_rc out=$sg_nossh_out]"
+  sg_report+=" [keep-ssh dry=$sg_keep_dry out=$sg_keep_out other=$sg_keep_other_out]"
 fi
+sg_nossh_out="$(run_sg_cmd --setup-gpg remove 2>&1 && run_sg_cmd --setup-gpg kwallet 2>&1)" || sg_nossh_out+=" [failed]"
+if [[ "$sg_nossh_out" == *"[failed]" || "$sg_nossh_out" == *enable-ssh-support* ]] ||
+  ! grep -Fxq "pinentry-program $sg_case/bin/pinentry-qt" "$sg_conf" || grep -Fq "enable-ssh-support" "$sg_conf"; then
+  sg_ok=0
+  sg_report+=" [drop-ssh out=$sg_nossh_out]"
+fi
+sed -i '4,$d' "$sg_case/gpgconf.log" # the rows below count on from three reloads
 
 # Auto resolution via install-choices / pam-keyring / pacman
 printf 'de=plasma\n' >"$sg_case/home/.local/state/lightxdm/install-choices"

@@ -497,7 +497,7 @@ saved_install_args() {
     if [[ -z "$record" || "${UPDATE_RESTORE_PAM:-0}" != 1 ]]; then
       local hint
       hint="$(pam_restore_hint "$de" "$backend")"
-      log "Some or all of lightXDM's $backend keyring lines are not in $LOGIN_FILE (removed or commented out), which has your own edits, so --update leaves it alone. Add them back with $(script_cmd install.sh) $hint, or turn keyring unlock off with sudo $(script_cmd uninstall.sh) --keyring-only."
+      log "Some or all of lightXDM's $backend keyring lines are not in $LOGIN_FILE (removed or commented out), which has your own edits, so --update leaves it alone. Add them back with $(script_cmd install.sh) $hint, or turn keyring unlock off with $(script_cmd uninstall.sh) --keyring-only."
       printf '%s\n' --no-keyring
       return 0
     fi
