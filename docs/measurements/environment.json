@@ -1,0 +1,34 @@
+{
+  "guest": {
+    "linux": "7.3.10.arch1-1",
+    "systemd": "263-1",
+    "xorg-server": "26.1.0-5",
+    "xorg-xinit": "1.4.4-1",
+    "xfce4-session": "4.20.5-1",
+    "xfce4-panel": "4.20.9-1",
+    "xfdesktop": "4.20.3-1",
+    "xfwm4": "4.20.0-2",
+    "xfconf": "4.20.0-2",
+    "xfce4-settings": "4.20.5-1",
+    "gnome-keyring": "1:51.1-1",
+    "ly": "1.4.1-1",
+    "sddm": "0.21.0-7",
+    "python": "3.14.10-1",
+    "libx11": "1.8.14-1",
+    "pam": "1.7.4-1",
+    "util-linux": "2.42.4-1",
+    "lightXDM": "v1.7.0-13-g6330aa8"
+  },
+  "qemu": "11.2.0",
+  "machine": {
+    "vcpus": 4,
+    "memory_mib": 4096,
+    "display": "VGA,vgamem_mb=64",
+    "cpus": "0-3"
+  },
+  "host": {
+    "cpu": "Intel(R) Core(TM) Ultra 9 386H",
+    "cores": 16,
+    "memory_mib": 31456.21875
+  }
+}
