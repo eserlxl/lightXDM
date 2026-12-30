@@ -1376,6 +1376,8 @@ warn_gnome_needs_owner() {
 print_install_summary() {
   if [[ "${UPDATE_RUN:-0}" == 1 ]]; then
     printf '%s\n' "${update_changes:-Nothing changed.}"
+    # A light-locker that locks nothing is a risk each time. GNOME's own limit was named by the install.
+    [[ "$de" == gnome ]] || warn_screen_lock
     return 0
   fi
   local unlock_summary="Auto-unlock is set"

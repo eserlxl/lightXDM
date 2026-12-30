@@ -1622,7 +1622,9 @@ show_install_status() {
   local SHELL_HOOK_STATUS_DISPLAY="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
   inspect_shell_hook_status "$real_user"
   local zdotdir_note=""
-  if [[ "$SHELL_HOOK_STATUS_KIND" == zsh ]] && zdotdir_note="$(unseen_zdotdir_note)"; then
+  # In a home that is refused as a link, --setup-shell would refuse too.
+  if [[ "$SHELL_HOOK_STATUS_KIND" == zsh && "$SHELL_HOOK_STATUS_STATE" != refused-symlink-dir ]] &&
+    zdotdir_note="$(unseen_zdotdir_note)"; then
     SHELL_HOOK_STATUS_STATE="unseen-zdotdir"
     SHELL_HOOK_STATUS_TEXT="$SHELL_HOOK_STATUS_LOGIN_SHELL — $zdotdir_note"
   fi

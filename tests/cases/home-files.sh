@@ -4218,6 +4218,31 @@ for fx_mode_op in --fix --update; do
     fail "$fx_mode_op Wayland mode (rc=$fx_dry_rc/$fx_live_rc, dry=$fx_dry_out, live=$fx_live_out)"
   fi
 done
+# A second name of the same file keeps its mode: --fix writes a new launcher then.
+reset_fix_fixture gnome
+chmod 644 "$fix_home/.wayland-session"
+ln "$fix_home/.wayland-session" "$fix_home/launcher-copy"
+fx_live_rc=0
+fx_live_out="$(run_fix_cmd --fix --non-interactive 2>&1)" || fx_live_rc=$?
+if [[ $fx_live_rc -eq 0 && "$(stat -c '%h %a' -- "$fix_home/launcher-copy")" == "1 644" && -x "$fix_home/.wayland-session" ]] &&
+  cmp -s -- "$fix_home/.wayland-session" "$REPO_ROOT/dotfiles/.wayland-session-gnome"; then
+  pass "--fix leaves the mode of a hard link to the Wayland launcher alone"
+else
+  fail "--fix of a hard-linked launcher (rc=$fx_live_rc, copy=$(stat -c '%h %a' -- "$fix_home/launcher-copy"), out=$fx_live_out)"
+fi
+rm -f -- "$fix_home/launcher-copy"
+# A waiting copy beside the launcher goes with the repair, as in an update.
+reset_fix_fixture gnome
+chmod 644 "$fix_home/.wayland-session"
+cp -- "$fix_home/.wayland-session" "$fix_home/.wayland-session.lightxdm-new"
+fx_live_rc=0
+fx_live_out="$(run_fix_cmd --fix --non-interactive 2>&1)" || fx_live_rc=$?
+if [[ $fx_live_rc -eq 0 && -x "$fix_home/.wayland-session" && ! -e "$fix_home/.wayland-session.lightxdm-new" ]]; then
+  pass "--fix of a launcher without execute permission removes the waiting copy beside it"
+else
+  fail "--fix of a launcher with a waiting copy (rc=$fx_live_rc, out=$fx_live_out)"
+fi
+rm -f -- "$fix_home/.wayland-session.lightxdm-new"
 reset_fix_fixture i3
 
 # 1b. A symlink to an executable directory at ~/.wayland-session shadows nothing (the login hooks need a

@@ -3147,6 +3147,60 @@ else
   fail "preflight home-only X11 install ($pf_x11_out)"
 fi
 
+# Without startx a second account can still choose a Wayland desktop, and an unfinished switch decides what is checked.
+pf_second_wayland_case() (
+  local owner="$preflight_dir/x11-owner" bin="$preflight_dir/second-wayland-bin" home="$preflight_dir/second-wayland-home"
+  local sessions="$preflight_dir/second-wayland-sessions" saved pending pkgs want_rc want next change out rc row
+  mkdir -p "$bin" "$home/.local/state/lightxdm" "$sessions"
+  cp -a "$preflight_bin/." "$bin/"
+  rm -f "$bin/startx" "$bin/X" "$bin/Xorg"
+  printf '%s\n' "$((EUID + 1))" >"$owner"
+  # saved desktop | unfinished install | installed packages | status | the X11 row | the next step | what changes first
+  for row in "||xfce4-session budgie-desktop|0|X11: WARN (Missing command: startx|--guided" \
+    "xfce||xfce4-session plasma-desktop|0|X11: WARN (Missing command: startx|--guided" \
+    "xfce|plasma|xfce4-session|0||--de plasma" \
+    "plasma|xfce|xfce4-session|1|X11: FAIL (Missing command: startx|" \
+    "|xfce||1|X11: FAIL (Missing command: startx|" \
+    "xfce||xfce4-session|0|X11: WARN (Missing command: startx|--guided|a ready Sway session" \
+    "xfce||xfce4-session|1|X11: WARN (Missing command: startx||another blocker"; do
+    IFS='|' read -r saved pending pkgs want_rc want next change <<<"$row"
+    case "$change" in
+      *Sway*)
+        printf '[Desktop Entry]\nName=Sway\nExec=sway\n' >"$sessions/sway.desktop"
+        cp "$bin/sudo" "$bin/sway"
+        ;;
+      *blocker) rm -f "$bin/sudo" ;;
+    esac
+    rm -f "$home/.local/state/lightxdm"/*
+    [[ -z "$saved" ]] || printf 'de=%s\nno_packages=0\n' "$saved" >"$home/.local/state/lightxdm/install-choices"
+    [[ -z "$pending" ]] || printf 'de=%s\nupdate=0\nstarted=1700000000\n' "$pending" >"$home/.local/state/lightxdm/install-pending"
+    rc=0
+    out="$(env -i HOME="$home" USER=testuser PATH="$bin" PREFLIGHT_PKG="$pkgs" "${preflight_env[@]}" \
+      MACHINE_OWNER_FILE="$owner" WAYLAND_SESSIONS_DIR="$sessions" \
+      "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)" || rc=$?
+    [[ $rc -eq $want_rc && ( -n "$want" && "$out" == *"$want"* || -z "$want" && "$out" != *"X11: "* ) &&
+      ( -n "$next" && "$out" == *"Next step: "*"$next"* || -z "$next" && "$out" != *"Next step:"* ) ]] || {
+      printf '%s: rc=%s\n%s\n' "$row" "$rc" "$out"
+      return 1
+    }
+  done
+  # --guided stops at a blocker, so the menu proves that there is none.
+  rm -f "$home/.local/state/lightxdm"/* "$sessions/sway.desktop"
+  cp "$preflight_bin/sudo" "$bin/"
+  rc=0
+  out="$(env -i HOME="$home" USER=testuser PATH="$bin" PREFLIGHT_PKG="xfce4-session budgie-desktop" "${preflight_env[@]}" \
+    MACHINE_OWNER_FILE="$owner" "$preflight_bash" "$REPO_ROOT/install.sh" --guided --dry-run 2>&1 <<<q)" || rc=$?
+  [[ $rc -eq 0 && "$out" == *"budgie (detected built-in desktop)"* ]] || {
+    printf 'guided: rc=%s\n%s\n' "$rc" "$out"
+    return 1
+  }
+)
+if pf_x11_out="$(pf_second_wayland_case 2>&1)"; then
+  pass "preflight without startx leaves a second account its Wayland desktops and checks the desktop of an unfinished install"
+else
+  fail "preflight home-only Wayland choice ($pf_x11_out)"
+fi
+
 # A second account cannot change the owner's autologin: the row is information and names no command.
 pf_auto_second_case() (
   local owner="$pf_auto_dir/second-owner-uid" kind dropin want out js rc jrc

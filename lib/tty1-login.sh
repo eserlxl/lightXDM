@@ -337,8 +337,14 @@ smooth() {
       # tee goes on writing to the screen when the disk is full.
       "${picture}_outline" | LC_ALL=C timeout 3 gawk -b -v xres="$xres" -v stride="$((stride / 4))" -v width="$width" \
         -v height="$((lines * cell))" -v active="$active" -v console="$console" "$(render)" | tee -- ${new:+"$new"}
-      for old in "$cache"/*; do [[ "$old" == "$new" ]] || rm -f -- "$old"; done
-      [[ -z "$new" ]] || mv -T -- "$new" "$frame"
+      # Keep only a whole picture. gawk prints none when another console came to the screen, and a second prompt that was
+      # faster has removed this copy.
+      if [[ "$(stat -c %s -- "$new")" == $((lines * cell * stride)) ]]; then
+        mv -T -- "$new" "$frame"
+        for old in "$cache"/*; do [[ "$old" == "$frame" ]] || rm -f -- "$old"; done
+      else
+        rm -f -- "$new"
+      fi
     fi | dd of="$fb" bs="$stride" seek="$((above * cell))" iflag=fullblock conv=notrunc
   } </dev/null >/dev/null 2>&1 &
 }

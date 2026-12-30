@@ -2445,8 +2445,9 @@ chmod +x "$gpg_spec_envd/generator" "$gpg_spec_envd/timeout"
 # Usage: run_gpg_spec_envd [VAR=value...]: prints SSH_AUTH_SOCK, the exported GNUPGHOME and what else stayed behind.
 run_gpg_spec_envd() {
   # shellcheck disable=SC2016  # Expand inside the child shell; the generator quotes $ and " like systemd's.
-  timeout 20 env -u SSH_AGENT_PID -u XDG_CURRENT_DESKTOP -u GNUPGHOME HOME="$gpg_spec_home" SSH_AUTH_SOCK="$gpg_spec_existing" \
-    XDG_RUNTIME_DIR="$gpg_spec_runtime" GPG_SPEC_LOG="$gpg_spec_log" ENVIRONMENT_D_GENERATOR="$gpg_spec_envd/generator" \
+  timeout 20 env -u SSH_AGENT_PID -u XDG_CURRENT_DESKTOP -u XDG_SESSION_TYPE -u GNUPGHOME HOME="$gpg_spec_home" \
+    SSH_AUTH_SOCK="$gpg_spec_existing" XDG_RUNTIME_DIR="$gpg_spec_runtime" GPG_SPEC_LOG="$gpg_spec_log" \
+    ENVIRONMENT_D_GENERATOR="$gpg_spec_envd/generator" \
     STUB_GNUPGHOME="\"$gpg_spec_dir/gnupg \\\$x \\\"q\\\"\"" PATH="$gpg_spec_envd:$gpg_spec_bin:$PATH" "$@" bash -euc '
       source "$1"
       printf "%s|%s|%s\n" "$SSH_AUTH_SOCK" "$(printenv GNUPGHOME || echo "<unset>")" "${LIGHTXDM_T-}${!_lightxdm_*}"
@@ -2456,11 +2457,15 @@ envd_out="$(run_gpg_spec_envd)"
 envd_set_out="$(run_gpg_spec_envd GNUPGHOME="$gpg_spec_dir/other")"
 envd_none_out="$(run_gpg_spec_envd STUB_GNUPGHOME=)"
 envd_hang_out="$(run_gpg_spec_envd STUB_GENERATOR_HANG=1)"
+# The other launchers have loaded environment.d already, and ~/.xprofile can have unset the variable since.
+envd_x11_out="$(run_gpg_spec_envd XDG_SESSION_TYPE=x11)"
+envd_loaded_out="$(run_gpg_spec_envd XDG_SESSION_TYPE=wayland lightxdm_envgen=/generator)"
 if [[ "$envd_out" == "$gpg_spec_gpg_sock|$gpg_spec_envd_home|" && "$envd_set_out" == "$gpg_spec_existing|$gpg_spec_dir/other|" &&
-  "$envd_none_out" == "$gpg_spec_existing|<unset>|" && "$envd_hang_out" == "$gpg_spec_existing|<unset>|" ]]; then
+  "$envd_none_out" == "$gpg_spec_existing|<unset>|" && "$envd_hang_out" == "$gpg_spec_existing|<unset>|" &&
+  "$envd_x11_out|$envd_loaded_out" == "$gpg_spec_existing|<unset>||$gpg_spec_existing|<unset>|" ]]; then
   pass ".gpg-agent-gnome takes only an unset GNUPGHOME from environment.d and does not wait for a generator that hangs"
 else
-  fail ".gpg-agent-gnome GNUPGHOME from environment.d (envd=$envd_out | set=$envd_set_out | none=$envd_none_out | hang=$envd_hang_out)"
+  fail ".gpg-agent-gnome GNUPGHOME from environment.d (envd=$envd_out | set=$envd_set_out | none=$envd_none_out | hang=$envd_hang_out | x11=$envd_x11_out | loaded=$envd_loaded_out)"
 fi
 mv -- "$gpg_spec_envd_home/gpg-agent.conf" "$gpg_spec_conf"
 

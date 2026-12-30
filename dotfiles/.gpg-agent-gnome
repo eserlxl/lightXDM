@@ -7,9 +7,10 @@
 # enable-ssh-support, it points SSH_AUTH_SOCK at gpg-agent and refreshes the agent's tty. install.sh installs
 # it as ~/.gpg-agent-kwallet for Plasma and ~/.gpg-agent-gnome for every other desktop.
 
-# Plasma, GNOME and uwsm load environment.d only after this script, so ask for this one value now. The generator
-# quotes its output for the shell. The subshell drops its other variables.
-if [[ -z "${GNUPGHOME:-}" ]]; then
+# Plasma, GNOME and uwsm load environment.d only after this script, so ask for this one value now. The other launchers
+# have loaded it before (X11, and those that set lightxdm_envgen). The generator quotes its output for the shell. The
+# subshell drops its other variables.
+if [[ -z "${GNUPGHOME:-}${lightxdm_envgen:-}" && "${XDG_SESSION_TYPE:-}" != x11 ]]; then
   _lightxdm_gpg_envgen="${ENVIRONMENT_D_GENERATOR:-/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator}"
   if [[ -x "$_lightxdm_gpg_envgen" ]]; then
     _lightxdm_gpg_home="$(

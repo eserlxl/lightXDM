@@ -541,8 +541,12 @@ fix_inspect_home_paths() {
 
 fix_inspect_launch_triggers() {
   local launcher="$HOME/.wayland-session"
-  # The launcher has the template's text and lacks only the execute permission: nothing to recover.
-  if [[ "$expected_mode" == wayland && -f "$launcher" && ! -L "$launcher" && ! -x "$launcher" ]] && cmp -s -- "$template" "$launcher"; then
+  # The launcher has the template's text and lacks only the execute permission: nothing to recover. A new copy is needed
+  # when it belongs to another account, or has a second name whose mode would change too. The recovery also removes a
+  # waiting *.lightxdm-new.
+  if [[ "$expected_mode" == wayland && -f "$launcher" && ! -L "$launcher" && -O "$launcher" && ! -x "$launcher" &&
+    ! -e "$launcher.lightxdm-new" && ! -L "$launcher.lightxdm-new" ]] &&
+    [[ "$(stat -c %h -- "$launcher" 2>/dev/null)" == 1 ]] && cmp -s -- "$template" "$launcher"; then
     need_wayland_chmod=1
   elif active_launcher_fails "$expected_mode"; then
     need_home_recover=1

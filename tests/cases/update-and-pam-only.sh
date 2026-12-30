@@ -632,6 +632,11 @@ repeat_update_case() (
   printf '# my edit\n' >>.xinitrc
   cp .xinitrc "$dir/edited"
   before="$(stat -c '%i %z' -- "${files[@]}" "$record")"
+  # Each update names a light-locker again, because it locks nothing here.
+  printf '#!/bin/sh\nexit 0\n' >"$dir/light-locker"
+  chmod +x "$dir/light-locker"
+  out="$(LIGHT_LOCKER_BIN="$dir/light-locker" "${run[@]}" "$REPO_ROOT/bin/lightxdm-update" 2>&1 </dev/null)" || { echo "$out"; return 1; }
+  [[ "$out" == *"Nothing changed."$'\n'"=> WARNING: light-locker locks the screen only under LightDM"* ]] || { echo "light-locker: $out"; return 1; }
   preview="$("${run[@]}" "$REPO_ROOT/bin/lightxdm-update" --dry-run 2>&1)" || { echo "$preview"; return 1; }
   for step in 1 2 3; do
     if [[ $step -eq 2 ]]; then
@@ -799,6 +804,28 @@ if [[ "$(readlink "$upd_home/.xinitrc")" != "$TMP_DIR/update_dotfiles_dir" ]] ||
   upd_report+=" [symlinked directory .xinitrc replaced or given no .lightxdm-new: $upd_log]"
 fi
 rm -f -- "$upd_home/.xinitrc" "$upd_home/.xinitrc.lightxdm-new"
+# A link to a FIFO is treated in the same way, and nothing opens the FIFO.
+mkfifo -- "$TMP_DIR/update_dotfiles_fifo"
+ln -s -- "$TMP_DIR/update_dotfiles_fifo" "$upd_home/.xinitrc"
+sed -i '/  \.xinitrc\(\.lightxdm-new\)\?$/d' "$upd_record"
+export -f upd_dotfiles
+for upd_action in preview update; do
+  upd_log="$(REPO_ROOT="$REPO_ROOT" upd_home="$upd_home" timeout 20 bash -c 'upd_dotfiles "$1"' _ "$upd_action" 2>&1)" ||
+    upd_report+=" [$upd_action with a .xinitrc linked to a FIFO: rc=$? $upd_log]"
+done
+export -fn upd_dotfiles
+[[ -L "$upd_home/.xinitrc" ]] && cmp -s "$upd_home/.xinitrc.lightxdm-new" "$REPO_ROOT/dotfiles/.xinitrc-xfce" ||
+  upd_report+=" [.xinitrc linked to a FIFO: $upd_log]"
+rm -f -- "$upd_home/.xinitrc" "$upd_home/.xinitrc.lightxdm-new"
+# A waiting copy beside a current file goes, and the preview says so.
+cp -- "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$upd_home/.xinitrc.lightxdm-new"
+install -m 755 -- "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$upd_home/.xinitrc"
+upd_preview="$(upd_dotfiles preview)" || upd_report+=" [preview with a needless waiting copy failed: $upd_preview]"
+[[ "$upd_preview" == *"Dotfile: $upd_home/.xinitrc (up to date)"$'\n'"Remove pending update: $upd_home/.xinitrc.lightxdm-new"* &&
+  -e "$upd_home/.xinitrc.lightxdm-new" ]] || upd_report+=" [preview hides the end of a needless waiting copy: $upd_preview]"
+upd_log="$(upd_dotfiles update)" || upd_report+=" [update with a needless waiting copy failed: $upd_log]"
+[[ ! -e "$upd_home/.xinitrc.lightxdm-new" ]] || upd_report+=" [needless waiting copy left: $upd_log]"
+rm -f -- "$upd_home/.xinitrc"
 # A link to a file with the current text, as a dotfile manager leaves it, has nothing to merge, so a waiting copy goes.
 cp -- "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$TMP_DIR/update_dotfiles_adopted"
 cp -- "$REPO_ROOT/dotfiles/.xinitrc-xfce" "$upd_home/.xinitrc.lightxdm-new"

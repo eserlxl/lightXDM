@@ -930,6 +930,15 @@ then
 else
   fail "status unseen ZDOTDIR (rc=$st_unseen_rc/$st_unseen_js_rc, out=$st_unseen_out, json=$st_unseen_js)"
 fi
+# The link is this account's own, so the home is refused, and the hint of the note would be refused as well.
+ln -s sh_zsh_home "$status_cmd_dir/sh_zsh_link"
+st_unseen_out="$(run_status_shell_prose "$status_cmd_dir/sh_zsh_link" statususer /usr/bin/zsh "")" || :
+if [[ "$st_unseen_out" == *"Login shell: /usr/bin/zsh — symlinked directory ("* && "$st_unseen_out" != *"sets ZDOTDIR"* ]]; then
+  pass "status names a home that is refused as a link before a ZDOTDIR set in it"
+else
+  fail "status unseen ZDOTDIR in a linked home ($st_unseen_out)"
+fi
+rm -- "$status_cmd_dir/sh_zsh_link"
 rm -- "$status_cmd_dir/sh_zsh_home/.zshenv"
 
 # 3b) Managed shell hook and managed GPG block in --status: Reproduce line and reproduce_args append

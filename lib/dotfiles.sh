@@ -396,8 +396,9 @@ remove_pending_dotfile() {
 dotfile_template_seen() {
   local source="$1" target="$2" new="$2.lightxdm-new" sum
   sum="$(sha256sum <"$source")" || return 1
-  cmp -s -- "$source" "$target" || [[ "$(recorded_dotfile_sum "$target")" == "${sum%% *}" ||
-    "$(recorded_dotfile_sum "$new")" == "${sum%% *}" ]] ||
+  # A link can lead to a FIFO, which cmp would wait for.
+  { [[ -f "$target" ]] && cmp -s -- "$source" "$target"; } ||
+    [[ "$(recorded_dotfile_sum "$target")" == "${sum%% *}" || "$(recorded_dotfile_sum "$new")" == "${sum%% *}" ]] ||
     { [[ -f "$new" ]] && cmp -s -- "$source" "$new"; }
 }
 
@@ -442,7 +443,7 @@ update_dotfile() {
         printf 'Dotfile: %s\n' "$target"
       fi
       [[ $last -eq 0 ]] || save_edited_dotfile_copy "$target" 1
-      save_edited_pending_dotfile 1 "$target"
+      remove_pending_dotfile 1 "$target"
       return
     fi
     if [[ $current -eq 0 ]]; then

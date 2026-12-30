@@ -4190,6 +4190,23 @@ EOF
       start_screen tux
       [[ "$(ls -A -- "$cache")" == tux-900-4096-36-8-64-* ]] || broken "another screen"
       cp -- "$lm_case/fb0" "$lm_case/tux.before"
+      # Another console comes to the screen while the picture for a changed screen is made: the stored one stays.
+      frame="$(echo "$cache"/*)"
+      printf 'U:904x448p-0\n' >"$sys/graphics/fb0/modes"
+      printf '#!/bin/sh\necho tty2 >"%s"\nexec /usr/bin/gawk "$@"\n' "$sys/tty/tty0/active" >"$bin/gawk.switch"
+      mv -- "$bin/gawk" "$bin/gawk.count"
+      install -m 755 -- "$bin/gawk.switch" "$bin/gawk"
+      start_screen tux
+      [[ "$(echo "$cache"/*)" == "$frame" ]] || broken "switch of the console: $(ls -lA -- "$cache")"
+      printf 'tty1\n' >"$sys/tty/tty0/active"
+      # A second prompt is faster: it removes the copy of the first one, whose end leaves the finished picture alone.
+      frame="$cache/tux-904-4096-36-8-64-$(stat -Lc %i-%Y -- "$lm_case/tux")"
+      printf '#!/bin/sh\n/usr/bin/gawk "$@" || exit\nrm -f -- "%s"/*\ntruncate -s %s -- "%s"\n' \
+        "$cache" "$((4096 * 36 * 8))" "$frame" >"$bin/gawk"
+      start_screen tux
+      { [[ "$(echo "$cache"/*)" == "$frame" ]] && ! cmp -s -- "$blank" "$lm_case/fb0"; } || broken "two prompts: $(ls -lA -- "$cache")"
+      mv -- "$bin/gawk.count" "$bin/gawk"
+      printf 'U:900x448p-0\n' >"$sys/graphics/fb0/modes"
       rm -- "$cache"/tux-*
       # The disk is full: only tee's file is cut short, not its pipe to the framebuffer.
       cat >"$bin/tee" <<'EOF'
@@ -4200,7 +4217,7 @@ exec /usr/bin/tee "$@"
 EOF
       chmod 755 -- "$bin/tee"
       start_screen tux
-      cmp -s -- "$lm_case/tux.before" "$lm_case/fb0" || broken "full disk"
+      { [[ -z "$(ls -A -- "$cache")" ]] && cmp -s -- "$lm_case/tux.before" "$lm_case/fb0"; } || broken "full disk: $(ls -lA -- "$cache")"
       rm -- "$bin/tee"
       start_screen tux
       { [[ "$(stat -c %s -- "$cache"/*)" -eq $((4096 * 36 * 8)) ]] && cmp -s -- "$lm_case/tux.before" "$lm_case/fb0"; } || broken "start after the full disk"

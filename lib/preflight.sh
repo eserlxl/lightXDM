@@ -475,12 +475,24 @@ run_preflight_checks() {
     diag_record_check "$json_mode" "X11 session(s) not ready" "info" "$diag_msg" "$diag_msg"
   fi
 
-  # A home-only install skips packages. Check the X11 desktop that its suggested command would install.
+  # A home-only install skips packages. Check the X11 desktop that the commands above would install; it blocks only
+  # when this account has no Wayland desktop to choose instead.
+  local home_de="${pending_other_de:-${existing_de:-${pending_first_de:-$first_de}}}" other_de wayland_choice=0
   if [[ $shared_login -eq 0 && ( -n "$existing_de" || $dm_session_matched -eq 0 || -z "$_PREFLIGHT_DM_SESSION_ENTRY" ) ]] &&
-    is_x11_target "${existing_de:-$first_de}" && ! diag_msg="$(check_x11_startup_commands 2>&1)"; then
-    diag_record_check "$json_mode" "X11" "fail" "${diag_msg#=> }"
-    blockers=$((blockers + 1))
+    is_x11_target "$home_de" && ! diag_msg="$(check_x11_startup_commands 2>&1)"; then
+    [[ " ${_CUSTOM_SESSION_TYPES[*]} " != *" wayland "* ]] || wayland_choice=1
+    for other_de in "${detected_des[@]}"; do
+      is_x11_target "$other_de" || wayland_choice=1
+    done
     next_step=""
+    if [[ $wayland_choice -eq 1 ]]; then
+      diag_record_check "$json_mode" "X11" "warn" "${diag_msg#=> } (only $home_de needs it; for a Wayland desktop run: $install_cmd --guided)"
+      warnings=$((warnings + 1))
+      [[ $blockers -gt 0 ]] || next_step="$install_cmd --guided"
+    else
+      diag_record_check "$json_mode" "X11" "fail" "${diag_msg#=> }"
+      blockers=$((blockers + 1))
+    fi
   fi
 
   if [[ $dm_session_matched -eq 1 ]]; then

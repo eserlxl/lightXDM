@@ -4260,7 +4260,7 @@ EOF
     chmod +x "$root/light-locker"
     LIGHT_LOCKER_BIN="$root/light-locker" \
       run_uls "$ho" "$ho/.config" "$ho/.local/state" "$with_startx" "$ho_own" /bin/bash --update
-    [[ $rc -eq 0 && "$out" == *"$ho_noop" ]] ||
+    [[ $rc -eq 0 && "$out" == *"$ho_noop"$'\n=> WARNING: light-locker locks the screen only under LightDM'* ]] ||
       { echo "home-only update with light-locker ($ho_own, rc=$rc, out=$out)"; return 1; }
   done
 
