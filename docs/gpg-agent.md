@@ -17,7 +17,7 @@ The entry runs once and exits. Plasma's System Settings lists it as "Not running
 
 In the desktop, the [GPG check in `bash install.sh --verify-session`](cli-reference.md#check-the-setup) compares displays only if the SSH socket matches, a display is set and the agent replies. A match cannot prove autostart ran. On X11 the first refresh can supply `DISPLAY`.
 
-To inspect the agent without starting it, run `gpg-connect-agent --no-autostart 'GETINFO std_startup_env' /bye | tr '\0' '\n' | grep DISPLAY`. The leading `D` marks a data line, for example `D WAYLAND_DISPLAY=wayland-1` and, with Xwayland, `D DISPLAY=:0`.
+To inspect the agent, run `gpg-connect-agent --no-autostart 'GETINFO std_startup_env' /bye | tr '\0' '\n' | grep DISPLAY`. systemd's `gpg-agent.socket` can start it even then. The leading `D` marks a data line, for example `D WAYLAND_DISPLAY=wayland-1` and, with Xwayland, `D DISPLAY=:0`.
 
 **If the compositor skips XDG autostart, add `gpg-connect-agent updatestartuptty /bye` to its startup.** Otherwise SSH passphrase prompts can appear on TTY1. For `GPG agent display: fail` or `Activation display: fail`, [`bash install.sh --verify-session --sync-env`](cli-reference.md#check-the-setup) repairs and rechecks the running session only.
 

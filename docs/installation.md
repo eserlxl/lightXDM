@@ -338,7 +338,7 @@ Keep your own settings outside files that a [repeat install replaces](#configura
 
 - Put shell settings in `~/.bashrc`. Terminals and other Bash logins read it, but on TTY1 the desktop starts first. Once `~/.bash_profile` exists, Bash skips `~/.bash_login` and `~/.profile`.
 - Edit your session template in `~/.config/lightxdm/` for desktop settings. It overrides the bundled one and lightXDM never overwrites it. For a new built-in override or custom X11 template use `bash install.sh --init-template --de <id>`. For [custom Wayland](#custom-sessions) add `--wayland` or repeat the original import. Reinstall with your package and keyring choices.
-- X11, Budgie and custom Wayland templates without uwsm load `~/.config/environment.d` through systemd's `30-systemd-environment-d-generator` when available. They preserve `DISPLAY`, `XAUTHORITY`, `WAYLAND_DISPLAY` and `IFS`, then set the session variables. X11 launchers also source `~/.xprofile`, which can override them.
+- X11, Budgie and custom Wayland templates without uwsm load `~/.config/environment.d`, or `environment.d` below an absolute `XDG_CONFIG_HOME`, through systemd's `30-systemd-environment-d-generator` when available. They preserve `DISPLAY`, `XAUTHORITY`, `WAYLAND_DISPLAY` and `IFS`, then set the session variables. X11 launchers also source `~/.xprofile`, which can override them.
 
 For custom Wayland templates from **1.1.0 and older**, add display-variable checks and the activation update yourself or save your edits, move the template aside and recreate it as above. Reapply edits and reinstall.
 

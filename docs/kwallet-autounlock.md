@@ -11,7 +11,7 @@ bash install.sh --dry-run --no-packages --de sway --keyring kwallet
 bash install.sh --no-packages --de sway --keyring kwallet
 ```
 
-The wallet opens after `/usr/lib/pam_kwallet_init` supplies the session environment. Plasma runs it via XDG autostart. Start it yourself under Sway, window managers without autostart and `uwsm`, whose systemd autostart skips it.
+The wallet opens after `/usr/lib/pam_kwallet_init` supplies the session environment. Plasma runs it through its user unit `plasma-kwallet-pam.service`. Start it yourself under Sway, window managers without autostart and `uwsm`, whose systemd autostart skips it.
 
 - On Sway, if `~/.config/sway/config` is missing, run `install -Dm644 /etc/sway/config ~/.config/sway/config` first. Add `exec /usr/lib/pam_kwallet_init` to that file. On another compositor use its startup configuration.
 - On X11 put `/usr/lib/pam_kwallet_init &` above the last `exec` in `~/.config/lightxdm/.xinitrc-<id>` and reinstall with `bash install.sh --no-packages --de <id> --keyring kwallet`.
