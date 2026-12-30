@@ -727,7 +727,7 @@ pf_km_diff_rc=$?
 set -e
 if [[ $pf_km_diff_rc -ne 0 || "$pf_km_diff" != *"Console keymap: WARN"* ||
   "$pf_km_diff" != *"console keymap 'de'"* || "$pf_km_diff" != *"desktop layout 'tr'"* ||
-  "$pf_km_diff" != *"sudoedit /etc/vconsole.conf (set the line KEYMAP=tr), then restart"* ||
+  "$pf_km_diff" != *"set the line KEYMAP=tr in /etc/vconsole.conf as root, then restart"* ||
   "$pf_km_diff" != *"Preflight: PASS"* ]]; then
   preflight_ok=0
   preflight_report+=" [diff keymap preflight rc=$pf_km_diff_rc out=$pf_km_diff]"
@@ -744,7 +744,7 @@ pf_km_absent_v_rc=$?
 set -e
 if [[ $pf_km_absent_v_rc -ne 0 || "$pf_km_absent_v" != *"Console keymap: WARN"* ||
   "$pf_km_absent_v" != *"console keymap 'us'"* || "$pf_km_absent_v" != *"desktop layout 'tr'"* ||
-  "$pf_km_absent_v" != *"sudoedit /etc/vconsole.conf (set the line KEYMAP=tr), then restart"* ||
+  "$pf_km_absent_v" != *"set the line KEYMAP=tr in /etc/vconsole.conf as root, then restart"* ||
   "$pf_km_absent_v" != *"Preflight: PASS"* ]]; then
   preflight_ok=0
   preflight_report+=" [absent vconsole keymap diff preflight rc=$pf_km_absent_v_rc out=$pf_km_absent_v]"
@@ -887,7 +887,7 @@ pf_km_kxkb_de="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bi
 pf_km_kxkb_de_rc=$?
 set -e
 if [[ $pf_km_kxkb_de_rc -ne 0 || "$pf_km_kxkb_de" != *"Console keymap: WARN"* ||
-  "$pf_km_kxkb_de" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudoedit /etc/vconsole.conf (set the line KEYMAP=de), then restart"* ||
+  "$pf_km_kxkb_de" != *"console keymap 'us' differs from desktop layout 'de' — fix: set the line KEYMAP=de in /etc/vconsole.conf as root, then restart"* ||
   "$pf_km_kxkb_de" != *"Preflight: PASS"* ]]; then
   preflight_ok=0
   preflight_report+=" [kxkbrc LayoutList=de preflight rc=$pf_km_kxkb_de_rc out=$pf_km_kxkb_de]"
@@ -933,7 +933,7 @@ pf_km_gs_de="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin"
 pf_km_gs_de_rc=$?
 set -e
 if [[ $pf_km_gs_de_rc -ne 0 || "$pf_km_gs_de" != *"Console keymap: WARN"* ||
-  "$pf_km_gs_de" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudoedit /etc/vconsole.conf (set the line KEYMAP=de), then restart"* ||
+  "$pf_km_gs_de" != *"console keymap 'us' differs from desktop layout 'de' — fix: set the line KEYMAP=de in /etc/vconsole.conf as root, then restart"* ||
   "$pf_km_gs_de" != *"Preflight: PASS"* ||
   "$(cat "$gsettings_stub_log")" != "get org.gnome.desktop.input-sources sources" ]]; then
   preflight_ok=0
@@ -982,7 +982,7 @@ pf_km_gs_fr="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin"
 pf_km_gs_fr_rc=$?
 set -e
 if [[ $pf_km_gs_fr_rc -ne 0 || "$pf_km_gs_fr" != *"Console keymap: WARN"* ||
-  "$pf_km_gs_fr" != *"console keymap 'us' differs from desktop layout 'fr' — fix with: sudoedit /etc/vconsole.conf (set the line KEYMAP=fr), then restart"* ||
+  "$pf_km_gs_fr" != *"console keymap 'us' differs from desktop layout 'fr' — fix: set the line KEYMAP=fr in /etc/vconsole.conf as root, then restart"* ||
   "$pf_km_gs_fr" != *"Preflight: PASS"* ||
   "$(cat "$gsettings_stub_log")" != "get org.gnome.desktop.input-sources sources" ]]; then
   preflight_ok=0
@@ -999,7 +999,7 @@ pf_km_gs_cinn_de="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight
 pf_km_gs_cinn_de_rc=$?
 set -e
 if [[ $pf_km_gs_cinn_de_rc -ne 0 || "$pf_km_gs_cinn_de" != *"Console keymap: WARN"* ||
-  "$pf_km_gs_cinn_de" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudoedit /etc/vconsole.conf (set the line KEYMAP=de), then restart"* ||
+  "$pf_km_gs_cinn_de" != *"console keymap 'us' differs from desktop layout 'de' — fix: set the line KEYMAP=de in /etc/vconsole.conf as root, then restart"* ||
   "$pf_km_gs_cinn_de" != *"Preflight: PASS"* ||
   "$(cat "$gsettings_stub_log")" != "get org.cinnamon.desktop.input-sources sources" ]]; then
   preflight_ok=0
@@ -1032,7 +1032,7 @@ pf_km_gs_mate_de="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight
 pf_km_gs_mate_de_rc=$?
 set -e
 if [[ $pf_km_gs_mate_de_rc -ne 0 || "$pf_km_gs_mate_de" != *"Console keymap: WARN"* ||
-  "$pf_km_gs_mate_de" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudoedit /etc/vconsole.conf (set the line KEYMAP=de), then restart"* ||
+  "$pf_km_gs_mate_de" != *"console keymap 'us' differs from desktop layout 'de' — fix: set the line KEYMAP=de in /etc/vconsole.conf as root, then restart"* ||
   "$pf_km_gs_mate_de" != *"Preflight: PASS"* ||
   "$(cat "$gsettings_stub_log")" != "get org.mate.peripherals-keyboard-xkb.kbd layouts" ]]; then
   preflight_ok=0
@@ -1066,7 +1066,7 @@ pf_km_gs_mate_var="$(env -i HOME="$preflight_home" USER=testuser PATH="$prefligh
 pf_km_gs_mate_var_rc=$?
 set -e
 if [[ $pf_km_gs_mate_var_rc -ne 0 ||
-  "$pf_km_gs_mate_var" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudoedit /etc/vconsole.conf (set the line KEYMAP=de), then restart"* ]]; then
+  "$pf_km_gs_mate_var" != *"console keymap 'us' differs from desktop layout 'de' — fix: set the line KEYMAP=de in /etc/vconsole.conf as root, then restart"* ]]; then
   preflight_ok=0
   preflight_report+=" [gsettings mate variant preflight rc=$pf_km_gs_mate_var_rc out=$pf_km_gs_mate_var]"
 fi
@@ -1139,7 +1139,7 @@ pf_km_xfce_de="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bi
 pf_km_xfce_de_rc=$?
 set -e
 if [[ $pf_km_xfce_de_rc -ne 0 || "$pf_km_xfce_de" != *"Console keymap: WARN"* ||
-  "$pf_km_xfce_de" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudoedit /etc/vconsole.conf (set the line KEYMAP=de), then restart"* ||
+  "$pf_km_xfce_de" != *"console keymap 'us' differs from desktop layout 'de' — fix: set the line KEYMAP=de in /etc/vconsole.conf as root, then restart"* ||
   "$pf_km_xfce_de" != *"Preflight: PASS"* ]]; then
   preflight_ok=0
   preflight_report+=" [xfce de preflight rc=$pf_km_xfce_de_rc out=$pf_km_xfce_de]"
@@ -1220,7 +1220,7 @@ pf_km_lxqt_de="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bi
 pf_km_lxqt_de_rc=$?
 set -e
 if [[ $pf_km_lxqt_de_rc -ne 0 || "$pf_km_lxqt_de" != *"Console keymap: WARN"* ||
-  "$pf_km_lxqt_de" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudoedit /etc/vconsole.conf (set the line KEYMAP=de), then restart"* ||
+  "$pf_km_lxqt_de" != *"console keymap 'us' differs from desktop layout 'de' — fix: set the line KEYMAP=de in /etc/vconsole.conf as root, then restart"* ||
   "$pf_km_lxqt_de" != *"Preflight: PASS"* ]]; then
   preflight_ok=0
   preflight_report+=" [lxqt de preflight rc=$pf_km_lxqt_de_rc out=$pf_km_lxqt_de]"
@@ -1284,7 +1284,7 @@ pf_km_sway_inline="$(env -i HOME="$pf_sway_home" USER=testuser PATH="$preflight_
 pf_km_sway_inline_rc=$?
 set -e
 if [[ $pf_km_sway_inline_rc -ne 0 || "$pf_km_sway_inline" != *"Console keymap: WARN"* ||
-  "$pf_km_sway_inline" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudoedit /etc/vconsole.conf (set the line KEYMAP=de), then restart"* ||
+  "$pf_km_sway_inline" != *"console keymap 'us' differs from desktop layout 'de' — fix: set the line KEYMAP=de in /etc/vconsole.conf as root, then restart"* ||
   "$pf_km_sway_inline" != *"Preflight: PASS"* ]]; then
   preflight_ok=0
   preflight_report+=" [sway inline de preflight rc=$pf_km_sway_inline_rc out=$pf_km_sway_inline]"
@@ -1320,7 +1320,7 @@ pf_km_rc=0
 pf_km_out="$(env -i "${pf_km_env[@]}" VCONSOLE_CONF="$preflight_km_dir/vconsole_us.conf" \
   "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)" || pf_km_rc=$?
 if [[ $pf_km_rc -eq 0 && "$pf_km_out" == *"Detected custom session(s): Sway"* &&
-  "$pf_km_out" == *"console keymap 'us' differs from desktop layout 'de' — fix with: sudoedit /etc/vconsole.conf (set the line KEYMAP=de), then restart"* ]]; then
+  "$pf_km_out" == *"console keymap 'us' differs from desktop layout 'de' — fix: set the line KEYMAP=de in /etc/vconsole.conf as root, then restart"* ]]; then
   pass "preflight compares the console with the only detected session, Sway"
 else
   fail "detected Sway console keymap (rc=$pf_km_rc out=$pf_km_out)"
@@ -1346,7 +1346,7 @@ pf_km_sway_block="$(env -i HOME="$pf_sway_home" USER=testuser PATH="$preflight_b
 pf_km_sway_block_rc=$?
 set -e
 if [[ $pf_km_sway_block_rc -ne 0 || "$pf_km_sway_block" != *"Console keymap: WARN"* ||
-  "$pf_km_sway_block" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudoedit /etc/vconsole.conf (set the line KEYMAP=de), then restart"* ||
+  "$pf_km_sway_block" != *"console keymap 'us' differs from desktop layout 'de' — fix: set the line KEYMAP=de in /etc/vconsole.conf as root, then restart"* ||
   "$pf_km_sway_block" != *"Preflight: PASS"* ]]; then
   preflight_ok=0
   preflight_report+=" [sway block de preflight rc=$pf_km_sway_block_rc out=$pf_km_sway_block]"
@@ -1440,7 +1440,7 @@ pf_km_hypr_de="$(env -i HOME="$pf_hypr_home" USER=testuser PATH="$preflight_bin"
 pf_km_hypr_de_rc=$?
 set -e
 if [[ $pf_km_hypr_de_rc -ne 0 || "$pf_km_hypr_de" != *"Console keymap: WARN"* ||
-  "$pf_km_hypr_de" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudoedit /etc/vconsole.conf (set the line KEYMAP=de), then restart"* ||
+  "$pf_km_hypr_de" != *"console keymap 'us' differs from desktop layout 'de' — fix: set the line KEYMAP=de in /etc/vconsole.conf as root, then restart"* ||
   "$pf_km_hypr_de" != *"Preflight: PASS"* ]]; then
   preflight_ok=0
   preflight_report+=" [hyprland de preflight rc=$pf_km_hypr_de_rc out=$pf_km_hypr_de]"
@@ -1459,7 +1459,7 @@ pf_km_hypr_uwsm_rc=$?
 set -e
 rm -- "$pf_hypr_home/.local/state/lightxdm/install-choices"
 if [[ $pf_km_hypr_uwsm_rc -ne 0 || "$pf_km_hypr_uwsm" != *"recorded for hyprland-uwsm"* ||
-  "$pf_km_hypr_uwsm" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudoedit /etc/vconsole.conf (set the line KEYMAP=de), then restart"* ||
+  "$pf_km_hypr_uwsm" != *"console keymap 'us' differs from desktop layout 'de' — fix: set the line KEYMAP=de in /etc/vconsole.conf as root, then restart"* ||
   "$pf_km_hypr_uwsm" != *"Preflight: PASS"* ]]; then
   preflight_ok=0
   preflight_report+=" [hyprland-uwsm de preflight rc=$pf_km_hypr_uwsm_rc out=$pf_km_hypr_uwsm]"
@@ -1547,7 +1547,7 @@ assert d["blockers"] == 0
 assert d["warnings"] == 1
 checks = {c["name"]: c for c in d["checks"]}
 assert checks["Console keymap"]["status"] == "warn"
-assert "sudoedit /etc/vconsole.conf (set the line KEYMAP=tr), then restart" in checks["Console keymap"]["detail"]
+assert "set the line KEYMAP=tr in /etc/vconsole.conf as root, then restart" in checks["Console keymap"]["detail"]
 assert "console keymap 'us'" in checks["Console keymap"]["detail"]
 assert "desktop layout 'tr'" in checks["Console keymap"]["detail"]
 PY

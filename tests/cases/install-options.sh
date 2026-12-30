@@ -2575,7 +2575,7 @@ printf '[Layout]\nLayoutList=de\n' >"$keymap_dir/kxkbrc"
 printf '#!/bin/sh\nexec true\n' >"$keymap_dir/home/.config/lightxdm/.wayland-session-mywl"
 printf '%s\n' "$((EUID + 2000))" >"$keymap_dir/other-owner"
 keymap_want="=> WARNING: You type the password on TTY1 with the console keymap: console keymap 'us' differs from desktop layout 'de'"
-keymap_want+=" — fix: sudoedit /etc/vconsole.conf (set the line KEYMAP=de), then restart"
+keymap_want+=" — fix: set the line KEYMAP=de in /etc/vconsole.conf as root, then restart"
 keymap_report=""
 # <warnings>|<console keymap>|<autologin on?>|<owner file>|<options>; the last run updates what the ones before it installed.
 for keymap_case in "1|us|off||--de i3" "1|us|off||--de plasma --no-keyring" "0|de|off||--de i3" \

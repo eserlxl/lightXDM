@@ -253,7 +253,7 @@ check_console_keymap() {
     # kbd ships no keymap for some layouts (kr), so there is nothing to set.
     [[ ! -d "$keymaps_dir" || -n "$(find "$keymaps_dir/" -name "$suggest_keymap.map*" -print -quit 2>/dev/null)" ]] || return 0
     # Not localectl: even with --no-convert, set-keymap can rewrite a hand-edited 00-keyboard.conf of Xorg.
-    printf -v km_msg "console keymap '%s' differs from desktop layout '%s' — fix with: sudoedit /etc/vconsole.conf (set the line KEYMAP=%s), then restart" \
+    printf -v km_msg "console keymap '%s' differs from desktop layout '%s' — fix: set the line KEYMAP=%s in /etc/vconsole.conf as root, then restart" \
       "$effective_keymap" "$desktop_layout" "$suggest_keymap"
   fi
   if [[ -n "${1:-}" ]]; then

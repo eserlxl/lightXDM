@@ -3875,7 +3875,7 @@ printf 'Section "InputClass"\n  Option "XkbLayout" "gb"\nEndSection\n' >"$doctor
 doc_rc=0
 doc_out="$(DOCTOR_VCONSOLE_CONF="$doctor_km_dir/vconsole_de.conf" DOCTOR_X11_KEYBOARD_CONF="$doctor_km_dir/x11_tr.conf" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
-  "$doc_out" != *"console keymap 'de' differs from desktop layout 'tr' — fix with: sudoedit /etc/vconsole.conf (set the line KEYMAP=tr), then restart"* ||
+  "$doc_out" != *"console keymap 'de' differs from desktop layout 'tr' — fix: set the line KEYMAP=tr in /etc/vconsole.conf as root, then restart"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
   doctor_ok=0
   doctor_report+=" doc-keymap-diff rc=$doc_rc out=[$doc_out];"
@@ -3884,7 +3884,7 @@ fi
 doc_rc=0
 doc_out="$(DOCTOR_VCONSOLE_CONF="$doctor_km_dir/vconsole_de.conf" DOCTOR_X11_KEYBOARD_CONF="$doctor_km_dir/x11_gb.conf" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
-  "$doc_out" != *"console keymap 'de' differs from desktop layout 'gb' — fix with: sudoedit /etc/vconsole.conf (set the line KEYMAP=uk), then restart"* ||
+  "$doc_out" != *"console keymap 'de' differs from desktop layout 'gb' — fix: set the line KEYMAP=uk in /etc/vconsole.conf as root, then restart"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
   doctor_ok=0
   doctor_report+=" doc-keymap-diff-map-suggest rc=$doc_rc out=[$doc_out];"
@@ -3903,7 +3903,7 @@ assert d["issues"] == 0
 assert d["warnings"] == 1
 checks = {c["name"]: c for c in d["checks"]}
 assert checks["Console keymap"]["status"] == "warn"
-assert "console keymap 'us' differs from desktop layout 'tr' — fix with: sudoedit /etc/vconsole.conf (set the line KEYMAP=tr), then restart" in checks["Console keymap"]["detail"]
+assert "console keymap 'us' differs from desktop layout 'tr' — fix: set the line KEYMAP=tr in /etc/vconsole.conf as root, then restart" in checks["Console keymap"]["detail"]
 PY
 then
   doctor_ok=0
@@ -3979,7 +3979,7 @@ EOF
 doc_rc=0
 doc_out="$(DOCTOR_VCONSOLE_CONF="$doctor_km_dir/vconsole_empty.conf" DOCTOR_KXKB_CONF="$doctor_km_dir/kxkb_de.conf" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
-  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudoedit /etc/vconsole.conf (set the line KEYMAP=de), then restart"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix: set the line KEYMAP=de in /etc/vconsole.conf as root, then restart"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
   doctor_ok=0
   doctor_report+=" doc-keymap-kxkb-de rc=$doc_rc out=[$doc_out];"
@@ -4004,7 +4004,7 @@ reset_doctor_gnome_fixture
 doc_rc=0
 doc_out="$(DOCTOR_X11_KEYBOARD_CONF="$doctor_km_dir/x11_tr.conf" GSETTINGS_BIN="$TMP_DIR/gsettings_stub_de" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
-  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudoedit /etc/vconsole.conf (set the line KEYMAP=de), then restart"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix: set the line KEYMAP=de in /etc/vconsole.conf as root, then restart"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ||
   "$(cat "$gsettings_stub_log")" != "get org.gnome.desktop.input-sources sources" ]]; then
   doctor_ok=0
@@ -4033,7 +4033,7 @@ fi
 doc_rc=0
 doc_out="$(GSETTINGS_BIN="$TMP_DIR/gsettings_stub_ibus_fr" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
-  "$doc_out" != *"console keymap 'us' differs from desktop layout 'fr' — fix with: sudoedit /etc/vconsole.conf (set the line KEYMAP=fr), then restart"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'fr' — fix: set the line KEYMAP=fr in /etc/vconsole.conf as root, then restart"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ||
   "$(cat "$gsettings_stub_log")" != "get org.gnome.desktop.input-sources sources" ]]; then
   doctor_ok=0
@@ -4046,7 +4046,7 @@ gs_all_queries=$'get org.gnome.desktop.input-sources sources\nget org.cinnamon.d
 doc_rc=0
 doc_out="$(GSETTINGS_BIN="$TMP_DIR/gsettings_stub_cinnamon_de" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
-  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudoedit /etc/vconsole.conf (set the line KEYMAP=de), then restart"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix: set the line KEYMAP=de in /etc/vconsole.conf as root, then restart"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ||
   "$(cat "$gsettings_stub_log")" != "$gs_all_queries" ]]; then
   doctor_ok=0
@@ -4066,7 +4066,7 @@ fi
 doc_rc=0
 doc_out="$(GSETTINGS_BIN="$TMP_DIR/gsettings_stub_mate_de" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
-  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudoedit /etc/vconsole.conf (set the line KEYMAP=de), then restart"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix: set the line KEYMAP=de in /etc/vconsole.conf as root, then restart"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ||
   "$(cat "$gsettings_stub_log")" != "$gs_all_queries" ]]; then
   doctor_ok=0
@@ -4102,7 +4102,7 @@ fi
 doc_rc=0
 doc_out="$(XFCE_KEYBOARD_CONF="$TMP_DIR/xfce_keyboard_de.xml" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
-  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudoedit /etc/vconsole.conf (set the line KEYMAP=de), then restart"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix: set the line KEYMAP=de in /etc/vconsole.conf as root, then restart"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
   doctor_ok=0
   doctor_report+=" doc-keymap-xfce-de rc=$doc_rc out=[$doc_out];"
@@ -4132,7 +4132,7 @@ fi
 doc_rc=0
 doc_out="$(LXQT_KEYBOARD_CONF="$TMP_DIR/lxqt_session_de.conf" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
-  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudoedit /etc/vconsole.conf (set the line KEYMAP=de), then restart"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix: set the line KEYMAP=de in /etc/vconsole.conf as root, then restart"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
   doctor_ok=0
   doctor_report+=" doc-keymap-lxqt-de rc=$doc_rc out=[$doc_out];"
@@ -4167,7 +4167,7 @@ EOF
 doc_rc=0
 doc_out="$(DOCTOR_SWAY_CONF="" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
-  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudoedit /etc/vconsole.conf (set the line KEYMAP=de), then restart"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix: set the line KEYMAP=de in /etc/vconsole.conf as root, then restart"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
   doctor_ok=0
   doctor_report+=" doc-keymap-sway-inline-de rc=$doc_rc out=[$doc_out];"
@@ -4182,7 +4182,7 @@ EOF
 doc_rc=0
 doc_out="$(DOCTOR_SWAY_CONF="" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
-  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudoedit /etc/vconsole.conf (set the line KEYMAP=de), then restart"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix: set the line KEYMAP=de in /etc/vconsole.conf as root, then restart"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
   doctor_ok=0
   doctor_report+=" doc-keymap-sway-block-de rc=$doc_rc out=[$doc_out];"
@@ -4222,7 +4222,7 @@ EOF
 doc_rc=0
 doc_out="$(DOCTOR_HYPRLAND_CONF="" run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 0 || "$doc_out" != *"Console keymap: WARN"* ||
-  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix with: sudoedit /etc/vconsole.conf (set the line KEYMAP=de), then restart"* ||
+  "$doc_out" != *"console keymap 'us' differs from desktop layout 'de' — fix: set the line KEYMAP=de in /etc/vconsole.conf as root, then restart"* ||
   "$doc_out" != *"Doctor: PASS (0 issue(s), 1 warning(s))"* ]]; then
   doctor_ok=0
   doctor_report+=" doc-keymap-hypr-de rc=$doc_rc out=[$doc_out];"
