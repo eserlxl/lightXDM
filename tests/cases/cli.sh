@@ -477,19 +477,21 @@ done
 
 # A new template for the saved desktop makes the installed script of the deleted one an older version, so --init-template saves
 # that script first. A template of another desktop changes nothing for it. The command printed for the saved desktop keeps its choices.
-for ls_init_case in saved built-in other-desktop no-copy; do
-  rm -f -- "$ls_start_home"/.xinitrc* "$ls_start_home/.config/lightxdm/".xinitrc-*
+for ls_init_case in saved xfce plasma other-custom other-built-in no-copy; do
+  rm -f -- "$ls_start_home"/.xinitrc* "$ls_start_home/.config/lightxdm/"{.xinitrc,.wayland-session}-*
   printf '# my line\n' >"$ls_start_home/.xinitrc"
   : >"$ls_start_home/.xinitrc.lightxdm.absent"
   ls_start_sum="$(sha256sum <"$ls_start_home/.xinitrc")"
   printf '%s  .xinitrc\n' "${ls_start_sum%% *}" >"$ls_dir/state/lightxdm/installed-dotfiles"
   ls_init_id=openbox
-  [[ "$ls_init_case" != built-in ]] || ls_init_id=xfce
+  [[ "$ls_init_case" != @(xfce|plasma) ]] || ls_init_id="$ls_init_case"
   printf 'de=%s\nno_packages=1\nno_keyring=1\n' "$ls_init_id" >"$ls_dir/state/lightxdm/install-choices"
   ls_init_want="0 .xinitrc-$ls_init_id .xinitrc.lightxdm-edited" ls_init_run="--de $ls_init_id --no-packages --no-keyring"
   mkdir -p "$ls_dir/no-copy-bin"
   case "$ls_init_case" in
-    other-desktop) ls_init_id=dwm ls_init_want="0 .xinitrc-dwm " ls_init_run="--no-packages --de dwm" ;;
+    plasma) ls_init_want="0 .wayland-session-plasma " ;;
+    other-custom) ls_init_id=dwm ls_init_want="0 .xinitrc-dwm " ls_init_run="--no-packages --de dwm" ;;
+    other-built-in) ls_init_id=i3 ls_init_want="0 .xinitrc-i3 " ls_init_run="--de i3" ;;
     no-copy)
       ls_init_want="1  "
       printf '#!/bin/sh\nexit 1\n' >"$ls_dir/no-copy-bin/cp"
