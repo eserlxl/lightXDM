@@ -130,15 +130,37 @@ run_preflight_checks() {
   local _CUSTOM_SESSION_NO_STARTX=""
   collect_ready_custom_sessions
 
+  # Preview without changing main's cached ownership plan. PAM and packages depend on the same scope.
+  # shellcheck disable=SC2034  # scoped for plan_install_owner and inspect_machine_owner
+  local DESKTOP_USER="$current_user" install_uid="" shared_login=1 claim_pending=0 MACHINE_OWNER_UID="" OWNER_NOTE=""
   local enabled_dms=() claim_owner=0
-  if [[ $have_systemctl -eq 1 ]]; then
-    # Preview a full install without reusing or changing main's cached ownership plan.
-    # shellcheck disable=SC2034  # scoped for plan_install_owner and inspect_machine_owner
-    local DESKTOP_USER="$current_user" install_uid="" shared_login=1 claim_pending=0 MACHINE_OWNER_UID="" OWNER_NOTE=""
-    if [[ -n "$current_user" && $EUID -ne 0 ]]; then
-      plan_install_owner 1 1 || shared_login=1
+  if [[ -n "$current_user" && $EUID -ne 0 ]]; then
+    plan_install_owner 1 1 || shared_login=1
+  fi
+  if [[ $shared_login -eq 1 ]]; then
+    local LOGIN_PATH_STATE="" LOGIN_PATH_REASON="" login_problem=""
+    inspect_login_pam_path 1
+    case "$LOGIN_PATH_STATE" in
+      missing) login_problem="$LOGIN_FILE is missing" ;;
+      invalid) login_problem="$LOGIN_PATH_REASON" ;;
+      ok)
+        if ! login_problem="$(pam_auth_stack_problem 2>/dev/null <"$LOGIN_FILE")"; then
+          login_problem=""
+          LOGIN_PATH_STATE="needs-root"
+        elif [[ -n "$login_problem" ]]; then
+          login_problem="$LOGIN_FILE is $login_problem"
+        fi
+        ;;
+    esac
+    if [[ -n "$login_problem" ]]; then
+      diag_record_check "$json_mode" "PAM login" "fail" "$login_problem (installation would stop)"
+      blockers=$((blockers + 1))
+    elif [[ "$LOGIN_PATH_STATE" == needs-root ]]; then
+      diag_record_check "$json_mode" "PAM login" "warn" "$LOGIN_FILE: unknown (needs root)"
+      warnings=$((warnings + 1))
     fi
-
+  fi
+  if [[ $have_systemctl -eq 1 ]]; then
     if [[ $shared_login -eq 1 ]]; then
       diag_tty1_getty "$json_mode" || blockers=$((blockers + 1))
     else
@@ -450,6 +472,14 @@ run_preflight_checks() {
   if [[ -n "$_CUSTOM_SESSION_NO_STARTX" ]]; then
     diag_msg="$_CUSTOM_SESSION_NO_STARTX installed, but startx needs xorg-xinit and xorg-server first — run: sudo pacman -S --needed xorg-xinit xorg-server"
     diag_record_check "$json_mode" "X11 session(s) not ready" "info" "$diag_msg" "$diag_msg"
+  fi
+
+  # A home-only install skips packages. Check the X11 desktop that its suggested command would install.
+  if [[ $shared_login -eq 0 && ( -n "$existing_de" || $dm_session_matched -eq 0 || -z "$_PREFLIGHT_DM_SESSION_ENTRY" ) ]] &&
+    is_x11_target "${existing_de:-$first_de}" && ! diag_msg="$(check_x11_startup_commands 2>&1)"; then
+    diag_record_check "$json_mode" "X11" "fail" "${diag_msg#=> }"
+    blockers=$((blockers + 1))
+    next_step=""
   fi
 
   if [[ $dm_session_matched -eq 1 ]]; then

@@ -70,11 +70,11 @@ For Bash, install `bash-completion` or source `/usr/share/bash-completion/comple
 
 All three complete options and `<a|b|c>` values for all four commands from `--help`, cached once per shell. They offer built-in and `~/.config/lightxdm/` desktop IDs for `--de`. For `--install-session` and `--from-session` they offer directories, `.desktop` files and names from the [system and user session directories](cli-reference.md#custom-sessions-and-templates).
 
-Completion never runs `sudo`. It suggests accounts with a nonzero UID from `getent passwd`. For `lightxdm-autologin <username>` and `--preset-user` it also filters out `*nologin` and `*false` shells and non-portable names. If the lookup fails, Bash uses its own list and filters out only `root` and, for those two forms, non-portable names. **A suggested account can still fail the machine login owner check.**
+Completion never runs `sudo`. It suggests accounts with a nonzero UID from `getent passwd`. For `lightxdm-autologin <username>` and `--preset-user` it also filters out shells named `nologin`, `false` or `git-shell` and non-portable names. If the lookup fails, Bash uses its own list and filters out only `root` and, for those two forms, non-portable names. **A suggested account can still fail the machine login owner check.**
 
 ### Package updates
 
-On install and upgrade, pacman runs `/usr/share/libalpm/hooks/zzz-lightxdm-update.hook` late in the transaction. It checks the accounts listed by `getent passwd` plus the machine login owner, excluding root and shells ending in `/nologin`, `/false` or `/git-shell`. Each account has a minute to renew its [login files](#configuration-lifecycle) with its own permissions.
+On install and upgrade, pacman runs `/usr/share/libalpm/hooks/zzz-lightxdm-update.hook` late in the transaction. It checks the accounts listed by `getent passwd` plus the machine login owner, excluding root and shells named `nologin`, `false` or `git-shell`. Each account has a minute to renew its [login files](#configuration-lifecycle) with its own permissions.
 
 The account must own and be able to read `install-choices`. The hook renews a file only if the recorded checksum matches an older bundled template, the desktop and mode match, the file has one link, no `*.lightxdm-new` waits and the session checks pass. It recognizes older zsh and fish blocks by checksum. It also renews a recognized older [preset user script](startx-autologin.md#preset-user-type-only-your-password) and keeps the picture.
 
@@ -186,7 +186,7 @@ Other accounts can set up installed desktops and update home files. They skip pa
 
 A successful [full uninstall](#uninstall) releases the UID. A failed rollback keeps it for a retry. With an explicit `TARGET_HOME`, shared rollback requires a home belonging to the owner. Root can perform that rollback on the owner's behalf.
 
-Run `bash install.sh --preflight` in the target account. It identifies the enabled display manager, matching autologin account and current session. If another account owns the login or an older setup lacks an owner, only home files change. Then `--guided` skips login and keyring choices. It lists a matching session first. Unsafe home or state directories block setup.
+Run `bash install.sh --preflight` in the target account. It identifies the enabled display manager, matching autologin account and current session. If another account owns the login or an older setup lacks an owner, only home files change. Then `--guided` skips login and keyring choices. It lists a matching session first. Unsafe home or state directories block setup. For a home-only X11 install, have `startx` and an X server available before running the suggested command.
 
 Explicit PAM and login-mode changes require the owner, including `--pam-only`, `--login-mode`, and standalone `lightxdm-autologin`. GNOME's TTY1 session-type block applies to one account. Transfer ownership before setting up that block for another account.
 
@@ -270,7 +270,7 @@ The installer adds no Polkit rule. See [power actions and rules left by older ve
 
 **TTY1 and display managers.** If `getty@tty1.service` is persistently masked or disabled, setup of the shared login stops before any changes, even with `--dry-run`. The owner can run `sudo systemctl unmask getty@tty1.service` or `sudo systemctl enable getty@tty1.service` and retry. Home-only installs and `--update` leave the getty alone and continue.
 
-Before disabling a display manager for TTY1 password login, the installer and `--fix` require an active authentication rule in `/etc/pam.d/login` independent of the keyring, even with `--no-keyring`. If the file is missing, empty or lacks that rule, the graphical login stays enabled. **Your home files may already have changed.** Restore the login file and repeat the command. A preview stops on the same problems and reports `unknown (needs root)` for an unreadable file. It skips the check for autologin unless you request `--password-login`.
+Before disabling a display manager for TTY1 password login, the installer and `--fix` require an active authentication rule in `/etc/pam.d/login` independent of the keyring, even with `--no-keyring`. If the file is missing, empty or lacks that rule, the graphical login stays enabled. **Your home files may already have changed.** Run `--preflight` to check the login stack before shared setup. Restore the login file and repeat the command. A preview stops on the same problems and reports `unknown (needs root)` for an unreadable file. It skips the check for autologin unless you request `--password-login`.
 
 The owner's install checks SDDM, LightDM, GDM, LXDM, `ly@tty1` and the target of `display-manager.service`. It disables enabled units for the next boot and records them for [uninstall](#uninstall). Other Ly instances stay unless the alias points there.
 

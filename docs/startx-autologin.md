@@ -71,7 +71,7 @@ Tux is the Linux mascot by Larry Ewing. The Arch Linux name and logo are tradema
 
 Remove your own desktop start line first. lightXDM adds no block beside your own `exec startx`, which never starts a Wayland desktop. A line such as `exec sway` or `exec uwsm start ...` runs before lightXDM's block.
 
-If `~/.zshenv` or `/etc/zsh/zshenv` sets `ZDOTDIR`, export it there and log in again so setup finds the right file. **For a linked login file or parent directory use the manual snippet below.** Otherwise run `lightxdm-install --setup-shell auto` or the first clone command below before your next login. Repeating it updates the same block.
+If `~/.zshenv` or `/etc/zsh/zshenv` sets `ZDOTDIR`, `--status`, `--doctor` and `--preflight` report it when the variable is missing from the environment. Export it there and log in again so setup finds the right file. **For a linked login file or parent directory use the manual snippet below.** Otherwise run `lightxdm-install --setup-shell auto` or the first clone command below before your next login. Repeating it updates the same block.
 
 ```sh
 bash install.sh --setup-shell auto     # or pass zsh / fish explicitly (supports --dry-run and --recover)
@@ -584,7 +584,7 @@ bash enable-autologin.sh --status --json
 
 **Read warnings even if the result is `disabled`.** Another drop-in can enable autologin or override the login with a later `ExecStart=`. The helper also warns about PAM unlock with autologin and a missing, broken or unusable preset user script.
 
-For either account the helper warns if `getent passwd` returns status `2`, a different name, UID `0` or a `*nologin` or `*false` shell. Other lookup errors give notes. Status changes nothing and never calls `systemctl`.
+For either account the helper warns if `getent passwd` returns status `2`, a different name, UID `0` or a shell named `nologin`, `false` or `git-shell`. Other lookup errors give notes. Status changes nothing and never calls `systemctl`.
 
 ## Recovery
 
@@ -653,7 +653,7 @@ Remove the delay file to start the desktop without waiting.
 
 ### Resume automatic startup
 
-After fixing the cause, [check the saved desktop, template and launcher](cli-reference.md#repair) without rewriting login files. `--resume-autostart` never runs the launcher. Without a pause it leaves counters alone. Manual removal bypasses the checks.
+After fixing the cause, [check the saved desktop, template and launcher](cli-reference.md#repair) without rewriting login files. `--resume-autostart` never runs the launcher. Without a pause it leaves counters alone. `--resume-autostart`, `--fix` and `--recover` unlink a live symlink used as a pause marker and leave its target in place. Manual removal bypasses the checks.
 
 ```sh
 bash install.sh --resume-autostart    # add --dry-run for a preview
@@ -666,7 +666,7 @@ rm ~/.config/lightxdm/no-autostart
 Run `bash install.sh --session-log` or `lightxdm-install --session-log` as your regular user. The header names the source and time window, which can include several starts. Existing `~/.config` and `~/.config/lightxdm` must be real, searchable directories. [Exit 1](cli-reference.md#check-the-setup) means no usable source or a read failure.
 
 - With capture enabled it reads your entries under `journalctl -t lightxdm`. Otherwise it uses `journalctl --user` for Plasma, GNOME and `uwsm start`, or `${XDG_DATA_HOME:-~/.local/share}/xorg/Xorg.0.log` for X11.
-- A regular `no-autostart` file sets the journal window from its modification time minus the crash window and another 30 seconds through five seconds after it, even across boots. A symlink or directory can pause startup but sets no window. As with a missing marker, you get the last 50 journal lines of this boot or the current Xorg log alone.
+- A regular `no-autostart` file or a symlink with an existing target sets the journal window from the marker’s own modification time minus the crash window and another 30 seconds through five seconds after it, even across boots. With a directory, dangling link or missing marker, you get the last 50 journal lines of this boot or the current Xorg log alone.
 - For X11 the command reads the last 50 lines of `Xorg.0.log`, which must be a readable regular file. If the marker predates the log, a readable `Xorg.0.log.old` adds up to 50 earlier lines. It refuses symlinked logs.
 
 To capture the next start, run [`bash install.sh --session-journal on`](cli-reference.md#tty1-start-block-and-settings) or `lightxdm-install --session-journal on`. You can also run `mkdir -p ~/.config/lightxdm && touch ~/.config/lightxdm/session-journal`. When available, `systemd-cat` sends the launcher's standard output and errors to the journal.

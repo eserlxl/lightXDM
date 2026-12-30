@@ -234,7 +234,7 @@ _lightxdm() {
       user_seen[$uname]=1
       [[ "$uid" =~ ^[0-9]+$ && ! "$uid" =~ ^0+$ ]] || continue
       if (( is_user_pos )) &&
-        [[ "$ushell" == *nologin || "$ushell" == *false ||
+        [[ "${ushell##*/}" == (nologin|false|git-shell) ||
           "$uname" == *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]* ]]; then
         continue
       fi

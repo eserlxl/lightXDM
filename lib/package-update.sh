@@ -14,7 +14,9 @@ inspect_machine_owner
 renewed="" left=""
 while IFS=: read -r name _ uid gid _ home shell; do
   # lightXDM refuses root, and nobody logs in to the account of a service.
-  [[ "$uid" != 0 && "$shell" != */@(nologin|false|git-shell) ]] || continue
+  if [[ "$uid" == 0 ]] || shell_cannot_log_in "$shell"; then
+    continue
+  fi
   # shellcheck disable=SC2016  # Expand the argument in the account's shell.
   setsid -w timeout -k 5 60 setpriv --reuid "$uid" --regid "$gid" --init-groups --reset-env -- \
     env PATH="$PATH" HOME="$home" bash -c 'source "$1/install.sh" && renew_after_package_update' bash "$SCRIPT_DIR" \

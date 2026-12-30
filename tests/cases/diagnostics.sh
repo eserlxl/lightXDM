@@ -49,6 +49,7 @@ if [[ "${1:-}" == passwd ]]; then
   case "${2:-}" in
     oldname) set -- passwd newname ;;
     nologinuser) FAKE_SHELL=/usr/bin/nologin ;;
+    gituser) FAKE_SHELL=/usr/bin/git-shell ;;
   esac
   printf '%s:x:1000:1000::%s:%s\n' "${2:-testuser}" "${HOME:-/tmp}" "${FAKE_SHELL:-/bin/bash}"
 fi
@@ -863,16 +864,14 @@ PY
 done
 
 # A link to an existing no-autostart (a stow-managed marker, say) still pauses auto-start, as the gates follow it:
-# --doctor fails "Auto-start pause" (without offering --resume-autostart, which refuses symlinks) and --fix --dry-run
-# plans the marker's removal
+# --doctor fails "Auto-start pause" and offers --resume-autostart; each repair removes only the marker link.
 reset_doctor_gnome_fixture
 : >"$doctor_dir/real-no-autostart"
 ln -s "$doctor_dir/real-no-autostart" "$doctor_home/.config/lightxdm/no-autostart"
 doc_rc=0
 doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
 if [[ $doc_rc -ne 1 || "$doc_out" != *"Auto-start pause: FAIL"* ||
-  "$doc_out" != *"then resume: rm ~/.config/lightxdm/no-autostart)"* ||
-  "$doc_out" == *"--resume-autostart"* ]]; then
+  "$doc_out" != *"then resume: rm ~/.config/lightxdm/no-autostart (or: $CMD_INSTALL --resume-autostart, which checks the launcher first))"* ]]; then
   doctor_ok=0
   doctor_report+=" pause-marker-target-link rc=$doc_rc out=[$doc_out];"
 fi
@@ -883,6 +882,22 @@ if [[ $doc_rc -ne 0 || -e "$doctor_dir/sudo.log" ||
   doctor_ok=0
   doctor_report+=" pause-marker-target-link-fix rc=$doc_rc out=[$doc_out];"
 fi
+
+for doc_pause_op in --resume-autostart --fix --recover; do
+  doc_marker="$doctor_home/.config/lightxdm/no-autostart"
+  [[ -L "$doc_marker" ]] || ln -s "$doctor_dir/real-no-autostart" "$doc_marker"
+  doc_rc=0 doc_live_rc=0
+  doc_out="$(run_doctor_cmd "$doc_pause_op" --dry-run 2>&1)" || doc_rc=$?
+  doc_dry_link="$(readlink -- "$doc_marker" || true)"
+  doc_live_out="$(run_doctor_cmd "$doc_pause_op" 2>&1)" || doc_live_rc=$?
+  if [[ $doc_rc -eq 0 && $doc_live_rc -eq 0 && "$doc_out" == *"Remove auto-start pause marker: $doc_marker"* &&
+    "$doc_dry_link" == "$doctor_dir/real-no-autostart" && ! -L "$doc_marker" && -f "$doc_dry_link" &&
+    ! -s "$doc_dry_link" && ! -e "$doctor_dir/sudo.log" ]]; then
+    pass "$doc_pause_op unlinks a live pause marker and preserves its target"
+  else
+    fail "$doc_pause_op linked pause marker (rc=$doc_rc/$doc_live_rc, dry=$doc_out, live=$doc_live_out)"
+  fi
+done
 
 # A pause marker --recover cannot delete gets the remedy --recover gives, in the Wayland, session-journal and X11
 # advice alike: a directory is moved aside (the home has a space, so the pin checks the quoting), and a read-only
@@ -1093,6 +1108,17 @@ EOF
     "$head_line" != "Session log: journalctl --user ("*"2023-11-14T22:15:40Z..2023-11-14T22:16:45Z"*"crash window 30s)" ||
     "$out" != *$'\n'"STUB_JOURNAL: --user --no-pager --since @1700000140 --until @1700000205" ]]; then
     echo "(b1) plasma failed: rc=$rc jctl=[$(<"$jctl_log")] head=[$head_line] err=[$err]"
+    return 1
+  fi
+
+  # The symlink's own timestamp anchors the crash, independently of its target.
+  mv -- "$home/.config/lightxdm/no-autostart" "$root/pause-target"
+  touch -d '@1700000000' "$root/pause-target"
+  ln -s "$root/pause-target" "$home/.config/lightxdm/no-autostart"
+  touch -h -d '@1700000200' "$home/.config/lightxdm/no-autostart"
+  run_sl --session-log
+  if [[ $rc -ne 0 || -n "$err" || "$(<"$jctl_log")" != "--user --no-pager --since @1700000140 --until @1700000205" ]]; then
+    echo "(b1 link) rc=$rc jctl=[$(<"$jctl_log")] head=[$head_line] err=[$err]"
     return 1
   fi
 
@@ -2255,7 +2281,8 @@ fi
 
 doc_preset_dir="$doctor_etc/getty@tty1.service.d"
 for doc_preset_case in "missinguser|2|FAIL|does not exist" "oldname|0|FAIL|does not match passwd entry 'newname'" \
-  "nologinuser|0|FAIL|has non-interactive shell '/usr/bin/nologin'" "missinguser|3|WARN|" "testuser|0|ok|"; do
+  "nologinuser|0|FAIL|has non-interactive shell '/usr/bin/nologin'" \
+  "gituser|0|FAIL|has non-interactive shell '/usr/bin/git-shell'" "missinguser|3|WARN|" "testuser|0|ok|"; do
   IFS='|' read -r doc_user doc_getent_rc doc_level doc_problem <<<"$doc_preset_case"
   cat >"$doc_preset_dir/lightxdm-autologin.conf" <<EOF
 [Service]
@@ -2285,6 +2312,29 @@ PY
     pass "--doctor checks the preset user in text and JSON ($doc_user, $doc_level)"
   else
     fail "--doctor preset user ($doc_user, $doc_level, rc=$doc_rc/$doc_js_rc, out=$doc_out, json=$doc_js_out)"
+  fi
+done
+
+# Visible wrong-type records tell every reader what is wrong, even with no read permission.
+for doc_record_type in directory fifo; do
+  reset_doctor_gnome_fixture
+  doc_record="$doctor_etc/lightxdm/pam-keyring"
+  rm -- "$doc_record"
+  if [[ "$doc_record_type" == directory ]]; then
+    mkdir -m 000 "$doc_record"
+  else
+    mkfifo -m 000 "$doc_record"
+  fi
+  doc_rc=0 doc_status_rc=0
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  doc_status_out="$(run_doctor_cmd --status 2>&1)" || doc_status_rc=$?
+  chmod 755 "$doc_record"
+  if [[ $doc_rc -eq 1 && $doc_status_rc -eq 0 && ! -e "$doctor_dir/sudo.log" &&
+    "$doc_out" == *"PAM keyring state: FAIL ($doc_record is not a regular file)"* &&
+    "$doc_status_out" == *"PAM keyring record: $doc_record is not a regular file"* ]]; then
+    pass "doctor and status identify a visible non-regular PAM record ($doc_record_type)"
+  else
+    fail "visible PAM record ($doc_record_type, rc=$doc_rc/$doc_status_rc, doctor=$doc_out, status=$doc_status_out)"
   fi
 done
 
@@ -2499,8 +2549,8 @@ if [[ $dm_rec_un_rc -ne 0 ||
 fi
 # While that line is there (or a real directory occupies DM_STATE_FILE), the install, its dry run and --preflight
 # refuse to hand an enabled display manager over (before sudo and any disable), --fix refuses non-regular records
-# directly, none of the install/preflight runs refuses on or mentions the record with no enabled display manager, and
-# --update --dry-run stays unchanged because --update disables no display manager.
+# directly. With no enabled display manager the no-op --fix preview reports the doctor's invalid-record failure.
+# Install/preflight and update previews keep their handover behavior.
 dm_rec_detail="$dm_rec_file records the invalid unit name bad\\ name, so uninstall.sh refuses the file — edit or remove that line with sudo"
 dm_rec_refuse="=> $dm_rec_detail"
 dm_rec_dir_detail="$dm_rec_file is a directory, so lightXDM cannot save rollback records — move it aside with: sudo $(move_aside_cmd "$dm_rec_file" .lightxdm-moved)"
@@ -2604,6 +2654,13 @@ PY
             -e "$doctor_dir/sudo.log" ]]; then
             doctor_ok=0
             doctor_report+=" dm-record-directory-fix[$dm_rec_args:$dm_rec_lightdm] rc=$dm_rec_rc sudo=[$(cat "$doctor_dir/sudo.log" 2>/dev/null || true)] out=[$dm_rec_out];"
+          fi
+          ;;
+        invalid-unit:"--fix --dry-run --de gnome":disabled)
+          if [[ $dm_rec_rc -ne 1 || "$dm_rec_out" != *"Display managers: FAIL ($dm_rec_case_detail)"* ||
+            -e "$doctor_dir/sudo.log" ]]; then
+            doctor_ok=0
+            doctor_report+=" dm-record-invalid-unit-fix-preview rc=$dm_rec_rc out=[$dm_rec_out];"
           fi
           ;;
         *:*:enabled)

@@ -253,14 +253,11 @@ plan_pam_cleanup() {
   fi
   # The keyring backend install.sh recorded for --update goes with its lines.
   targets+=("$PAM_KEYRING_STATE")
-  # A numbered backup would move a directory out of the way too.
   for target in "${targets[@]}" "$gnome_edit_copy"; do
-    [[ ! -L "$target" && -d "$target" ]] || continue
-    if [[ $preview -eq 1 && "$target" != "$gnome_edit_copy" ]] && path_needs_sudo "$target"; then
-      continue
+    if [[ -n "$target" && ! -L "$target" ]] && pam_cleanup_issue="$(state_file_type_problem "$target")"; then
+      pam_cleanup_issue+=". Review this path before uninstalling."
+      return 1
     fi
-    pam_cleanup_issue="$target is a directory. Review this path before uninstalling."
-    return 1
   done
   if [[ $preview -eq 0 ]]; then
     pam_cleanup_targets=("${targets[@]}")

@@ -894,6 +894,7 @@ EOF
 
 run_status_shell_prose() {
   local sh_home="$1" sh_user="$2" sh_bin="$3" sh_zdotdir="$4"
+  shift 4
   env -u SUDO_USER -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u ZDOTDIR -u STATUS_GETTY_STATE -u STATUS_DM_STATE \
     ${sh_zdotdir:+ZDOTDIR="$sh_zdotdir"} \
     HOME="$sh_home" \
@@ -907,7 +908,7 @@ run_status_shell_prose() {
     PAM_LOGIN_BASE_STATE="$status_cmd_dir/missing-pam-login-base" \
     DM_STATE_FILE="$status_cmd_dir/missing-dm-state" \
     AUTOLOGIN_DROPIN_DIR="$status_cmd_dir/missing-getty.d" \
-    bash "$REPO_ROOT/install.sh" --status 2>&1
+    ZSHENV_FILE=/nonexistent bash "$REPO_ROOT/install.sh" --status "$@" 2>&1
 }
 
 set +e
@@ -943,6 +944,28 @@ fi
 if [[ $st_unk_rc -ne 0 || "$st_unk_out" != *"Login shell: unknown"* ]]; then
   status_cmd_report+=" [shell unknown: rc=$st_unk_rc out=$st_unk_out]"
 fi
+
+cat >"$status_cmd_dir/sh_zsh_home/.zshenv" <<'EOF'
+ZDOTDIR=$HOME/.config/zsh
+EOF
+st_unseen_rc=0 st_unseen_js_rc=0
+st_unseen_out="$(run_status_shell_prose "$status_cmd_dir/sh_zsh_home" statususer /usr/bin/zsh "")" || st_unseen_rc=$?
+st_unseen_js="$(run_status_shell_prose "$status_cmd_dir/sh_zsh_home" statususer /usr/bin/zsh "" --json)" || st_unseen_js_rc=$?
+if [[ $st_unseen_rc -eq 0 && $st_unseen_js_rc -eq 0 &&
+  "$st_unseen_out" == *".zshenv sets ZDOTDIR, so zsh reads another .zprofile than ~/.zprofile"* &&
+  ! -s "$status_sudo_log" ]] &&
+  python3 -B - "$st_unseen_js" <<'PYTEST'
+import json, sys
+hook = json.loads(sys.argv[1])["shell_hook"]
+assert hook["state"] == "unseen-zdotdir", hook
+assert ".zshenv sets ZDOTDIR" in hook["detail"], hook
+PYTEST
+then
+  pass "status reports ZDOTDIR set inside zsh in text and JSON"
+else
+  fail "status unseen ZDOTDIR (rc=$st_unseen_rc/$st_unseen_js_rc, out=$st_unseen_out, json=$st_unseen_js)"
+fi
+rm -- "$status_cmd_dir/sh_zsh_home/.zshenv"
 
 # 3b) Managed shell hook and managed GPG block in --status: Reproduce line and reproduce_args append
 # --setup-shell <zsh|fish> and --setup-gpg <backend> [--gpg-ssh].
@@ -2550,7 +2573,7 @@ printf 'de=i3\nno_packages=1\n' >"$un_dm_blk_dir/home/.local/state/lightxdm/inst
 printf 'lightdm.service\nnot-a-unit\n' >"$un_dm_blk_dir/dm-bad"
 ln -s "$un_dm_blk_dir/dm-bad" "$un_dm_blk_dir/dm-symlink"
 un_dm_blk_report=""
-for un_dm_blk_case in "dm-dir:is a directory" "dm-bad:Invalid display manager unit name"; do
+for un_dm_blk_case in "dm-dir:is not a regular file" "dm-bad:Invalid display manager unit name"; do
   un_dm_blk_path="$un_dm_blk_dir/${un_dm_blk_case%%:*}"
   un_dm_blk_msg="${un_dm_blk_case#*:}"
   set +e

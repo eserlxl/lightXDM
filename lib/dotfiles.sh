@@ -664,6 +664,15 @@ start_file_mode() {
   fi
 }
 
+# The mode of the start file made from template $1. That of a bundled template is only the umask of the checkout.
+session_launcher_mode() {
+  if [[ "$1" == "$HOME/.config/lightxdm/"* ]]; then
+    start_file_mode "$1"
+  else
+    printf '755\n'
+  fi
+}
+
 # Copy dotfiles to the user's home directory (or print destinations with preview=1).
 copy_dotfiles() {
   local de preview="${2:-0}"
@@ -680,11 +689,10 @@ copy_dotfiles() {
   # The helper runs before a Wayland compositor starts; this re-runs its refresh inside the session.
   copy_gpg_dotfiles "$preview" "$(gpg_helper_file "$de")" "$gpg_entry" || return
 
-  local template base start_mode=755
+  local template base start_mode
   template="$(xinitrc_template "$de")" || return
   base="${template##*/}"
-  # Only the user's own template: the mode of a bundled one is the umask of the checkout.
-  [[ "$template" != "$user_home/.config/lightxdm/"* ]] || start_mode="$(start_file_mode "$template")"
+  start_mode="$(session_launcher_mode "$template")"
   if [[ -f "$template" ]]; then
     if [[ $preview -eq 0 && "$template" == "$user_home/.config/lightxdm/"* ]]; then
       log "Using your session template $template"

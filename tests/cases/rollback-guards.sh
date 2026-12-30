@@ -955,7 +955,7 @@ assert any(expect in w and "Uninstall would stop before making changes." in w fo
   json_out="$(run_owner_case "$pam_prec_case" "$pam_prec_case/dm-state" "$sudo_bin" "$pam_prec_case/json.err" --dry-run --json)" || json_rc=$?
   live_rc=0
   live_out="$(run_owner_case "$pam_prec_case" "$pam_prec_case/dm-state" "$sudo_bin" "$pam_prec_case/live.err")" || live_rc=$?
-  if [[ $dry_rc -ne 0 || "$(<"$pam_prec_case/dry.err")" != *"Warning: $pam_prec_case/pam-keyring is a directory"* ||
+  if [[ $dry_rc -ne 0 || "$(<"$pam_prec_case/dry.err")" != *"Warning: $pam_prec_case/pam-keyring is not a regular file"* ||
     "$(<"$pam_prec_case/dry.err")" == *"49-nopasswd.rules.lightxdm.bak"* || "$dry_out" == *"Would "* ]] ||
     [[ $json_rc -ne 0 || -s "$pam_prec_case/json.err" ]] ||
     ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
@@ -963,10 +963,10 @@ import json, sys
 d = json.loads(sys.argv[1])
 assert d["pam"]["status"] == "needs-review" and d["polkit"]["status"] == "kept", d
 assert d["actions"] == [], d["actions"]
-assert any(sys.argv[2] in w and "is a directory" in w for w in d["warnings"]), d["warnings"]
+assert any(sys.argv[2] in w and "is not a regular file" in w for w in d["warnings"]), d["warnings"]
 assert all("49-nopasswd.rules.lightxdm.bak" not in w for w in d["warnings"]), d["warnings"]
 ' "$json_out" "$pam_prec_case/pam-keyring" ||
-    [[ $live_rc -eq 0 || "$(<"$pam_prec_case/live.err")" != *"Error: $pam_prec_case/pam-keyring is a directory"* ||
+    [[ $live_rc -eq 0 || "$(<"$pam_prec_case/live.err")" != *"Error: $pam_prec_case/pam-keyring is not a regular file"* ||
       "$(<"$pam_prec_case/live.err")" == *"49-nopasswd.rules.lightxdm.bak"* || -s "$STUB_LOG" ]] ||
     ! dm_blk_unchanged "$pam_prec_case" pam-keyring ||
     [[ ! -d "$pam_prec_case/49-nopasswd.rules.lightxdm.bak" || -L "$pam_prec_case/49-nopasswd.rules.lightxdm.bak" ]]; then

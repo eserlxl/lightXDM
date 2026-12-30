@@ -133,14 +133,10 @@ inspect_gnome_pam_status() {
     GNOME_PAM_STATUS_MSG="symlink ignored ($GNOME_SESSION_TYPE_DEST)"
     return 0
   fi
-  if [[ -e "$gnome_dest_dir" && ! -d "$gnome_dest_dir" ]]; then
+  local gnome_type_problem=""
+  if gnome_type_problem="$(state_file_type_problem "$GNOME_SESSION_TYPE_DEST")"; then
     GNOME_PAM_STATUS_ID="not-regular"
-    GNOME_PAM_STATUS_MSG="$gnome_dest_dir is not a directory"
-    return 0
-  fi
-  if [[ -e "$GNOME_SESSION_TYPE_DEST" && ! -f "$GNOME_SESSION_TYPE_DEST" ]]; then
-    GNOME_PAM_STATUS_ID="not-regular"
-    GNOME_PAM_STATUS_MSG="$GNOME_SESSION_TYPE_DEST is not a regular file"
+    GNOME_PAM_STATUS_MSG="$gnome_type_problem"
     return 0
   fi
 
@@ -1049,7 +1045,11 @@ status_print_json() {
   printf '    "kind": %s,\n' "$(json_str "$SHELL_HOOK_STATUS_KIND")"
   printf '    "path": %s,\n' "$(json_str_or_null "$SHELL_HOOK_STATUS_PATH")"
   printf '    "display_path": %s,\n' "$(json_str_or_null "$SHELL_HOOK_STATUS_DISPLAY")"
-  printf '    "state": %s\n' "$(json_str "$SHELL_HOOK_STATUS_STATE")"
+  printf '    "state": %s' "$(json_str "$SHELL_HOOK_STATUS_STATE")"
+  if [[ "$SHELL_HOOK_STATUS_STATE" == unseen-zdotdir ]]; then
+    printf ',\n    "detail": %s' "$(json_str "$zdotdir_note")"
+  fi
+  printf '\n'
   printf '  },\n'
 
   printf '  "dotfiles": [\n'
@@ -1076,6 +1076,9 @@ status_print_json() {
   else
     printf '    "keyring_record_raw": null,\n'
   fi
+  if [[ "$pam_record_kind" == not-regular ]]; then
+    printf '    "keyring_record_detail": %s,\n' "$(json_str "$pam_record_state")"
+  fi
   printf '    "keyring_status": %s,\n' "$(json_str "$keyring_status_id")"
   printf '    "gnome_session_type_file": %s,\n' "$(json_str "$GNOME_SESSION_TYPE_DEST")"
   printf '    "gnome_session_type": %s,\n' "$(json_str "$gnome_status_id")"
@@ -1090,6 +1093,9 @@ status_print_json() {
   printf '  "disabled_display_managers": {\n'
   printf '    "state_file": %s,\n' "$(json_str "$DM_STATE_FILE")"
   printf '    "state": %s,\n' "$(json_str "$dm_mode")"
+  if [[ "$dm_mode" == not-regular ]]; then
+    printf '    "detail": %s,\n' "$(json_str "$dm_invalid_note")"
+  fi
   printf '    "units": ['
   for ((idx = 0; idx < ${#dm_units[@]}; idx++)); do
     [[ $idx -gt 0 ]] && printf ', '
@@ -1216,7 +1222,11 @@ status_print_prose() {
   if [[ "$MACHINE_OWNER_STATUS_CALLER" == secondary ]]; then
     printf 'Shared login changes (PAM, display managers, TTY1 autologin) require the machine login owner (UID %s).\n' "$MACHINE_OWNER_UID"
   fi
-  printf 'PAM keyring record: %s (%s)\n' "$pam_record_state" "$PAM_KEYRING_STATE"
+  if [[ "$pam_record_kind" == not-regular ]]; then
+    printf 'PAM keyring record: %s\n' "$pam_record_state"
+  else
+    printf 'PAM keyring record: %s (%s)\n' "$pam_record_state" "$PAM_KEYRING_STATE"
+  fi
   printf 'PAM keyring (%s): %s\n' "$LOGIN_FILE" "$keyring_status"
   printf 'PAM GNOME session type: %s\n' "$gnome_status"
   if [[ $pacnew_waiting -eq 1 || $pacnew_replaced -eq 1 ]]; then
@@ -1266,6 +1276,7 @@ status_print_prose() {
   case "$dm_mode" in
     symlink-ignored) printf 'Disabled display managers: symlink ignored (%s)\n' "$DM_STATE_FILE" ;;
     recorded) printf 'Disabled display managers: %s%s\n' "${dm_list[*]}" "${dm_invalid_note:+; $dm_invalid_note}" ;;
+    not-regular) printf 'Disabled display managers: %s\n' "$dm_invalid_note" ;;
     unknown-needs-root) printf 'Disabled display managers: unknown (needs root)\n' ;;
     none)
       if [[ -n "$dm_invalid_note" ]]; then
@@ -1357,6 +1368,8 @@ status_collect_boot() {
   local dm_state_content="" dm_unit dm_state
   if [[ -L "$(dirname -- "$DM_STATE_FILE")" || -L "$DM_STATE_FILE" ]]; then
     dm_mode="symlink-ignored"
+  elif dm_invalid_note="$(state_file_type_problem "$DM_STATE_FILE")"; then
+    dm_mode="not-regular"
   elif [[ -f "$DM_STATE_FILE" && -r "$DM_STATE_FILE" ]]; then
     dm_state_content="$(cat -- "$DM_STATE_FILE")"
     # A line uninstall.sh refuses (the whole record with it) is named, as --doctor does, next to the valid units. The
@@ -1523,9 +1536,13 @@ status_collect_pam() {
   elif [[ -L "$(dirname -- "$PAM_KEYRING_STATE")" || -L "$PAM_KEYRING_STATE" ]]; then
     pam_record_kind="symlink-ignored"
     pam_record_state="symlink ignored"
+  elif pam_record_state="$(state_file_type_problem "$PAM_KEYRING_STATE")"; then
+    pam_record_kind="not-regular"
   elif pam_path_needs_sudo "$PAM_KEYRING_STATE" 1; then
     pam_record_kind="unknown-needs-root"
     pam_record_state="unknown (needs root)"
+  else
+    pam_record_state="none"
   fi
 
   local LOGIN_PATH_STATE="" LOGIN_PATH_REASON=""
@@ -1602,6 +1619,11 @@ show_install_status() {
   local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_PATH=""
   local SHELL_HOOK_STATUS_DISPLAY="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
   inspect_shell_hook_status "$real_user"
+  local zdotdir_note=""
+  if [[ "$SHELL_HOOK_STATUS_KIND" == zsh ]] && zdotdir_note="$(unseen_zdotdir_note)"; then
+    SHELL_HOOK_STATUS_STATE="unseen-zdotdir"
+    SHELL_HOOK_STATUS_TEXT="$SHELL_HOOK_STATUS_LOGIN_SHELL — $zdotdir_note"
+  fi
 
   local GPG_SETUP_STATUS_PATH="" GPG_SETUP_STATUS_DISPLAY="" GPG_SETUP_STATUS_STATE=""
   local GPG_SETUP_STATUS_PINENTRY="" GPG_SETUP_STATUS_PINENTRY_OK="null" GPG_SETUP_STATUS_SSH="null"

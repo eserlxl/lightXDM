@@ -105,7 +105,7 @@ clear_launch_attempt_counters() {
 }
 
 # Preview ($1=1) or lift ($1=0) a TTY1 auto-start pause: remove its marker, unless that lies in a symlinked config
-# directory, and clear the attempt counters.
+# directory, and clear the attempt counters. rm unlinks a marker symlink without modifying its target.
 clear_autostart_pause() {
   local preview="$1" marker="$HOME/.config/lightxdm/no-autostart"
   if [[ -e "$marker" || -L "$marker" ]]; then
@@ -264,9 +264,6 @@ run_resume_autostart() {
   if [[ -L "$HOME/.config" || -L "$HOME/.config/lightxdm" ]]; then
     log "WARNING: Refusing to modify $pause_marker inside a symlinked config directory."
     return 1
-  elif [[ -L "$pause_marker" ]]; then
-    log "ERROR: Refusing to remove symlinked auto-start pause marker $pause_marker; remove it by hand."
-    return 1
   fi
 
   clear_autostart_pause "$preview" || return 1
@@ -296,6 +293,12 @@ inspect_fix_pam_state() {
   fi
   if [[ -L "$(dirname -- "$GNOME_SESSION_TYPE_DEST")" || -L "$GNOME_SESSION_TYPE_DEST" ]]; then
     log "ERROR: $GNOME_SESSION_TYPE_DEST or its directory is a symlink; lightXDM ignores symlinks."
+    return 1
+  fi
+  local pam_type_problem=""
+  if pam_type_problem="$(state_file_type_problem "$PAM_KEYRING_STATE")" ||
+    pam_type_problem="$(state_file_type_problem "$GNOME_SESSION_TYPE_DEST")"; then
+    log "ERROR: $pam_type_problem"
     return 1
   fi
 
@@ -537,7 +540,13 @@ fix_inspect_home_paths() {
 }
 
 fix_inspect_launch_triggers() {
-  active_launcher_fails "$expected_mode" && need_home_recover=1
+  local launcher="$HOME/.wayland-session"
+  # The launcher has the template's text and lacks only the execute permission: nothing to recover.
+  if [[ "$expected_mode" == wayland && -f "$launcher" && ! -L "$launcher" && ! -x "$launcher" ]] && cmp -s -- "$template" "$launcher"; then
+    need_wayland_chmod=1
+  elif active_launcher_fails "$expected_mode"; then
+    need_home_recover=1
+  fi
 
   local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_PATH=""
   local SHELL_HOOK_STATUS_DISPLAY="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
@@ -696,6 +705,10 @@ fix_apply_home() {
   if [[ $need_home_recover -eq 1 ]]; then
     run_recover "$target_de" 0 "$need_shell_hook" || return 1
   else
+    if [[ $need_wayland_chmod -eq 1 ]]; then
+      log "Making $HOME/.wayland-session executable..."
+      chmod -- "$(session_launcher_mode "$template")" "$HOME/.wayland-session" || return 1
+    fi
     local fix_dot=""
     for fix_dot in "${missing_gpg[@]}"; do
       if [[ ! -e "$fix_dot" && ! -L "$fix_dot" ]]; then
@@ -776,9 +789,19 @@ fix_apply_system() {
   fi
 }
 
+fix_has_repairs() {
+  [[ $need_home_recover -eq 1 || $need_clear_attempts -eq 1 || ${#missing_gpg[@]} -gt 0 || -n "$need_shell_hook" ||
+    $need_sudo -eq 1 || $need_xauth_fix -eq 1 || $need_wayland_chmod -eq 1 ]]
+}
+
 fix_print_plan() {
-  if [[ $need_home_recover -eq 0 && $need_clear_attempts -eq 0 && ${#missing_gpg[@]} -eq 0 && -z "$need_shell_hook" && $need_sudo -eq 0 &&
-    $need_xauth_fix -eq 0 && $xauth_has_unrepairable -eq 0 ]]; then
+  if ! fix_has_repairs && [[ $xauth_has_unrepairable -eq 0 ]]; then
+    local doctor_out="" doctor_rc=0
+    doctor_out="$(run_doctor "" "$target_de")" || doctor_rc=$?
+    if [[ $doctor_rc -ne 0 ]]; then
+      printf 'No automatic repairs for de=%s (dry run); doctor found issues:\n%s\n' "$target_de" "$doctor_out"
+      return "$doctor_rc"
+    fi
     printf 'Nothing to fix for de=%s (dry run); what --fix does not repair is listed by: %s --doctor\n' "$target_de" "$(script_cmd install.sh)"
     return 0
   fi
@@ -799,6 +822,7 @@ fix_print_plan() {
   if [[ $need_home_recover -eq 1 ]]; then
     run_recover "$target_de" 1 "$need_shell_hook" || return 1
   else
+    [[ $need_wayland_chmod -eq 0 ]] || printf 'Make executable: %s\n' "$HOME/.wayland-session"
     copy_gpg_dotfiles 1 "${missing_gpg[@]}" || return 1
     if [[ $need_clear_attempts -eq 1 ]]; then
       clear_autostart_pause 1
@@ -856,7 +880,7 @@ run_fix() {
     expected_mode="wayland"
   fi
 
-  local need_home_recover=0 need_shell_hook=""
+  local need_home_recover=0 need_wayland_chmod=0 need_shell_hook=""
   fix_inspect_launch_triggers || return $?
 
   local gpg_entry=""
@@ -895,7 +919,7 @@ run_fix() {
     return 0
   fi
 
-  if [[ $need_home_recover -eq 0 && $need_clear_attempts -eq 0 && ${#missing_gpg[@]} -eq 0 && -z "$need_shell_hook" && $need_sudo -eq 0 && $need_xauth_fix -eq 0 ]]; then
+  if ! fix_has_repairs; then
     fix_report_xauthority_advice log
     log "Nothing to fix for $target_de; verifying with doctor..."
     local healthy_status=0

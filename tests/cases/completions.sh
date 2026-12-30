@@ -995,7 +995,7 @@ fi
 
 # (d) User completion for lightxdm-autologin [--preset-user] <username> and lightxdm-install --set-owner <user>:
 # filter accounts via getent passwd (first entry per name wins; non-numeric and zero/zero-padded
-# UIDs always excluded; *nologin/*false shells and names outside change_autologin's charset excluded
+# UIDs always excluded; nologin, false and git-shell and names outside change_autologin's charset excluded
 # for <username> while --set-owner keeps any getent-resolved name), fall back to compgen -u minus
 # root (and invalid <username> names) on getent failure, and ignore relative ./getent on PATH.
 comp_user_dir="$comp_dir/user_comp"
@@ -1014,6 +1014,7 @@ aroot:x:0:0::/root:/bin/bash
 alice:x:1000:1000::/home/alice:/bin/bash
 asvc:x:990:990::/:/usr/bin/nologin
 afalse:x:1001:1001::/home/afalse:/bin/false
+agit:x:1011:1011::/home/agit:/usr/bin/git-shell
 a.b-c_d:x:1007:1007::/home/a:/bin/bash
 aIdris:x:1008:1008::/home/ai:/bin/bash
 abad@realm:x:1003:1003::/home/ab:/bin/bash
@@ -1098,7 +1099,7 @@ set -e
 if [[ $comp_d_auto_rc -ne 0 || "$comp_d_auto" != $'a.b-c_d\naIdris\nalice\n===PRESET===\na.b-c_d\naIdris\nalice' ]]; then
   comp_d_report+=" [lightxdm-autologin a, then --preset-user a: rc=$comp_d_auto_rc, out=$comp_d_auto]"
 fi
-comp_d_owner_want=$'a.b-c_d\naIdris\nabad@realm\nafalse\nalice\nasvc'
+comp_d_owner_want=$'a.b-c_d\naIdris\nabad@realm\nafalse\nagit\nalice\nasvc'
 if [[ $comp_d_owner_rc -ne 0 || "$comp_d_owner" != "$comp_d_owner_want"$'\n===EMPTY===\n'"$comp_d_owner_want" ]]; then
   comp_d_report+=" [lightxdm-install --set-owner a, then an empty word: rc=$comp_d_owner_rc, out=$comp_d_owner]"
 fi
@@ -2540,7 +2541,7 @@ printf '%s\n%s\n%s\n%s\n%s\n%s' 'root:x:0:0::/root:/bin/bash' 'rtoor:x:00:0::/ro
   'rita:x:1000:1000:Rita, R:/home/rita:/bin/bash' >"$comp_acct_dir/passwd"
 sed -i "s#/etc/passwd#$comp_acct_dir/passwd#g" \
   "$comp_acct_dir/completions/zsh/_lightxdm" "$comp_acct_dir/completions/fish/lightxdm-install.fish"
-comp_acct_expected=$'===AUTO===\na.b-c_d\naIdris\nalice\n===PRESET===\na.b-c_d\naIdris\nalice\n===OWNER===\na.b-c_d\naIdris\nabad@realm\nafalse\nalice\nasvc'
+comp_acct_expected=$'===AUTO===\na.b-c_d\naIdris\nalice\n===PRESET===\na.b-c_d\naIdris\nalice\n===OWNER===\na.b-c_d\naIdris\nabad@realm\nafalse\nagit\nalice\nasvc'
 comp_acct_expected+=$'\n===FAIL_AUTO===\nrita\n===FAIL_OWNER===\nrbad@realm\nrita\nrsvc'
 comp_acct_expected+=$'\n===REL_AUTO===\nrita\n===REL_OWNER===\nrbad@realm\nrita\nrsvc\n===STATE==='
 # shellcheck disable=SC2016  # expand inside child fish

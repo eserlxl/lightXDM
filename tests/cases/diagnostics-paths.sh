@@ -158,21 +158,7 @@ EOF
     fi
   done
 
-  # Symlinked marker and symlinked ~/.config/lightxdm are never removed.
-  reset_ra_xfce
-  rm -f -- "$ra_marker"
-  : >"$ra_dir/sym-target"
-  ln -s "$ra_dir/sym-target" "$ra_marker"
-  for dry_flag in --dry-run ""; do
-    [[ -n "$dry_flag" || $EUID -ne 0 ]] || continue
-    rc=0
-    out="$(DOCTOR_RUNTIME_DIR="$ra_runtime" KERNEL_CMDLINE_FILE="$ra_empty_cmdline" run_doctor_cmd --resume-autostart ${dry_flag:+"$dry_flag"} 2>&1)" || rc=$?
-    if [[ $rc -ne 1 || ! -L "$ra_marker" || ! -f "$ra_dir/sym-target" || ! -f "$doctor_state/lightxdm/startx-attempts" ]]; then
-      echo "symlinked marker (${dry_flag:-live}) failed: rc=$rc out=[$out]"
-      return 1
-    fi
-  done
-
+  # A symlinked ~/.config/lightxdm is never touched.
   reset_ra_xfce
   rm -rf -- "$doctor_home/.config/lightxdm" "$ra_dir/real-lightxdm"
   mkdir -p "$ra_dir/real-lightxdm"
@@ -294,46 +280,6 @@ PY
     return 1
   fi
   mv -- "$ra_dir/saved-choices" "$doctor_state/lightxdm/install-choices"
-
-  # Symlinked pause marker (pointing to an existing regular file) keeps PAUSE_RESUME without --resume-autostart.
-  rm -f -- "$ra_marker"
-  : >"$ra_dir/sym-target"
-  ln -s "$ra_dir/sym-target" "$ra_marker"
-  rc=0
-  out="$(KERNEL_CMDLINE_FILE="$ra_empty_cmdline" run_doctor_cmd --doctor 2>&1)" || rc=$?
-  if [[ $rc -ne 1 || -e "$doctor_dir/sudo.log" ||
-    "$out" != *"Auto-start pause: FAIL"* ||
-    "$out" != *"then resume: rm ~/.config/lightxdm/no-autostart)"* ||
-    "$out" == *"--resume-autostart"* ]]; then
-    echo "(g) --doctor symlinked marker (x11) failed: rc=$rc out=[$out]"
-    return 1
-  fi
-  rc=0
-  js_out="$(KERNEL_CMDLINE_FILE="$ra_empty_cmdline" run_doctor_cmd --doctor --json 2>"$ra_dir/doc_sym.err")" || rc=$?
-  if [[ $rc -ne 1 || -s "$ra_dir/doc_sym.err" || -e "$doctor_dir/sudo.log" ]] ||
-    ! JSON_OUT="$js_out" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
-import json, os
-d = json.loads(os.environ["JSON_OUT"])
-checks = {c["name"]: c for c in d["checks"]}
-assert checks["Auto-start pause"]["status"] == "fail", checks
-detail = checks["Auto-start pause"]["detail"]
-assert detail.endswith("then resume: rm ~/.config/lightxdm/no-autostart"), detail
-assert "--resume-autostart" not in detail, detail
-PY
-  then
-    echo "(g) --doctor --json symlinked marker failed: rc=$rc err=$(cat "$ra_dir/doc_sym.err") out=[$js_out]"
-    return 1
-  fi
-  : >"$doctor_home/.config/lightxdm/session-journal"
-  rc=0
-  out="$(KERNEL_CMDLINE_FILE="$ra_empty_cmdline" run_doctor_cmd --doctor 2>&1)" || rc=$?
-  if [[ $rc -ne 1 || -e "$doctor_dir/sudo.log" ||
-    "$out" != *"Auto-start pause: FAIL"* ||
-    "$out" != *"then resume: rm ~/.config/lightxdm/no-autostart)"* ||
-    "$out" == *"--resume-autostart"* ]]; then
-    echo "(g) --doctor symlinked marker (journal) failed: rc=$rc out=[$out]"
-    return 1
-  fi
 
   # --help and bash completion expose --resume-autostart dynamically.
   help_out="$(bash "$REPO_ROOT/install.sh" --help 2>&1)" || { echo "--help failed"; return 1; }

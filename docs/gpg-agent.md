@@ -21,7 +21,7 @@ To inspect the agent, run `gpg-connect-agent --no-autostart 'GETINFO std_startup
 
 **If you use `gpg-agent` for SSH and the desktop or compositor skips XDG autostart, add `gpg-connect-agent updatestartuptty /bye` to its startup.** Otherwise SSH passphrase prompts can appear on TTY1. On X11 this matters only if you set `SSH_AUTH_SOCK` to the agent's socket yourself, without `enable-ssh-support`, because the helper does not refresh the agent then. For `GPG agent display: fail` or `Activation display: fail`, [`bash install.sh --verify-session --sync-env`](cli-reference.md#check-the-setup) repairs and rechecks the running session only.
 
-`bash install.sh --doctor` checks for a missing autostart entry or GPG helper. `--fix` restores missing files individually if nothing else needs repair. **A broken symlink can trigger full recovery and replace the launcher.** Preview with [`bash install.sh --fix --dry-run`](cli-reference.md#repair).
+`bash install.sh --doctor` checks for a missing autostart entry or GPG helper. `--fix` restores missing files individually if the launcher and the start block need no recovery. **A broken symlink can trigger full recovery and replace the launcher.** Preview with [`bash install.sh --fix --dry-run`](cli-reference.md#repair).
 
 [Uninstall](installation.md#what-uninstall-keeps) checks both recorded and default autostart paths.
 

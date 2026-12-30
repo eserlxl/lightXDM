@@ -262,13 +262,19 @@ session_log_source() {
   fi
 }
 
+# An active marker has a timestamp when it is a regular file or a link with an existing target.
+pause_marker_has_timestamp() {
+  [[ -e "$1" && ( -L "$1" || -f "$1" ) ]]
+}
+
 # Set the caller's de, active_launcher and expected_mode to the desktop whose start file TTY1 runs now. The saved one can be
 # another: --recover --de leaves it as it is. Without a start file nothing changes.
 tty1_started_desktop() {
   local named="" marker="$HOME/.config/lightxdm/no-autostart"
   # A ~/.wayland-session switched off after the pause is the start file that crashed.
-  if [[ -f "$HOME/.wayland-session" && ( -x "$HOME/.wayland-session" || ( -f "$marker" &&
-    $(stat -Lc %Z -- "$HOME/.wayland-session" 2>/dev/null || echo 0) -gt $(stat -c %Y -- "$marker" 2>/dev/null || echo 0) ) ) ]]; then
+  if [[ -f "$HOME/.wayland-session" ]] &&
+    { [[ -x "$HOME/.wayland-session" ]] || { pause_marker_has_timestamp "$marker" &&
+      [[ $(stat -Lc %Z -- "$HOME/.wayland-session" 2>/dev/null || echo 0) -gt $(stat -c %Y -- "$marker" 2>/dev/null || echo 0) ]]; }; }; then
     active_launcher="$HOME/.wayland-session"
     expected_mode="wayland"
     named="$(start_script_de "$active_launcher" 2>/dev/null)" || named=""
@@ -334,7 +340,8 @@ run_session_log() {
 
   local has_marker=0 marker_mtime="" crash_window=30 since=0 until=0
   local since_iso="" until_iso="" marker_iso=""
-  if [[ ! -L "$marker" && -f "$marker" ]]; then
+  # For a live link, stat the link itself: its target can be shared or older than this pause.
+  if pause_marker_has_timestamp "$marker"; then
     marker_mtime="$(stat -c %Y -- "$marker" 2>/dev/null)" || marker_mtime=""
     if [[ "$marker_mtime" =~ ^[0-9]+$ ]]; then
       has_marker=1
@@ -498,7 +505,7 @@ doctor_check_autostart() {
     # The advice keeps its own order (journal capture, then X11's Xorg log); --session-log prefers the user journal.
     # --resume-autostart checks the launcher of the saved desktop, so it stops when none is saved.
     local pause_resume_alt=""
-    if [[ -n "$saved_de" && -f "$HOME/.config/lightxdm/no-autostart" && ! -L "$HOME/.config/lightxdm/no-autostart" ]]; then
+    if [[ -n "$saved_de" ]] && pause_marker_has_timestamp "$HOME/.config/lightxdm/no-autostart"; then
       pause_resume_alt=" (or: $install_cmd --resume-autostart$home_wait, which checks the launcher first)"
     fi
     if [[ -e "$HOME/.config/lightxdm/session-journal" ]]; then
@@ -1641,6 +1648,9 @@ doctor_check_pam() {
     printf -v diag_msg '%s or its directory is a symlink; lightXDM ignores symlinks' "$PAM_KEYRING_STATE"
     diag_record_check "$json_mode" "PAM keyring state" "fail" "$diag_msg"
     issues=$((issues + 1))
+  elif diag_msg="$(state_file_type_problem "$PAM_KEYRING_STATE")"; then
+    diag_record_check "$json_mode" "PAM keyring state" "fail" "$diag_msg"
+    issues=$((issues + 1))
   elif pam_path_needs_sudo "$PAM_KEYRING_STATE" 1; then
     printf -v diag_msg '%s: unknown (needs root)' "$PAM_KEYRING_STATE"
     diag_record_check "$json_mode" "PAM keyring state" "warn" "$diag_msg"
@@ -2139,10 +2149,8 @@ run_doctor() {
     mapfile -t enabled_dms < <(detect_enabled_dms)
     if [[ -L "$dm_state_dir" || -L "$DM_STATE_FILE" ]]; then
       dm_state_bad="$DM_STATE_FILE or its directory is a symlink; lightXDM ignores symlinks"
-    elif [[ -e "$dm_state_dir" && ! -d "$dm_state_dir" ]]; then
-      dm_state_bad="$dm_state_dir is not a directory"
-    elif [[ -e "$DM_STATE_FILE" && ! -f "$DM_STATE_FILE" ]]; then
-      dm_state_bad="$DM_STATE_FILE is not a regular file"
+    elif dm_state_bad="$(state_file_type_problem "$DM_STATE_FILE")"; then
+      :
     elif [[ -f "$DM_STATE_FILE" && -r "$DM_STATE_FILE" ]]; then
       dm_state_content="$(cat -- "$DM_STATE_FILE")"
       # uninstall.sh refuses the whole record on the first line whose unit fails valid_dm_unit.

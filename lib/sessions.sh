@@ -191,6 +191,17 @@ x_server_exists() {
   session_command_exists X || session_command_exists Xorg || [[ -f "$HOME/.xserverrc" && -r "$HOME/.xserverrc" ]]
 }
 
+check_x11_startup_commands() {
+  if ! session_command_exists startx; then
+    log "Missing command: startx (normally provided by xorg-xinit). Install xorg-xinit and re-run."
+    return 1
+  fi
+  if ! x_server_exists; then
+    log "X server not found (normally provided by xorg-server). Install xorg-server and re-run."
+    return 1
+  fi
+}
+
 # Read the literal program in $1 into $2 and leave its arguments in $3 without expanding shell text.
 read_session_program() {
   local line="$1"
@@ -1361,12 +1372,8 @@ prepare_install_session() {
         log "Missing command: uwsm. Install uwsm and re-run, or rerun with --wayland instead of --uwsm."
         return 1
       fi
-    elif ! session_command_exists startx; then
-      log "Missing command: startx (normally provided by xorg-xinit). Install xorg-xinit and re-run."
-      return 1
-    elif ! x_server_exists; then
-      log "X server not found (normally provided by xorg-server). Install xorg-server and re-run."
-      return 1
+    else
+      check_x11_startup_commands || return 1
     fi
   fi
 
@@ -1481,14 +1488,7 @@ check_session_commands() {
   fi
   check_session_command_present "$template" || return 1
   if [[ "$base" != .wayland-session && "$base" != .wayland-session-* ]]; then
-    if ! session_command_exists startx; then
-      log "Missing command: startx (normally provided by xorg-xinit). Install xorg-xinit and re-run."
-      return 1
-    fi
-    if ! x_server_exists; then
-      log "X server not found (normally provided by xorg-server). Install xorg-server and re-run."
-      return 1
-    fi
+    check_x11_startup_commands || return 1
   fi
 
   session_line="$(template_session_exec "$template")" || return 1

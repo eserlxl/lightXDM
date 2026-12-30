@@ -21,7 +21,8 @@ pam_path_needs_sudo() {
   if [[ ( $no_symlink -eq 1 && ( -L "$dir" || -L "$file" ) ) || ( $no_symlink -eq 2 && -L "$file" ) ]]; then
     return 1
   fi
-  if [[ -f "$file" && -r "$file" ]] ||
+  if [[ ( -e "$file" && ! -f "$file" ) || ( -e "$dir" && ! -d "$dir" ) ]] ||
+    [[ -f "$file" && -r "$file" ]] ||
     [[ ! -e "$dir" && ! -L "$dir" && -x "$(dirname -- "$dir")" ]]; then
     return 1
   fi

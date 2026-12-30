@@ -94,9 +94,8 @@ preview_autologin_refused() {
 preview_shared_uninstall() {
   local dm_state_issue="" dm_units=() dm_records=() dm_records_loaded=0
   if [[ $keyring_only -eq 0 ]]; then
-    if [[ ! -L "$DM_STATE_FILE" && -e "$DM_STATE_FILE" && ! -f "$DM_STATE_FILE" ]]; then
-      load_dm_state_records || true
-      preview_dm_state_blocked "$dm_state_issue"
+    if [[ ! -L "$DM_STATE_FILE" ]] && dm_state_issue="$(state_file_type_problem "$DM_STATE_FILE")"; then
+      preview_dm_state_blocked "$dm_state_issue."
       return 0
     elif [[ ! -L "$DM_STATE_FILE" && -f "$DM_STATE_FILE" ]] && ! path_needs_sudo "$DM_STATE_FILE"; then
       if ! load_dm_state_records; then

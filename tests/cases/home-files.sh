@@ -2542,7 +2542,9 @@ check_gnome_session_import() (
   export MACHINE_OWNER_FILE
   printf '%s\n' "$((EUID + 1))" >"$MACHINE_OWNER_FILE"
   run_isess_cmd --install-session gnome --de work --no-keyring && run_isess_cmd --update || return 1
-  preview="$(run_isess_cmd --fix --dry-run)" && [[ "$preview" != *"$gnome_marker"* ]] || return 1
+  local fix_preview_rc=0
+  preview="$(run_isess_cmd --fix --dry-run 2>&1)" || fix_preview_rc=$?
+  [[ $fix_preview_rc -eq 1 && "$preview" == *"PAM GNOME session type: FAIL"* && "$preview" != *"$gnome_marker"* ]] || return 1
   grep -Fxq "exec $launch" "$isess_home/.wayland-session" && grep -Fxq 'gnome_session_type=1' "$choices" &&
     cmp -s "$expected" "$login" &&
     [[ ! -e "$conf" && ! -s "$isess_sudo_log" ]]
@@ -4177,6 +4179,46 @@ if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || "$fx_out" != *"Doctor: PASS"* ]]; th
   fix_ok=0
   fix_report+=" healthy-live rc=$fx_rc out=[$fx_out];"
 fi
+
+# An interrupted install can leave a healthy launcher and no automatic repair.
+reset_fix_fixture i3
+printf 'de=xfce\nupdate=0\nstarted=1700000000\n' >"$fix_state/lightxdm/install-pending"
+fx_dry_rc=0 fx_live_rc=0
+fx_dry_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_dry_rc=$?
+fx_live_out="$(run_fix_cmd --fix 2>&1)" || fx_live_rc=$?
+if [[ $fx_dry_rc -eq 1 && $fx_live_rc -eq 1 && ! -s "$fix_sudo_log" &&
+  "$fx_dry_out" == *"Doctor: FAIL"* && "$fx_live_out" == *"Doctor: FAIL"* &&
+  "$fx_dry_out" != *"Nothing to fix"* && -f "$fix_state/lightxdm/install-pending" ]]; then
+  pass "fix preview reports the doctor's unfinished-install failure when it has no repair"
+else
+  fail "fix preview of unfinished install (rc=$fx_dry_rc/$fx_live_rc, dry=$fx_dry_out, live=$fx_live_out)"
+fi
+rm -f "$fix_state/lightxdm/install-pending"
+
+# A launcher with the template's text that is only not executable: --fix gives the permission back in place, and --update
+# takes it for the user's switch and has nothing to offer beside it.
+for fx_mode_op in --fix --update; do
+  reset_fix_fixture gnome
+  fx_launcher="$fix_home/.wayland-session"
+  chmod 644 "$fx_launcher"
+  rm -f -- "$fix_state/lightxdm/installed-dotfiles"
+  fx_inode="$(stat -c %i -- "$fx_launcher")"
+  fx_dry_rc=0 fx_live_rc=0
+  fx_dry_out="$(run_fix_cmd "$fx_mode_op" --dry-run 2>&1)" || fx_dry_rc=$?
+  fx_dry_mode="$(stat -c %a -- "$fx_launcher")"
+  fx_live_out="$(run_fix_cmd "$fx_mode_op" --non-interactive 2>&1)" || fx_live_rc=$?
+  fx_want_mode=755 fx_want="Make executable: $fx_launcher"
+  [[ "$fx_mode_op" == --fix ]] || fx_want_mode=644 fx_want="Dotfile: $fx_launcher (stays: your own edits; no newer template)"
+  if [[ $fx_dry_rc -eq 0 && $fx_live_rc -eq 0 && "$fx_dry_mode" == 644 &&
+    "$fx_dry_out" == *"$fx_want"* && "$fx_dry_out$fx_live_out" != *"Recovering lightXDM home session"* &&
+    "$(stat -c '%i %a' -- "$fx_launcher")" == "$fx_inode $fx_want_mode" && ! -e "$fx_launcher.lightxdm-new" ]] &&
+    cmp -s -- "$fx_launcher" "$REPO_ROOT/dotfiles/.wayland-session-gnome"; then
+    pass "$fx_mode_op of an unchanged Wayland launcher without execute permission leaves it at $fx_want_mode"
+  else
+    fail "$fx_mode_op Wayland mode (rc=$fx_dry_rc/$fx_live_rc, dry=$fx_dry_out, live=$fx_live_out)"
+  fi
+done
+reset_fix_fixture i3
 
 # 1b. A symlink to an executable directory at ~/.wayland-session shadows nothing (the login hooks need a
 # regular file), so --fix starts no home recovery and leaves it in place

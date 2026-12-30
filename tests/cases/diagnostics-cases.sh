@@ -2439,7 +2439,7 @@ repair_install_pending_case() (
   local sudo_log="$root/sudo.log" owner_file="$etc/lightxdm/owner-uid"
   local choices="$state/lightxdm/install-choices" pending="$state/lightxdm/install-pending"
   local rc=0 out="" want_rec="" want_fix="" pending_before="" xinit_before=""
-  local base_rec_dry="" base_fix_dry="" base_fix_healthy_dry="" base_rec_de_dry="" base_fix_de_dry=""
+  local base_rec_dry="" base_fix_dry="" base_rec_de_dry="" base_fix_de_dry=""
   local base_rec_live="" base_fix_de_live="" unchanged_case="" switch_case="" saved_de="" pending_de="" lists_files="" launcher="" starts_de=""
   mkdir -p "$home/.config/lightxdm" "$home/.config/autostart" "$state/lightxdm" "$etc/pam.d" "$etc/lightxdm" "$root/getty.d" "$root/dm" "$bin"
   chmod 755 "$etc/lightxdm"
@@ -2543,7 +2543,6 @@ EOF
     echo "baseline healthy --fix --dry-run failed (rc=$rc): out=[$out]"
     return 1
   fi
-  base_fix_healthy_dry="$out"
 
   reset_rip_home 1
   run_rip --recover --dry-run
@@ -2624,8 +2623,9 @@ EOF
 
   reset_rip_home 0
   run_rip --fix --dry-run
-  if [[ $rc -ne 0 || -e "$sudo_log" || ! -f "$pending" || "$(<"$pending")" != "$pending_before" ||
-    "$(count_note_lines "$out")" -ne 1 || "$out" != "$want_fix"$'\n'"$base_fix_healthy_dry" ]]; then
+  if [[ $rc -ne 1 || -e "$sudo_log" || ! -f "$pending" || "$(<"$pending")" != "$pending_before" ||
+    "$(count_note_lines "$out")" -ne 1 || "$out" != "$want_fix"$'\n'* ||
+    "$out" != *"Install state: FAIL (an install for de=i3 did not finish"* ]]; then
     echo "builtin pending healthy --fix --dry-run failed (rc=$rc): out=[$out]"
     return 1
   fi
@@ -2765,9 +2765,9 @@ EOF
       [[ "$switch_case" != *no-trigger ]] || echo '# no trigger' >"$home/.bash_profile"
       want_fix="$(rip_fix_note "$saved_de" "$pending_de" "--de $pending_de")"
       SESSION_ROOT="$root/sess" run_rip --fix --dry-run
-      if [[ $rc -ne 0 || -e "$sudo_log" || "$out" != "$want_fix"$'\n'* ||
-        ( $lists_files -eq 1 && "$out" != *"Recovering lightXDM home session for de=$saved_de (dry run"* ) ||
-        ( $lists_files -eq 0 && "$out" != *"Nothing to fix for de=$saved_de (dry run)"* ) ]]; then
+      if [[ -e "$sudo_log" || "$out" != "$want_fix"$'\n'* ||
+        ( $lists_files -eq 1 && ( $rc -ne 0 || "$out" != *"Recovering lightXDM home session for de=$saved_de (dry run"* ) ) ||
+        ( $lists_files -eq 0 && ( $rc -ne 1 || "$out" != *"Install state: FAIL"* ) ) ]]; then
         echo "stopped switch [$switch_case] --fix --dry-run failed (rc=$rc): out=[$out]"
         return 1
       fi
@@ -2785,7 +2785,7 @@ EOF
   fi
 )
 if rep_pending_out="$(repair_install_pending_case 2>&1)"; then
-  pass "install.sh --recover and --fix note an unfinished install for another desktop once without changing behavior or marker, and stay byte-identical otherwise"
+  pass "install.sh --recover and --fix note an unfinished install once and retain the marker, and the no-repair preview reports the doctor failure"
 else
   fail "install.sh --recover/--fix install-pending: $rep_pending_out"
 fi
@@ -3524,8 +3524,13 @@ PY
       echo "[$state] json=[$out]"
       return 1
     fi
-    out="$(run_doctor_cmd --fix --dry-run 2>&1)" || :
-    if [[ "$out" != *"Nothing to fix for de=gnome (dry run); what --fix does not repair is listed by: $CMD_INSTALL --doctor"* ]]; then
+    local dry_rc=0 want_dry_rc=0 want_dry="Nothing to fix for de=gnome (dry run)"
+    if [[ "$want" == *"PAM keyring module: FAIL"* ]]; then
+      want_dry_rc=1
+      want_dry="Doctor: FAIL"
+    fi
+    out="$(run_doctor_cmd --fix --dry-run 2>&1)" || dry_rc=$?
+    if [[ $dry_rc -ne $want_dry_rc || "$out" != *"$want_dry"* ]]; then
       echo "[$state] --fix --dry-run: out=[$out]"
       return 1
     fi

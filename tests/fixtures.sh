@@ -731,7 +731,8 @@ init_preflight_fixture() {
     "$preflight_session_root/usr/share/xsessions" "$preflight_session_root/usr/share/wayland-sessions"
   touch "$preflight_pacman_db/sync/core.db"
   # bash: the gate's syntax check of an existing custom session template runs it from PATH.
-  for core_cmd in awk cut dirname grep readlink stat date find uname bash; do
+  printf 'auth include system-local-login\n' >"$preflight_dir/login"
+  for core_cmd in awk cat cut dirname grep readlink stat date find uname bash; do
     ln -sf "$(command -v "$core_cmd")" "$preflight_bin/$core_cmd"
   done
   cat >"$preflight_bin/id" <<'EOF'

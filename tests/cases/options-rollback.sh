@@ -106,7 +106,7 @@ for dm_blk_kind in dir malformed; do
   if [[ "$dm_blk_kind" == dir ]]; then
     dm_blk_path="$dm_blk_case/dm-dir"
     mkdir -p "$dm_blk_path"
-    dm_blk_want="Error: $dm_blk_path is a directory;"
+    dm_blk_want="Error: $dm_blk_path is not a regular file."
   else
     dm_blk_path="$dm_blk_case/dm-bad"
     printf 'sddm.service\nnot-a-unit\n' >"$dm_blk_path"
@@ -258,8 +258,8 @@ for pam_blk_kind in pam-keyring pam-login-base gnome-session-type.conf keyring-o
   if pam_blk_text="$("${pam_blk_cmd[@]}" --dry-run)" &&
     pam_blk_json="$("${pam_blk_cmd[@]}" --dry-run --json)" &&
     ! pam_blk_live="$("${pam_blk_cmd[@]}")" &&
-    [[ "$pam_blk_live" == *"Error: $pam_blk_path is a directory"* &&
-      "$pam_blk_text" == *"Warning: $pam_blk_path is a directory"*"Review"* && "$pam_blk_text" != *"Would "* &&
+    [[ "$pam_blk_live" == *"Error: $pam_blk_path is not a regular file"* &&
+      "$pam_blk_text" == *"Warning: $pam_blk_path is not a regular file"*"Review"* && "$pam_blk_text" != *"Would "* &&
       ! -s "$STUB_LOG" && "$(<"$pam_blk_case/dm-state")" == sddm.service ]] &&
     dm_blk_unchanged "$pam_blk_case" "$pam_blk_name" &&
     python3 -B -c '
@@ -268,7 +268,7 @@ d = json.loads(sys.argv[1])
 pam = d["pam"]
 assert pam["status"] == "needs-review" and pam["keep_backup"], pam
 assert pam["gnome_lines_to_remove"] == pam["lightxdm_lines_to_remove"] == 0, pam
-assert any(sys.argv[2] in w and "is a directory" in w and "Review" in w for w in d["warnings"]), d["warnings"]
+assert any(sys.argv[2] in w and "is not a regular file" in w and "Review" in w for w in d["warnings"]), d["warnings"]
 assert d["pam_keyring_state"]["status"] == "kept" and not d["needs_root"], d
 kept = "kept-keyring-only" if d["keyring_only"] else "kept"
 for key in ("gnome_session_type", "pam_login_base_state", "autologin", "polkit", "display_managers", "state_files"):
@@ -2614,6 +2614,21 @@ if [[ $EUID -ne 0 ]]; then
     if [[ "$uos_case" == unreadable-pam-keyring-dir ]]; then
       rmdir -- "$uos_target"
       mv -- "$uos_target.saved" "$uos_target"
+      if [[ $uos_dry_rc -ne 0 || $uos_json_rc -ne 0 || -s "$uos_dir/${uos_case}.json.err" ||
+        "$(<"$uos_dir/${uos_case}.dry.err")" != *"$uos_target is not a regular file. Review this path before uninstalling."* ||
+        "$uos_dry_out" == *"Would "* ]] ||
+        ! python3 -B - "$uos_json_out" "$uos_target" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["needs_root"] is False and d["pam"]["status"] == "needs-review", d
+assert d["pam_keyring_state"]["status"] == "kept", d
+assert not (d["actions"] or d["dotfiles"]), d
+assert any(f"{sys.argv[2]} is not a regular file" in w for w in d["warnings"]), d
+PY
+      then
+        uos_report+=" [$uos_case: rc=$uos_dry_rc/$uos_json_rc out=$uos_dry_out json=$uos_json_out]"
+      fi
+      continue
     fi
 
     if [[ $uos_dry_rc -ne 0 || -s "$uos_dir/${uos_case}.dry.err" ]] ||

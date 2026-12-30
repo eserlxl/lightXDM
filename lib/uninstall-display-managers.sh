@@ -10,17 +10,14 @@ load_dm_state_records() {
   dm_state_issue=""
   dm_units=()
   dm_records=()
-  if [[ -L "$DM_STATE_FILE" || ! -e "$DM_STATE_FILE" ]]; then
+  if [[ -L "$DM_STATE_FILE" ]]; then
     return 0
   fi
-  if [[ ! -f "$DM_STATE_FILE" ]]; then
-    if [[ -d "$DM_STATE_FILE" ]]; then
-      dm_state_issue="$DM_STATE_FILE is a directory; expected a regular display manager state file."
-    else
-      dm_state_issue="$DM_STATE_FILE is not a regular file."
-    fi
+  if dm_state_issue="$(state_file_type_problem "$DM_STATE_FILE")"; then
+    dm_state_issue+="."
     return 1
   fi
+  [[ -e "$DM_STATE_FILE" ]] || return 0
   if [[ ! -r "$DM_STATE_FILE" ]]; then
     dm_state_issue="Cannot read $DM_STATE_FILE."
     return 1

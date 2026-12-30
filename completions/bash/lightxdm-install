@@ -255,7 +255,7 @@ _lightxdm_complete() {
   if (( is_user_opt || is_user_pos )); then
     # Mirror autologin_account_problem (lib/common.sh), change_autologin's name check
     # (enable-autologin.sh), and set_machine_owner (lib/owner.sh): keep only accounts with a
-    # numeric non-zero UID, and for the <username> positional and --preset-user also drop *nologin/*false shells
+    # numeric non-zero UID, and for the <username> positional and --preset-user also drop nologin, false and git-shell
     # and names outside the spelled-out portable charset (--set-owner keeps any name getent resolves).
     local getent_path="" getent_out="" uname="" uid="" ushell=""
     local -A user_seen=()
@@ -267,7 +267,7 @@ _lightxdm_complete() {
         user_seen["$uname"]=1
         [[ "$uid" =~ ^[0-9]+$ && ! "$uid" =~ ^0+$ ]] || continue
         if (( is_user_pos )) &&
-          [[ "$ushell" == *nologin || "$ushell" == *false ||
+          [[ "${ushell##*/}" == @(nologin|false|git-shell) ||
             "$uname" == *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]* ]]; then
           continue
         fi

@@ -389,6 +389,13 @@ dropin_enables_autologin() {
   [[ $enabled -eq 1 ]]
 }
 
+shell_cannot_log_in() {
+  case "${1##*/}" in
+    nologin | false | git-shell) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # Check whether passwd account $1 can be used for TTY1 autologin.
 # Return 0 when valid (writing its numeric UID to $3 if given), 1 when the account cannot be used
 # (writing the problem phrase to $2), or 2 when getent failed for another reason (writing a Note
@@ -426,7 +433,7 @@ autologin_account_problem() {
     return 1
   fi
 
-  if [[ "$_aap_shell" == *nologin || "$_aap_shell" == *false ]]; then
+  if shell_cannot_log_in "$_aap_shell"; then
     printf -v "$_aap_out_var" "has non-interactive shell '%s'" "$_aap_shell"
     return 1
   fi
@@ -600,6 +607,19 @@ pacnew_rollback_prev_copies() {
       printf '%s\n' "$path"
     fi
   done
+}
+
+# Print the visible type error for a state file whose links are checked separately.
+state_file_type_problem() {
+  local file="$1" dir
+  dir="$(dirname -- "$file")"
+  if [[ -e "$dir" && ! -d "$dir" ]]; then
+    printf '%s is not a directory\n' "$dir"
+  elif [[ ! -L "$file" && -e "$file" && ! -f "$file" ]]; then
+    printf '%s is not a regular file\n' "$file"
+  else
+    return 1
+  fi
 }
 
 # Publish a complete edit or restore a backup at LOGIN_FILE. The installer passes sudo for

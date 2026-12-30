@@ -197,7 +197,8 @@ onb_pacman_db="$onb_case/pacman_db"
 mkdir -p "$onb_case/bin" "$onb_case/home/.local/state/lightxdm" "$onb_case/dm" "$onb_pacman_db/sync" \
   "$onb_case/sess/usr/share/wayland-sessions" "$onb_case/sess/usr/share/xsessions" "$onb_case/sess/usr/bin"
 touch "$onb_pacman_db/sync/core.db"
-for onb_tool in cut dirname grep readlink stat date find uname; do
+write_stock_login "$onb_case/login"
+for onb_tool in awk cat cut dirname grep readlink stat date find uname; do
   onb_path="$(command -p -v "$onb_tool")"
   ln -s "$onb_path" "$onb_case/bin/$onb_tool"
 done

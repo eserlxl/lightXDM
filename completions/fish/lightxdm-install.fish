@@ -282,7 +282,7 @@ function __lightxdm_complete
             string match -rq -- '^[0-9]+$' "$fields[3]"; and not string match -rq -- '^0+$' "$fields[3]"
             or continue
             if test $is_user_pos -eq 1
-                string match -rq -- '(nologin|false)$' "$fields[7]"
+                string match -rq -- '(^|/)(nologin|false|git-shell)$' "$fields[7]"
                 and continue
                 string match -rq -- '^[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]+$' "$fields[1]"
                 or continue

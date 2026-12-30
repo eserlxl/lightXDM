@@ -39,6 +39,26 @@ if [[ $pf_rc -ne 0 || "$pf_unknown" != *"Preflight: PASS"* || "$pf_unknown" != *
   preflight_report+=" [bash/unknown rc=$pf_rc out=$pf_unknown]"
 fi
 
+# A readable PAM login with no independent auth, or an absent login file, blocks the default install.
+for pf_pam_case in missing no-auth; do
+  pf_pam_file="$preflight_dir/login-$pf_pam_case"
+  pf_pam_detail="$pf_pam_file is missing"
+  if [[ "$pf_pam_case" == no-auth ]]; then
+    printf 'session include system-local-login\n' >"$pf_pam_file"
+    pf_pam_detail="$pf_pam_file is missing an active authentication rule"
+  fi
+  pf_rc=0
+  pf_pam_out="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
+    "${preflight_env[@]}" LOGIN_FILE="$pf_pam_file" \
+    "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)" || pf_rc=$?
+  if [[ $pf_rc -eq 1 && "$pf_pam_out" == *"PAM login: FAIL ($pf_pam_detail (installation would stop))"* &&
+    "$pf_pam_out" == *"Preflight: FAIL (1 blocker(s)"* && "$pf_pam_out" != *"Next step:"* && ! -s "$preflight_log" ]]; then
+    pass "preflight blocks the default install for PAM login ($pf_pam_case)"
+  else
+    fail "preflight PAM login ($pf_pam_case, rc=$pf_rc, out=$pf_pam_out)"
+  fi
+done
+
 for pf_shell in zsh fish; do
   pf_rc=0
   pf_unknown="$(env -i HOME="$preflight_home" USER=testuser PATH="$preflight_bin" \
@@ -287,7 +307,7 @@ rm -rf -- "$preflight_dm_dir/display-manager.service" "$preflight_dm_dir/cage.se
 
 preflight_no_sudo="$preflight_dir/no_sudo_bin"
 mkdir -p "$preflight_no_sudo"
-for b in bash cut dirname grep readlink stat date find uname id getent pacman systemctl locale; do
+for b in awk bash cat cut dirname grep readlink stat date find uname id getent pacman systemctl locale; do
   ln -sf "$preflight_bin/$b" "$preflight_no_sudo/$b"
 done
 set +e
@@ -304,7 +324,7 @@ fi
 
 preflight_no_pacman="$preflight_dir/no_pacman_bin"
 mkdir -p "$preflight_no_pacman"
-for b in bash cut dirname grep readlink stat date find uname id getent sudo systemctl locale; do
+for b in awk bash cat cut dirname grep readlink stat date find uname id getent sudo systemctl locale; do
   ln -sf "$preflight_bin/$b" "$preflight_no_pacman/$b"
 done
 set +e
@@ -595,7 +615,7 @@ fi
 
 preflight_homed_bin="$preflight_dir/homed_bin"
 mkdir -p "$preflight_homed_bin"
-for b in bash cut dirname grep readlink stat date find uname id getent sudo pacman systemctl; do
+for b in awk bash cat cut dirname grep readlink stat date find uname id getent sudo pacman systemctl; do
   ln -sf "$preflight_bin/$b" "$preflight_homed_bin/$b"
 done
 cat >"$preflight_homed_bin/homectl" <<'EOF'
@@ -2301,7 +2321,7 @@ fi
 preflight_kmod_dir="$preflight_dir/kmod_fixtures"
 preflight_kmod_bin="$preflight_kmod_dir/bin"
 mkdir -p "$preflight_kmod_bin" "$preflight_kmod_dir/present/6.12.1-arch1-1" "$preflight_kmod_dir/updated/6.12.2-arch1-1" "$preflight_kmod_dir/empty"
-for b in bash cut dirname grep readlink stat date find id getent sudo pacman systemctl locale; do
+for b in awk bash cat cut dirname grep readlink stat date find id getent sudo pacman systemctl locale; do
   ln -sf "$preflight_bin/$b" "$preflight_kmod_bin/$b"
 done
 cat >"$preflight_kmod_bin/uname" <<'EOF'
@@ -2962,6 +2982,8 @@ printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser -
 printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I \$TERM\n" >"$pf_auto_dropin_foreign/autologin.conf"
 printf "[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I \$TERM\nExecStart=-/usr/bin/agetty --noclear %%I \$TERM\n" >"$pf_auto_dropin_reset/autologin.conf"
 
+# A foreign keyring rule keeps the ordinary fixture distinct from login_removed below.
+printf 'auth optional pam_gnome_keyring.so only_if=fixture\n' >>"$preflight_dir/login"
 pf_auto_ok=1
 pf_auto_report=""
 set +e
@@ -3089,12 +3111,52 @@ else
   fail "install.sh --preflight autologin drop-in check:$pf_auto_report"
 fi
 
+# The owner's install can add the missing X11 packages. A home-only install needs them first.
+pf_second_x11_case() (
+  local owner="$preflight_dir/x11-owner" bin="$preflight_dir/second-x11-bin" stage out rc want
+  mkdir -p "$bin"
+  cp -a "$preflight_bin/." "$bin/"
+  rm -f "$bin/startx" "$bin/X" "$bin/Xorg"
+  printf '%s\n' "$((EUID + 1))" >"$owner"
+  for stage in startx server ready; do
+    case "$stage" in
+      startx) want="Missing command: startx" ;;
+      server) ln -s "$bin/bash" "$bin/startx"; want="X server not found" ;;
+      ready) ln -s "$bin/bash" "$bin/Xorg"; want="" ;;
+    esac
+    rc=0
+    out="$(env -i HOME="$pf_auto_home_plain" USER=testuser PATH="$bin" \
+      PREFLIGHT_PKG=xfce4-session "${preflight_env[@]}" MACHINE_OWNER_FILE="$owner" \
+      "$preflight_bash" "$REPO_ROOT/install.sh" --preflight 2>&1)" || rc=$?
+    if [[ -n "$want" ]]; then
+      [[ $rc -eq 1 && "$out" == *"X11: FAIL ($want"* && "$out" != *"Next step:"* ]] || {
+        printf '%s: rc=%s\n%s\n' "$stage" "$rc" "$out"
+        return 1
+      }
+    else
+      [[ $rc -eq 0 && "$out" == *"Next step:"*"--dry-run --de xfce"* ]] || {
+        printf '%s: rc=%s\n%s\n' "$stage" "$rc" "$out"
+        return 1
+      }
+    fi
+  done
+)
+if pf_x11_out="$(pf_second_x11_case 2>&1)"; then
+  pass "preflight checks startx and the X server before suggesting a home-only X11 install"
+else
+  fail "preflight home-only X11 install ($pf_x11_out)"
+fi
+
 # A second account cannot change the owner's autologin: the row is information and names no command.
 pf_auto_second_case() (
   local owner="$pf_auto_dir/second-owner-uid" kind dropin want out js rc jrc
   printf '%s\n' "$((EUID + 1))" >"$owner"
   chmod 755 "$pf_auto_dir"
   chmod 644 "$owner"
+  mkdir -p "$pf_auto_home_plain/.local/bin"
+  ln -s "$preflight_bin/bash" "$pf_auto_home_plain/.local/bin/startx"
+  ln -s "$preflight_bin/bash" "$pf_auto_home_plain/.local/bin/Xorg"
+  trap 'rm -rf -- "$pf_auto_home_plain/.local/bin"' EXIT
   for kind in lxdm foreign; do
     dropin="$pf_auto_dir/getty_$kind.d"
     want="enabled"
@@ -3247,6 +3309,8 @@ PY
   assert_dm_match "sddm-first-install" sddm "${sddm_env[@]}" MACHINE_OWNER_FILE="$root/fresh/owner-uid" || return 1
 
   # Secondary accounts and unowned existing installs keep the session match without a handover.
+  cp "$STUB_BIN/"{startx,X} "$preflight_bin/"
+  trap 'rm -f -- "$preflight_bin/"{startx,X}' EXIT
   local owner="$root/owner-uid" record="$root/disabled-display-managers"
   printf '%s\n' "$((EUID + 1))" >"$owner"
   chmod 755 "$root"
