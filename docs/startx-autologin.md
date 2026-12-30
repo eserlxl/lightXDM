@@ -73,7 +73,7 @@ Remove your own desktop start line first. lightXDM adds no block beside your own
 
 If `~/.zshenv` or `/etc/zsh/zshenv` sets `ZDOTDIR`, `--status`, `--doctor` and `--preflight` report it when the variable is missing from the environment. Export it there and log in again so setup finds the right file.
 
-**An install adds the block itself** to the login file of your zsh or fish login shell, and so does `--recover`. They leave alone a file with a start line of your own or incomplete markers, one that you cannot write, one outside `$HOME` and one that is linked or lies below a linked directory. They then say what to do unless your own line starts the desktop. **For a link use the manual snippet below.** `--setup-shell none` with an install leaves the file as it is. `lightxdm-update` renews a block but adds none. To change only the block, use these commands (`lightxdm-install` in the package).
+**An install adds the block itself** to the login file of your zsh or fish login shell, and so does `--recover`. They leave alone a file with a start line of your own or incomplete markers, one that you cannot write, one outside `$HOME` and one that is linked or lies below a linked directory. They then say what to do unless your own line starts the desktop. **For a link use the manual snippet below.** `--setup-shell none` with `--de <id>` or `--install-session <path>` leaves the file as it is. `lightxdm-update` renews a block but adds none. To change only the block, use these commands (`lightxdm-install` in the package).
 
 ```sh
 bash install.sh --setup-shell auto     # or pass zsh / fish explicitly (supports --dry-run and --recover)

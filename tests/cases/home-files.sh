@@ -1366,6 +1366,7 @@ fi
 # A stopped install names the block among the steps that are done.
 reset_setup_shell_fixture
 mkdir -p "$setup_shell_dir/no_pam_bin"
+# shellcheck disable=SC2016  # The stand-in holds literal shell text.
 printf '%s\n' '#!/usr/bin/env bash' '[[ "$*" != *pam.d/login* || ! -e "$HOME/.zprofile" ]] || exit 1' "exec '$setup_shell_bin/sudo' \"\$@\"" \
   >"$setup_shell_dir/no_pam_bin/sudo"
 chmod +x "$setup_shell_dir/no_pam_bin/sudo"
@@ -1398,10 +1399,12 @@ fi
 reset_setup_shell_fixture
 ss_ty_report=""
 mkdir -p "$setup_shell_dir/sddm.conf.d" "$setup_shell_dir/sddm_bin"
+# shellcheck disable=SC2016  # The stand-in holds literal shell text.
 sed -e 's/^    if .*getty@tty1.*/    [[ "${2:-}" != "${FAKE_DM:-}" ]] || { echo enabled; exit 0; }\n&/' \
   -e 's/^  list-unit-files)$/&\n    echo "${FAKE_DM:-} enabled"/' "$setup_shell_bin/systemctl" >"$setup_shell_dir/sddm_bin/systemctl"
 chmod +x "$setup_shell_dir/sddm_bin/systemctl"
-ss_ty_pwless="Note: sddm logs testuser in without a password today, but TTY1 will ask for it. To keep the login without a password, install with: --no-keyring --autologin "
+ss_ty_pwless="Note: sddm logs testuser in without a password today, but TTY1 will ask for it. To keep the login without a password, install with: --no-keyring --autologin (the keyring will not unlock by itself)"
+ss_ty_gpg=", and write --setup-gpg gnome or --setup-gpg kwallet instead of --setup-gpg auto"
 ss_ty_dropped() { printf 'Note: the last install of %s used %s. This command does not, so that saved choice is dropped. To keep it, add: %s' "$1" "$2" "$2"; }
 while IFS='|' read -r ss_ty_user ss_ty_dm ss_ty_saved ss_ty_row ss_ty_want ss_ty_login; do
   reset_setup_shell_fixture
@@ -1419,7 +1422,8 @@ while IFS='|' read -r ss_ty_user ss_ty_dm ss_ty_saved ss_ty_row ss_ty_want ss_ty
   read -r -a ss_ty_args <<<"$ss_ty_row"
   for ss_ty_kind in "--dry-run" ""; do
     # Live, a login change needs the real root, a missing --no-packages the real pacman and Plasma its programs.
-    [[ -n "$ss_ty_kind" || ( "$ss_ty_row" != *login* && "$ss_ty_row" == *--no-packages* && "$ss_ty_row" != *plasma* ) ||
+    # --setup-gpg would reload the real gpg-agent.
+    [[ -n "$ss_ty_kind" || ( "$ss_ty_row" != @(*login*|*gpg*) && "$ss_ty_row" == *--no-packages* && "$ss_ty_row" != *plasma* ) ||
       "$ss_ty_row" == --update* ]] || continue
     ss_ty_rc=0
     ss_ty_live="$(MACHINE_OWNER_FILE="$setup_shell_etc/lightxdm/owner-uid" FAKE_DM="$ss_ty_dm" SDDM_CONF_DIRS="$setup_shell_dir/sddm.conf.d" SDDM_CONF="$setup_shell_dir/no.conf" \
@@ -1428,7 +1432,13 @@ while IFS='|' read -r ss_ty_user ss_ty_dm ss_ty_saved ss_ty_row ss_ty_want ss_ty
     ss_ty_notes="$(grep -E '^=> Note: (sddm logs|the last install)' <<<"$ss_ty_live")" || :
     case "$ss_ty_want" in
       "") [[ $ss_ty_rc -eq 0 && -z "$ss_ty_notes" ]] ;;
-      login) [[ $ss_ty_rc -eq 0 && "$ss_ty_notes" == "=> $ss_ty_pwless"* && "$ss_ty_notes" != *$'\n'* ]] ;;
+      login*)
+        ss_ty_end=""
+        [[ "$ss_ty_want" != *-keyring* ]] || ss_ty_end=", and leave out --keyring kwallet"
+        [[ "$ss_ty_want" != *-gpg ]] || ss_ty_end+="$ss_ty_gpg"
+        [[ $ss_ty_rc -eq 0 && "$ss_ty_notes" == "=> $ss_ty_pwless$ss_ty_end" ]]
+        ;;
+      *-gpg) [[ $ss_ty_rc -eq 0 && "$ss_ty_notes" == "=> $(ss_ty_dropped "${ss_ty_args[1]}" "${ss_ty_want%-gpg}")$ss_ty_gpg" ]] ;;
       *) [[ $ss_ty_rc -eq 0 && "$ss_ty_notes" == "=> $(ss_ty_dropped "${ss_ty_args[1]}" "$ss_ty_want")" ]] ;;
     esac || ss_ty_report+=" [$ss_ty_user|$ss_ty_dm|$ss_ty_saved|$ss_ty_row $ss_ty_kind rc=$ss_ty_rc notes=$ss_ty_notes out=$ss_ty_live]"
   done
@@ -1450,6 +1460,12 @@ other||de=mywm\nno_packages=1\nkeyring=gnome\n|--de mywm --no-packages|
 other||de=plasma\nno_packages=1\nkeyring=kwallet\n|--de plasma --no-packages|
 other||de=xfce\nno_packages=0\nno_keyring=1\n|--de i3 --no-packages|
 other||de=i3\nno_packages=0\nno_keyring=0\n|--de i3 --no-packages|
+testuser|sddm.service||--de i3 --no-packages --setup-gpg auto|login-gpg
+testuser|sddm.service||--de mywm --no-packages --keyring kwallet|login-keyring
+testuser|sddm.service||--de mywm --no-packages --keyring kwallet --setup-gpg auto|login-keyring-gpg
+other||de=i3\nno_packages=1\nno_keyring=1\n|--de i3 --no-packages --setup-gpg auto|--no-keyring-gpg
+other||de=i3\nno_packages=1\nno_keyring=1\n|--de i3 --no-packages --setup-gpg gnome|--no-keyring
+other||de=i3\nno_packages=1\n|--de i3 --setup-gpg auto|--no-packages
 EOF
 if [[ -z "$ss_ty_report" ]]; then
   pass "an install says that a login without a password ends and that a saved choice is dropped, and says nothing otherwise"

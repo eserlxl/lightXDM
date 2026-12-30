@@ -443,8 +443,10 @@ update_dotfile() {
         printf 'Dotfile: %s\n' "$target"
       fi
       [[ $last -eq 0 ]] || save_edited_dotfile_copy "$target" 1
-      remove_pending_dotfile 1 "$target"
-      return
+      # As below, a text that cannot be saved stops the update.
+      save_edited_pending_dotfile 1 "$target" || return
+      [[ ! -e "$new" && ! -L "$new" ]] || printf 'Remove pending update: %s\n' "$new"
+      return 0
     fi
     if [[ $current -eq 0 ]]; then
       [[ ! -e "$absent" && ! -L "$absent" ]] || absent=""

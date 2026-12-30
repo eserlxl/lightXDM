@@ -905,6 +905,17 @@ for upd_want in "update 1" "install 0" "update 1 edited"; do
   [[ "$upd_log" == *"WARNING: could not save your own text in $upd_new;"* && "$(cat "$upd_new" 2>&1)" == '# my merge' ]] ||
     upd_report+=" [unsaved $upd_want: $upd_log]"
 done
+# Neither can a waiting file that cannot be read, and there the preview ends like the update. Root reads every file.
+if [[ $EUID -ne 0 ]]; then
+  cp -- "$REPO_ROOT/dotfiles/.bash_profile" "$upd_home/.bash_profile"
+  chmod 000 "$upd_new"
+  for upd_action in preview update; do
+    upd_rc=0
+    upd_log="$(upd_dotfiles "$upd_action")" || upd_rc=$?
+    [[ $upd_rc -eq 1 && "$upd_log" == *"WARNING: could not save your own text in $upd_new;"* && -s "$upd_new" ]] ||
+      upd_report+=" [$upd_action with an unreadable waiting file: rc=$upd_rc $upd_log]"
+  done
+fi
 rm -f -- "$upd_new"
 # Another desktop's script stands in for an older version: both are only in dotfiles/template-history.sha256. An empty
 # file (/dev/null) has no text to save.

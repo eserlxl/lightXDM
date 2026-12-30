@@ -1881,9 +1881,9 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
   `run_login_mode` (`lib/login-mode.sh`) call it with `set -e` off and would otherwise reach `sudo -v`
   after a failed stderr write (`auth_sudo_write_error_case` in `tests/cases/cli.sh`).
 - **`resolve_install_desktop`** exits `0` when the user quits the menu (`menu_rc` 2) and `1` on EOF, an
-  error or in a preview that would have to ask. It is called bare under `set -e`, before
-  `plan_install_owner` takes the lock and before `sudo`. A desktop that it took without a question is in
-  `found_de`; `install_main` detects again under the lock and stops if the answer is another one.
+  error or in a preview that would have to ask. It is called bare under `set -e`, after every check that
+  can stop the install without a password and before `sudo`. A desktop that it took without a question is
+  in `found_de`; `install_main` detects again under the lock and stops if the answer is another one.
 - **`apply_install`, then `print_install_summary`,** are called bare under `set -e`, so a failing step
   aborts with its own status. `apply_install` arms the `EXIT` trap and disarms it after
   `save_install_choices`.

@@ -4981,6 +4981,21 @@ for menu_way in menu option; do
     menu_ready_report+=" [steps differ: menu=$menu_sway_log, option=$(<"$STUB_LOG")]"
   fi
 done
+# The command of the menu names no desktop, and --keyring is refused without one. The notice comes once.
+for menu_way in menu option; do
+  menu_way_home="$TMP_DIR/menu_sway_$menu_way"
+  printf 'de=sway\nno_packages=1\nkeyring=kwallet\n' >"$menu_way_home/.local/state/lightxdm/install-choices"
+  menu_way_args=(--no-polkit-rule) menu_want=" --de sway --keyring kwallet"
+  [[ "$menu_way" == menu ]] || { menu_way_args+=(--install-session "$menu_sway" --wayland); menu_want=" --keyring kwallet"; }
+  set +e
+  output="$(HOME="$menu_way_home" SESSION_ROOT="$menu_ready_root" STUB_DETECTED_DE=unknown STUB_REAL_PROMPT=1 session_args=x \
+    run_main_with_stubs "$sudo_pw_dir" "${menu_way_args[@]}" <<<2 2>&1)"
+  status=$?
+  set -e
+  [[ $status -eq 0 && "$output"$'\n' == *"Note: the last install of sway used --keyring kwallet. "*" To keep it, add:$menu_want"$'\n'* &&
+    "$(grep -Fc -- '--no-polkit-rule is no longer needed' <<<"$output")" == 1 ]] ||
+    menu_ready_report+=" [$menu_way with a saved keyring: status=$status, output=$output]"
+done
 if [[ -z "$menu_ready_report" ]]; then
   pass "Sway chosen in the desktop menu is installed like --install-session with the options of the command"
 else

@@ -371,7 +371,7 @@ else
   fail "main desktop menu EOF (status=$status, output=$output, log=$log_content)"
 fi
 
-# Case 10a2: the answer in the desktop menu comes before the lock and the password: q leaves neither behind.
+# Case 10a2: the answer in the desktop menu comes before the password: after q nothing is changed.
 quit_owner="$TMP_DIR/quit_owner/owner-uid"
 mkdir -p "${quit_owner%/*}"
 cp "$MACHINE_OWNER_FILE" "$quit_owner"
@@ -386,15 +386,49 @@ for quit_row in "q||0" "quit||0" "10||0" $'99\nq||0' "4|sudo -v|0"; do
   status=$?
   set -e
   if [[ $status -ne ${quit_rc%$'\n'} || "$(grep -Fx 'sudo -v' "$STUB_LOG" || true)" != "$quit_sudo" ||
-    ( -z "$quit_sudo" && ( -e "${quit_owner%/*}/lock" || "$(<"$STUB_LOG")" != detect_de ) ) ||
-    ( -n "$quit_sudo" && ! -e "${quit_owner%/*}/lock" ) ]]; then
-    quit_report+=" [$quit_answer: status=$status, lock=$(ls "${quit_owner%/*}"), log=$(<"$STUB_LOG"), output=$output]"
+    ( -z "$quit_sudo" && "$(<"$STUB_LOG")" != detect_de ) ]]; then
+    quit_report+=" [$quit_answer: status=$status, log=$(<"$STUB_LOG"), output=$output]"
   fi
 done
 if [[ -z "$quit_report" ]]; then
-  pass "main asks for the desktop first: q ends before the lock file and the password, an id goes on to both"
+  pass "main asks for the desktop before the password: q ends there with nothing changed, an id goes on"
 else
-  fail "main desktop menu before the lock and the password:$quit_report"
+  fail "main desktop menu before the password:$quit_report"
+fi
+
+# What stops the install without a password is said before the menu, so that nobody chooses a desktop for nothing.
+quit_report=""
+for quit_row in "check_root||" "check_autologin_account||--no-keyring --autologin" "check_display_manager_unit_file||" \
+  "check_dm_record_handover||" "check_tty1_getty|fresh|" "The requested login change requires|other|--password-login" "none||"; do
+  IFS='|' read -r quit_answer quit_kind quit_args <<<"$quit_row"
+  read -r -a quit_args <<<"$quit_args"
+  : >"$STUB_LOG"
+  rm -f -- "${quit_owner%/*}/lock" "$quit_owner"
+  case "$quit_kind" in
+    fresh) ;;
+    other) printf '%s\n' "$(($(<"$MACHINE_OWNER_FILE") + 1))" >"$quit_owner" ;;
+    *) cp "$MACHINE_OWNER_FILE" "$quit_owner" ;;
+  esac
+  set +e
+  output="$(
+    exec 2>&1 </dev/null
+    export MACHINE_OWNER_FILE="$quit_owner" STUB_DETECTED_DE=unknown STUB_REAL_TTY1_CHECK=1
+    [[ "$quit_answer" != check_* ]] || eval "$quit_answer() { echo '$quit_answer stops'; exit 1; }"
+    # shellcheck disable=SC2317,SC2329  # overrides are called indirectly through main
+    machine_login_is_fresh() { return 0; }
+    run_main_with_stubs "$sudo_pw_dir" "${quit_args[@]}"
+  )"
+  status=$?
+  set -e
+  case "$quit_answer" in
+    none) [[ $status -eq 1 && "$(<"$STUB_LOG")" == $'detect_de\nprompt_de_selection' ]] ;;
+    *) [[ $status -eq 1 && "$output" == *"$quit_answer "* && -z "$(<"$STUB_LOG")" ]] ;;
+  esac || quit_report+=" [$quit_row: status=$status, log=$(<"$STUB_LOG"), output=$output]"
+done
+if [[ -z "$quit_report" ]]; then
+  pass "main says what stops the install before it asks for the desktop"
+else
+  fail "main with a blocker and no --de:$quit_report"
 fi
 
 # Case 10a3: a desktop that was taken without a question is detected again under the lock
@@ -3001,16 +3035,25 @@ if [[ $can_unshare -eq 0 ]]; then
   skip "main rejects running as root via check_root (unshare -r unavailable)"
 else
   : >"$STUB_LOG"
-  set +e
-  output="$(unshare -r bash "$REPO_ROOT/install.sh" 2>&1)"
-  status=$?
-  set -e
-  log_content="$(cat "$STUB_LOG")"
-  if [[ $status -eq 1 && "$output" == *"Do not run this script as root. Please run as a regular user."* && -z "$log_content" &&
-    "$output" != *"Install stopped during"* ]]; then
-    pass "main rejects running as root via check_root"
+  root_run_dir="$TMP_DIR/root_run"
+  root_run_report=""
+  mkdir -p "$root_run_dir"
+  for root_run_args in "" "--de i3"; do
+    read -r -a root_run_args <<<"$root_run_args"
+    printf '1000\n' >"$root_run_dir/owner-uid"
+    set +e
+    output="$(MACHINE_OWNER_FILE="$root_run_dir/owner-uid" unshare -r bash "$REPO_ROOT/install.sh" "${root_run_args[@]}" 2>&1)"
+    status=$?
+    set -e
+    # A lock file of root would keep the owner out.
+    [[ $status -eq 1 && "$output" == *"Do not run this script as root. Please run as a regular user."* && ! -s "$STUB_LOG" &&
+      "$output" != *"Install stopped during"* && ! -e "$root_run_dir/lock" ]] ||
+      root_run_report+=" [${root_run_args[*]}: status=$status, lock=$(ls "$root_run_dir"), log=$(<"$STUB_LOG"), output=$output]"
+  done
+  if [[ -z "$root_run_report" ]]; then
+    pass "main rejects running as root via check_root, before it touches the owner's lock"
   else
-    fail "main root check (status=$status, output=$output, log=$log_content)"
+    fail "main root check:$root_run_report"
   fi
 fi
 

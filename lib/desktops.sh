@@ -311,7 +311,7 @@ keep_x_server() {
 
 # Print what install_packages would install, for a preview
 preview_packages() {
-  local pkg_output pkg pkgs=() todo=() listed=() group=() installed
+  local pkg_output pkg pkgs=() todo=() listed=() members=() installed
   pkg_output="$(list_packages "$@")" || return 1
   mapfile -t pkgs <<<"$pkg_output"
   if ! missing_packages todo "${pkgs[@]}"; then
@@ -324,9 +324,9 @@ preview_packages() {
   # pacman calls a group missing even when all its members are there.
   for pkg in "${listed[@]}"; do
     if [[ " ${todo[*]} " != *" $pkg "* ]]; then
-      group=("$pkg")
-      resolve_package_groups group
-      [[ ${#group[@]} -gt 0 ]] || installed=$((installed + 1))
+      members=("$pkg")
+      resolve_package_groups members
+      [[ ${#members[@]} -gt 0 ]] || installed=$((installed + 1))
     fi
   done
   if [[ ${#todo[@]} -eq 0 ]]; then

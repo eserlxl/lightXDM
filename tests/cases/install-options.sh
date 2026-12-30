@@ -1347,11 +1347,26 @@ for old_hook_shell in zsh fish; do
         printf '%s\n' "$SHELL_HOOK_BEGIN" 'exec startx' ${old_hook_end:+"$old_hook_end"} >"$old_hook_home/$old_hook_file"
         old_hook_note="run: $CMD_INSTALL --setup-shell $old_hook_shell"
         [[ -n "$old_hook_end" ]] || old_hook_note="remove the start block there, then $old_hook_note"
-        if ! old_hook_out="$(old_hook_run --crash-window 60 --dry-run)" ||
+        # The name of a variable of the program in the environment changes nothing.
+        if ! old_hook_out="$(preview_setup_shell="$old_hook_shell" old_hook_run --crash-window 60 --dry-run)" ||
           [[ "$old_hook_out" != *"To get the current start block, $old_hook_note"* ]]; then
           old_hook_report+=" [$old_hook_shell old managed block, end '$old_hook_end': $old_hook_out]"
         fi
       done
+      # An install renews the block first, so neither its preview nor the run says that the file lacks the setting.
+      for old_hook_row in "--dry-run --setup-shell none|note" "--dry-run|would update managed block in" "|Updated lightXDM shell hook"; do
+        read -r -a old_hook_args <<<"${old_hook_row%%|*}"
+        old_hook_rc=0
+        old_hook_out="$(HOME="$old_hook_home" USER=testuser run_main_with_stubs "$old_hook_stub:$sudo_pw_dir" --no-packages --de i3 \
+          --crash-window 60 "${old_hook_args[@]}" 2>&1)" || old_hook_rc=$?
+        if [[ "$old_hook_row" == *"|note" ]]; then
+          [[ "$old_hook_out" == *"does not read ~/.config/lightxdm/crash-window yet"* ]] || old_hook_rc="no note"
+        else
+          [[ "$old_hook_out" == *"${old_hook_row#*|}"* && "$old_hook_out" != *"does not read"* ]] || old_hook_rc="note"
+        fi
+        [[ "$old_hook_rc" == 0 ]] || old_hook_report+=" [$old_hook_shell old managed block, install $old_hook_row: rc=$old_hook_rc out=$old_hook_out]"
+      done
+      rm -f -- "$old_hook_home/.config/lightxdm/crash-window"
       old_hook_run --setup-shell "$old_hook_shell" >/dev/null || old_hook_report+=" [$old_hook_shell --setup-shell failed]"
     else
       cp -- "$old_hook_home/blocks/$old_hook_shell.$old_hook_case" "$old_hook_home/$old_hook_file"
@@ -1391,6 +1406,14 @@ for old_hook_shell in zsh fish; do
       [[ "$old_hook_rc" == 0 ]] || old_hook_report+=" [$old_hook_shell $old_hook_case --setup-shell $old_hook_preview: rc=$old_hook_rc out=$old_hook_out]"
     done
     cp -- "$old_hook_home/blocks/before" "$old_hook_home/$old_hook_file"
+    # An install leaves a start of the user's own alone, so its preview keeps the note.
+    if [[ "$old_hook_case" == @(guide|own) ]]; then
+      old_hook_rc=0
+      old_hook_out="$(HOME="$old_hook_home" USER=testuser run_main_with_stubs "$old_hook_stub:$sudo_pw_dir" --no-packages --de i3 \
+        --crash-window 60 --setup-shell "$old_hook_shell" --dry-run 2>&1)" || old_hook_rc=$?
+      [[ $old_hook_rc -eq 0 && "$old_hook_out" == *"Note: ~/$old_hook_file does not read ~/.config/lightxdm/crash-window yet"* ]] ||
+        old_hook_report+=" [$old_hook_shell $old_hook_case install preview: rc=$old_hook_rc out=$old_hook_out]"
+    fi
     old_hook_rc=0
     old_hook_out="$(HOME="$old_hook_home" USER=testuser run_main_with_stubs "$old_hook_stub:$sudo_pw_dir" --no-packages --de i3 2>&1)" || old_hook_rc=$?
     old_hook_got=neither

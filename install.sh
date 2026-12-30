@@ -657,8 +657,9 @@ check_session_journal_path() {
 }
 
 # Succeed with a note when the login file that starts the desktop never reads ~/.config/lightxdm/$1: a ~/.bash_profile of
-# v1.1.0, the zsh or fish block of its guide, or a start of the user's own. With $2=1 (a preview) a ~/.bash_profile gets
-# no note: the previewed install may replace that file.
+# v1.1.0, the zsh or fish block of its guide, or a start of the user's own. With $2=1 (a preview) a file gets no note when
+# the previewed install writes it: a ~/.bash_profile, and a managed zsh or fish block that install_main's preview_setup_shell
+# names. That option leaves a start block of the user's own alone.
 login_file_lacks_setting() {
   local install_cmd remedy preview="${2:-0}"
   local SHELL_HOOK_STATUS_LOGIN_SHELL="" SHELL_HOOK_STATUS_KIND="" SHELL_HOOK_STATUS_PATH=""
@@ -667,9 +668,10 @@ login_file_lacks_setting() {
   if [[ ! -f "$SHELL_HOOK_STATUS_PATH" || ! -r "$SHELL_HOOK_STATUS_PATH" ]] || grep -Fq -- "$1" "$SHELL_HOOK_STATUS_PATH"; then
     return 1
   fi
+  [[ $preview -eq 0 || "$SHELL_HOOK_STATUS_KIND" != bash &&
+    "$SHELL_HOOK_STATUS_KIND $SHELL_HOOK_STATUS_STATE" != "$preview_setup_shell managed" ]] || return 1
   install_cmd="$(script_cmd install.sh)"
   if [[ "$SHELL_HOOK_STATUS_KIND" == bash ]]; then
-    [[ $preview -eq 0 ]] || return 1
     remedy="run: $(script_cmd install.sh --update) (if you edited the profile, use $install_cmd --dotfile-updates interactive to review and adopt only ~/.bash_profile, skipping other files; without saved install choices, run instead: $install_cmd --recover --de <id>; <id> is the installed desktop)."
     [[ ! -L "$SHELL_HOOK_STATUS_PATH" ]] ||
       remedy="compare and merge $SCRIPT_DIR/dotfiles/.bash_profile by hand, then choose keep for any pending update in $install_cmd --dotfile-updates interactive."
@@ -816,6 +818,7 @@ apply_home_settings() {
 
 main() {
   local install_uid="" shared_login=1 claim_owner=0 claim_pending=0 owner_lock_fd="" sudo_ready=0 rc
+  local session_args=()
   install_main "$@"
   rc=$?
   [[ -z "$owner_lock_fd" ]] || exec {owner_lock_fd}<&-
@@ -1599,17 +1602,20 @@ note_login_shell_start() {
 # Say what this install changes without a question: the end of a login without a password, and a saved choice that the
 # command leaves out. Reads install_main's and main's locals through dynamic scope.
 note_unasked_changes() {
-  local dm dm_user="" dropped=""
+  local dm dm_user="" dropped="" add="" with=""
   local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
   # An update repeats the saved choices and leaves an enabled display manager alone.
   [[ "${UPDATE_RUN:-0}" != 1 ]] || return 0
+  # Both are refused beside --no-keyring.
+  [[ -z "$keyring" ]] || with=", and leave out --keyring $keyring"
+  [[ "$setup_gpg" != auto ]] || with+=", and write --setup-gpg gnome or --setup-gpg kwallet instead of --setup-gpg auto"
   if [[ $shared_login -eq 1 && -z "$install_login" ]]; then
     for dm in "${DM_LIST[@]}"; do
       dm_autologin_user "$dm" dm_user && [[ "$dm_user" == "$real_user" ]] || continue
       grep -Fxq -- "$dm" <<<"$(detect_enabled_dms)" || continue
       # lightXDM's own autologin stays on, so TTY1 asks for nothing.
       check_active_autologin_dropin >/dev/null ||
-        log "Note: $dm logs $real_user in without a password today, but TTY1 will ask for it. To keep the login without a password, install with: --no-keyring --autologin (the keyring will not unlock by itself)"
+        log "Note: $dm logs $real_user in without a password today, but TTY1 will ask for it. To keep the login without a password, install with: --no-keyring --autologin (the keyring will not unlock by itself)$with"
       break
     done
   fi
@@ -1621,10 +1627,13 @@ note_unasked_changes() {
     elif [[ "$SAVED_CHOICES_KEYRING" == kwallet ]] && ! is_builtin_de_id "$de"; then
       # A custom desktop gets GNOME Keyring without the option.
       dropped+=" --keyring kwallet"
+      # Without --de the option is refused, and the desktop came from the menu.
+      [[ ${#session_args[@]} -eq 0 ]] || add=" --de $de"
     fi
   fi
+  [[ "$dropped" == *--no-keyring* ]] || with=""
   [[ -z "$dropped" ]] ||
-    log "Note: the last install of $de used$dropped. This command does not, so that saved choice is dropped. To keep it, add:$dropped"
+    log "Note: the last install of $de used$dropped. This command does not, so that saved choice is dropped. To keep it, add:$add$dropped$with"
 }
 
 # Run the live installation steps and own the EXIT trap lifecycle, reading and writing
@@ -2146,7 +2155,8 @@ run_install_mode() {
     refuse_options "--non-interactive requires --de <id>"
   fi
 
-  if [[ $no_polkit_rule -eq 1 ]]; then
+  # A session chosen from the menu passes here a second time.
+  if [[ $no_polkit_rule -eq 1 && ${#session_args[@]} -eq 0 ]]; then
     log "--no-polkit-rule is no longer needed: lightXDM does not install a Polkit rule."
   fi
 
@@ -2275,7 +2285,7 @@ install_main() {
   local json_output=0
   local list_sessions=0
   local shell_snippet=""
-  local setup_shell=""
+  local setup_shell="" preview_setup_shell=""
   local setup_gpg=""
   local gpg_ssh=0
   local gpg_replace_pinentry=0
@@ -2458,18 +2468,8 @@ install_main() {
     validate_setup_gpg gpg_edit "$setup_gpg" "$dry_run" "$gpg_ssh" "$de" "$keyring" "$gpg_replace_pinentry" || return 1
   fi
   check_home_settings "$dry_run" || return 1
-  # Before the lock and sudo, so that a person who quits has typed no password. Nothing here decides about files.
-  local found_de=""
-  if [[ $de_specified -eq 0 ]]; then
-    [[ $EUID -ne 0 || $dry_run -eq 1 ]] || check_root
-    resolve_install_desktop
-    if [[ "$de" == --install-session* ]]; then
-      local -a session_args=()
-      mapfile -t session_args <<<"$de"
-      install_main "$@" "${session_args[@]}"
-      return
-    fi
-  fi
+  # Root would take the owner's lock, or create a lock file that the owner cannot open.
+  [[ $EUID -ne 0 || $dry_run -eq 1 ]] || check_root
   plan_install_owner "$((pam_only == 0))" "$dry_run" || return 1
   local real_user="$DESKTOP_USER"
   if [[ $shared_login -eq 0 && $claim_pending -eq 0 && ( $pam_only -eq 1 || -n "$install_login" ) ]]; then
@@ -2494,7 +2494,9 @@ install_main() {
     setup_shell="$(missing_hook_option)"
     setup_shell="${setup_shell##* }"
   fi
+  local found_de=""
   if [[ $dry_run -eq 1 ]]; then
+    [[ $de_specified -eq 1 ]] || resolve_install_desktop
     if [[ $pam_only -eq 1 ]]; then
       local pam_only_keyring="$keyring"
       if [[ $no_keyring -eq 0 && -z "$pam_only_keyring" ]]; then
@@ -2533,7 +2535,7 @@ install_main() {
       preview_install "$de" "$no_packages" "$no_keyring" "$install_login" "$keyring" "$real_user" || return $?
     fi
     note_unasked_changes
-    local preview_setup_shell="" preview_template="$install_session_dest"
+    local preview_template="$install_session_dest"
     if [[ -n "$setup_shell" ]]; then
       apply_shell_hook "$setup_shell" 1 || return $?
       preview_setup_shell="$(resolve_setup_shell "$setup_shell")" || return 1
@@ -2565,6 +2567,16 @@ install_main() {
   if [[ $claim_pending -eq 1 && $pam_only -eq 0 ]]; then
     check_tty1_getty "${UPDATE_RUN:-0}" || exit 1
     tty1_getty_checked=1
+  fi
+  # After everything that can stop the install without a password, and before the password: nobody answers for nothing.
+  if [[ $de_specified -eq 0 ]]; then
+    [[ $shared_login -eq 0 && $claim_pending -eq 0 ]] || check_root
+    resolve_install_desktop
+    if [[ "$de" == --install-session* ]]; then
+      mapfile -t session_args <<<"$de"
+      install_main "$@" "${session_args[@]}"
+      return
+    fi
   fi
   claim_install_owner || return 1
   if [[ $shared_login -eq 0 && ( $pam_only -eq 1 || -n "$install_login" ) ]]; then
