@@ -357,6 +357,20 @@ class RunTests(unittest.TestCase):
             m.validate(self.work, self.settings)
         self.assertEqual(output.getvalue().count("| 1280 × 800 | 98.000 | 100.000 | — | — | 400.000 |"), 4)
 
+    def test_failed_revalidation(self):
+        marker = self.work / "validation/settings.json"
+        marker.parent.mkdir()
+        m.write_json(marker, self.settings)
+
+        def record(work, settings, result, shots):
+            result.update(state="failed" if result["configuration"] == "tty1" else "ok", reason="")
+            return {}
+
+        with mock.patch.object(m, "attempt", side_effect=record), mock.patch("sys.stdout", io.StringIO()), \
+                self.assertRaisesRegex(RuntimeError, "validation failed"):
+            m.validate(self.work, self.settings)
+        self.assertFalse(marker.exists())
+
     def test_seed(self):
         rows = []
         for number, names in enumerate([["lightxdm", "sddm", "ly", "tty1"],
@@ -378,6 +392,13 @@ class RunTests(unittest.TestCase):
         self.assertEqual(m.next_slot(rows, 1, 37), (2, 2, "ly"))
         rows.append(row((2, 2, "ly")))
         self.assertIsNone(m.next_slot(rows, 1, 37))
+
+        # SDDM used both attempts without completing a login.
+        (self.work / "validation").mkdir()
+        m.write_json(self.work / "validation/settings.json", self.settings)
+        m.write_csv(self.csv, rows)
+        with mock.patch.object(m, "attempt"), self.assertRaisesRegex(RuntimeError, "attempt limit"):
+            m.run(self.work, self.settings, self.args)
 
     def test_validation_gate(self):
         with self.assertRaisesRegex(RuntimeError, "validate"):
@@ -435,12 +456,16 @@ class RunTests(unittest.TestCase):
 
         with mock.patch.object(m, "machine"), mock.patch.object(m, "login", side_effect=login), \
                 mock.patch.object(m.os, "getloadavg", return_value=(1,)), mock.patch("sys.stderr", io.StringIO()), \
-                mock.patch.object(Path, "write_text", autospec=True, side_effect=KeyboardInterrupt) as write:
-            with self.assertRaises(KeyboardInterrupt):
-                m.run(self.work, self.settings, self.args)
-        self.assertEqual(write.call_args.args[0], self.work / "raw/1-1-lightxdm.tmp")
-        saved, = m.read_csv(self.csv)
-        self.assertEqual((saved["state"], saved["reason"], saved["start_ms"]), ("failed", "interrupted", None))
+                mock.patch.object(Path, "write_text", autospec=True) as write:
+            for error in (KeyboardInterrupt, OSError):
+                write.side_effect = error
+                with self.subTest(error=error):
+                    with self.assertRaises(error):
+                        m.run(self.work, self.settings, self.args)
+                    self.assertEqual(write.call_args.args[0], self.work / "raw/1-1-lightxdm.tmp")
+                    saved, = m.read_csv(self.csv)
+                    self.assertEqual((saved["state"], saved["reason"], saved["start_ms"]), ("failed", "interrupted", None))
+                    self.csv.unlink()
 
     def test_recorder_deadline(self):
         killed, timer = threading.Event(), threading.Timer
@@ -461,6 +486,16 @@ class RunTests(unittest.TestCase):
                 m.login(qmp, "sddm", dict(SETTINGS, settle_s=1, limit_s=2), {})
             qmp.type.assert_called_once()
             deadline.assert_called_once_with(64, recorder.kill)
+
+    def test_incomplete_recorder(self):
+        with mock.patch.object(m, "check_prompt"), mock.patch.object(m.vm, "ssh_command"), \
+                mock.patch.object(m.subprocess, "Popen") as popen, mock.patch("threading.Timer"):
+            recorder = popen.return_value.__enter__.return_value
+            for status, sample_lines in ((0, []), (1, ['{"desktop": {}}'])):
+                recorder.stdout = sample_lines
+                recorder.wait.return_value = status
+                with self.subTest(status=status), self.assertRaisesRegex(RuntimeError, "recorder"):
+                    m.login(mock.Mock(), "sddm", dict(SETTINGS, settle_s=1), {})
 
     def test_validation_exchange(self):
         expected = {"tty1": ["tester\n", "lightxdm-test\n", "startx\n"],
@@ -511,11 +546,11 @@ class RunTests(unittest.TestCase):
         self.assertIn("round,position,configuration,state,reason,start_ms,password_ms,xfce_ms,", self.csv.read_text())
 
     def test_login_shell(self):
-        data = dict(used_kib=4096, processes=[[393, "bash", 1815], [409, "startx", 1095]])
+        data = dict(used_kib=4096, processes=[[393, "bash", 1815], [409, "startx", 1095], [410, "xinit", 256]])
         for config in ("tty1", "lightxdm"):
             with self.subTest(config=config):
                 values = m.memory_values(data, m.OWN[config], m.X_SERVER)
-                self.assertEqual(values["login_mib"] * 1024, 2910)
+                self.assertEqual(values["login_mib"] * 1024, 3166)
 
     def test_memory(self):
         (self.work / "meminfo").write_text("MemTotal: 8192 kB\nMemAvailable: 1024 kB\n")

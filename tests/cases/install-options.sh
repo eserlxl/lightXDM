@@ -299,6 +299,14 @@ for syntax_session_type in x11 wayland; do
     fail "--dry-run malformed $syntax_session_type template (status=$status, output=$output, log=$(cat "$STUB_LOG"))"
   fi
 
+  printf 'if true; then' >"$syntax_template"
+  if ! output="$(check_template_syntax "$syntax_template" 2>&1)" &&
+    [[ "$output" == *"Invalid Bash syntax in $syntax_template:"* ]]; then
+    pass "check_template_syntax checks a one-line $syntax_session_type template without a final newline"
+  else
+    fail "unterminated one-line $syntax_session_type template ($output)"
+  fi
+
   # Other interpreters skip Bash parsing even with the same malformed body.
   printf '%s\n' '#!/bin/dash' "$syntax_template_body" >"$syntax_template"
   set +e
@@ -310,6 +318,13 @@ for syntax_session_type in x11 wayland; do
     pass "check_template_syntax skips Bash parsing for a non-Bash $syntax_session_type template"
   else
     fail "non-Bash $syntax_session_type template (status=$status, output=$output)"
+  fi
+
+  printf '\177ELF\0if true; then\n' >"$syntax_template"
+  if output="$(check_template_syntax "$syntax_template" 2>&1)" && [[ -z "$output" ]]; then
+    pass "check_template_syntax skips a binary $syntax_session_type launcher"
+  else
+    fail "binary $syntax_session_type launcher ($output)"
   fi
 
   # A valid Bash template also stays unexecuted during preflight.
@@ -328,16 +343,17 @@ for syntax_session_type in x11 wayland; do
 
   # Extended globs are valid once the template enables them, so parsing must not reject them; sh has none before.
   syntax_results=""
-  for syntax_case in '#!/bin/bash|shopt -s extglob' '#!/bin/sh|shopt -s extglob' '#!/bin/sh|:'; do
+  for syntax_case in '#!/bin/bash|shopt -s extglob' '#!/bin/sh|shopt -s extglob' '|shopt -s extglob' '#!/bin/sh|:'; do
+    syntax_shebang="${syntax_case%%|*}"
     # shellcheck disable=SC2016  # expand inside the child shell
-    printf '%s\n' "${syntax_case%%|*}" 'printf executed > "$HOME/template-executed"' "${syntax_case#*|}" \
+    printf '%s\n' ${syntax_shebang:+"$syntax_shebang"} 'printf executed > "$HOME/template-executed"' "${syntax_case#*|}" \
       'case "$XDG_SESSION_TYPE" in @(x11|wayland)) : ;; esac' 'exec dwm' >"$syntax_template"
     status=0
     # shellcheck disable=SC2016  # expand inside the child shell
     output="$(HOME="$syntax_home" bash -c 'source "$1/install.sh"; check_template_syntax "$2"' bash "$REPO_ROOT" "$syntax_template" 2>&1)" || status=$?
     syntax_results+="$status ${output%%:*};"
   done
-  if [[ "$syntax_results" == "0 ;0 ;1 => Invalid sh syntax in $syntax_template;" && ! -e "$syntax_home/template-executed" ]]; then
+  if [[ "$syntax_results" == "0 ;0 ;0 ;1 => Invalid sh syntax in $syntax_template;" && ! -e "$syntax_home/template-executed" ]]; then
     pass "check_template_syntax accepts a valid $syntax_session_type template that uses extended globs"
   else
     fail "extglob $syntax_session_type template ($syntax_results)"
@@ -1236,7 +1252,7 @@ fi
 ln -sf v110 "$old_block_home/.bash_profile"
 cp "$old_block_home/current" "$old_block_home/.bash_profile.lightxdm-new"
 if old_block_out="$(run_hook_upd_with_stubs "$bash_stub_dir:$sudo_pw_dir" "$old_block_home" --update 2>&1)" &&
-  [[ "$old_block_out" == *"${old_block_note}autostart-delay yet"*"merge"*"keep"*"--dotfile-updates interactive"* &&
+  [[ "$old_block_out" == *"${old_block_note}autostart-delay yet"*"merge $REPO_ROOT/dotfiles/.bash_profile"*"keep"*"--dotfile-updates interactive"* &&
     "$old_block_out" == *"i3 will auto-start on TTY1 for testuser"* &&
     "$old_block_out" != *"--dotfile-updates accept"* && "$old_block_out" != *"or accept/dismiss/interactive"* ]]; then
   pass "--update suggests a manual merge for a linked Bash profile"

@@ -108,7 +108,7 @@ else
 fi
 
 # 77c: foreign regular files and symlinks are backed up and removed from the startup path
-for wl_foreign_kind in regular symlink write-failure; do
+for wl_foreign_kind in regular symlink backup-failure write-failure; do
   wl_sw_foreign="$wl_switch_dir/home_foreign_$wl_foreign_kind"
   mkdir -p "$wl_sw_foreign"
   if [[ "$wl_foreign_kind" != symlink ]]; then
@@ -120,6 +120,20 @@ for wl_foreign_kind in regular symlink write-failure; do
     ln -s "$wl_switch_dir/plasma-target" "$wl_sw_foreign/.wayland-session"
   fi
   cp -L "$wl_sw_foreign/.wayland-session" "$wl_sw_foreign/wayland.expected"
+  if [[ "$wl_foreign_kind" == backup-failure ]]; then
+    if ! output="$(
+      export HOME="$wl_sw_foreign" USER=testuser
+      # shellcheck disable=SC2317,SC2329  # called by preserve_dotfile
+      cp() { [[ "${!#}" != "$HOME/.wayland-session.lightxdm.bak" ]] && command cp "$@"; }
+      copy_dotfiles lxqt 2>&1
+    )" && [[ "$output" == *"Backing up $wl_sw_foreign/.wayland-session"* ]] &&
+      cmp -s "$wl_sw_foreign/wayland.expected" "$wl_sw_foreign/.wayland-session"; then
+      pass "copy_dotfiles keeps the Wayland launcher when its backup fails"
+    else
+      fail "failed Wayland launcher backup (output=$output)"
+    fi
+    continue
+  fi
   if [[ "$wl_foreign_kind" == write-failure ]]; then
     wl_start="$wl_sw_foreign/.wayland-session"
     cp "$REPO_ROOT/dotfiles/.wayland-session-plasma" "$wl_start.lightxdm-new"
@@ -1964,6 +1978,22 @@ cp "$REPO_ROOT/pam/gnome-session-type.conf" "$GNOME_SESSION_TYPE_DEST"
 printf 'MY_SETTING DEFAULT=local\n' >>"$GNOME_SESSION_TYPE_DEST"
 cp "$GNOME_SESSION_TYPE_DEST" "$TMP_DIR/gnome-uninstall-edited"
 gnome_edit_copy="$GNOME_SESSION_TYPE_DEST.lightxdm-edited"
+mkdir "$gnome_edit_copy"
+output=""
+if preview="$("${gnome_uninstall_preview[@]}" --json)" && python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+assert d["pam"]["status"] == "needs-review" and any(sys.argv[1] in w for w in d["warnings"]), d
+' "$gnome_edit_copy" <<<"$preview" &&
+  ! output="$("${gnome_pam_uninstall[@]}" 2>&1)" && [[ "$output" == *"$gnome_edit_copy"* && -d "$gnome_edit_copy" ]] &&
+  cmp -s "$LOGIN_FILE" "$TMP_DIR/gnome-expected" && cmp -s "${LOGIN_FILE}.lightxdm.bak" "$TMP_DIR/gnome-original" &&
+  cmp -s "$GNOME_SESSION_TYPE_DEST" "$TMP_DIR/gnome-uninstall-edited"; then
+  pass "a directory at the GNOME copy path stops uninstall before restoring login"
+else
+  fail "directory at the GNOME copy path (preview=$preview, output=$output)"
+fi
+rmdir "$gnome_edit_copy"
+
 printf 'Earlier edit\n' >"$gnome_edit_copy"
 # shellcheck disable=SC2016  # Expand the paths in the child shell.
 if preview="$("${gnome_uninstall_preview[@]}")" && [[ "$(<"$gnome_edit_copy")" == "Earlier edit" ]] &&
@@ -1977,12 +2007,32 @@ if preview="$("${gnome_uninstall_preview[@]}")" && [[ "$(<"$gnome_edit_copy")" =
   output="$("${gnome_pam_uninstall[@]}" 2>&1)" && cmp -s "$LOGIN_FILE" "$TMP_DIR/gnome-original" &&
   cmp -s "$gnome_edit_copy" "$TMP_DIR/gnome-uninstall-edited" && [[ "$(<"$gnome_edit_copy.~1~")" == "Earlier edit" &&
     ! -e "$GNOME_SESSION_TYPE_DEST" && ! -e "${LOGIN_FILE}.lightxdm.bak" &&
-    "$preview" == *"Would save edited $GNOME_SESSION_TYPE_DEST to $gnome_edit_copy."* ]]; then
+    "$preview" == *"Would save edited $GNOME_SESSION_TYPE_DEST to $gnome_edit_copy."* && "$output" == *"$gnome_edit_copy"* ]]; then
   pass "uninstall saves edited GNOME settings before restoring login"
 else
   fail "uninstall saves edited GNOME settings before restoring login (preview=$preview, output=$output)"
 fi
 rm -f -- "$gnome_edit_copy" "$gnome_edit_copy.~1~"
+
+cp "$TMP_DIR/gnome-uninstall-edited" "$TMP_DIR/gnome-link-target"
+for gnome_kind in shipped symlink; do
+  cp "$TMP_DIR/gnome-expected" "$LOGIN_FILE"
+  cp "$TMP_DIR/gnome-original" "${LOGIN_FILE}.lightxdm.bak"
+  if [[ "$gnome_kind" == symlink ]]; then
+    ln -s "$TMP_DIR/gnome-link-target" "$GNOME_SESSION_TYPE_DEST"
+  else
+    cp "$REPO_ROOT/pam/gnome-session-type.conf" "$GNOME_SESSION_TYPE_DEST"
+  fi
+  if preview="$("${gnome_uninstall_preview[@]}")" && output="$("${gnome_pam_uninstall[@]}" 2>&1)" &&
+    [[ "$preview" != *"$gnome_edit_copy"* && ! -e "$gnome_edit_copy" && ! -L "$gnome_edit_copy" &&
+      ! -e "$GNOME_SESSION_TYPE_DEST" && ! -L "$GNOME_SESSION_TYPE_DEST" ]] &&
+    cmp -s "$TMP_DIR/gnome-link-target" "$TMP_DIR/gnome-uninstall-edited"; then
+    pass "uninstall removes GNOME settings without an edited copy ($gnome_kind)"
+  else
+    fail "GNOME uninstall copy ($gnome_kind, preview=$preview, output=$output)"
+  fi
+  rm -f -- "$gnome_edit_copy"
+done
 
 # A keyring-only restore must keep the evidence that the GNOME block predates installation.
 cp "$TMP_DIR/gnome-expected" "$LOGIN_FILE"
