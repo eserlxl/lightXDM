@@ -6,7 +6,7 @@ lightXDM starts a desktop at [TTY1 login](startx-autologin.md#how-it-works) on A
 
 ## Why not SDDM/LightDM?
 
-TTY1 needs no graphical greeter. You can inspect the session commands in your home directory. The [VM comparison](measurements/README.md) measures memory and process counts before and after login. With Xfce on X11, lightXDM and Ly took the same time and about the same memory. SDDM used 164 MiB more at the login prompt but showed the desktop half a second sooner, mainly because its X server is already running. After login little of the memory difference was left.
+TTY1 needs no graphical greeter. You can inspect the session commands in your home directory. The [VM comparison](measurements/README.md) measures memory and process counts before and after login. With Xfce on X11, lightXDM and Ly showed no clear difference in time and used about the same memory. SDDM used 164 MiB more at the login prompt but showed the desktop half a second sooner, mainly because its X server is already running. After login little of the memory difference was left.
 
 You lose the session chooser and Switch User. [Other differences](installation.md#what-the-display-manager-did) include keyboard, language and power settings.
 

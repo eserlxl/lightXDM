@@ -136,9 +136,9 @@ The QEMU test types credentials on TTY1 in a booted guest. It checks the active 
 
 The [VM comparison](measurements/README.md) covers a TTY1 login with manual `startx`, lightXDM, Ly and SDDM. It measures memory and process counts after 60 seconds at the prompt and 60 seconds after Xfce is ready. The clock stops when the Xfce windows are visible and sampled pixels match a reference picture. Each figure below is the median of ten logins.
 
-From the password to the desktop, SDDM needed 1.24 seconds, lightXDM 1.76 and Ly 1.79. SDDM is ahead mainly because its X server already runs for the greeter. The other two start X after the password, which takes almost 0.4 seconds. lightXDM's own login file and `~/.xinitrc` together add 0.04 seconds.
+From the password to the desktop, SDDM needed 1.24 seconds, lightXDM 1.76 and Ly 1.79. SDDM is ahead mainly because its X server already runs for the greeter. The other two start X after the password, which takes almost 0.4 seconds. Xfce itself also came up 0.13 seconds sooner under SDDM. The cause was not examined. Between lightXDM and Ly the ten logins show no clear difference. lightXDM's lines in the login file and its `~/.xinitrc` took 0.03 seconds.
 
-At the login prompt, 307 MiB of memory were in use with lightXDM, 305 with Ly, 304 with plain TTY1 and 471 with SDDM. SDDM's greeter ends at login. On the idle desktop the four medians lie between 522 and 535 MiB, and their ranges overlap. So lightXDM saves memory while the computer waits for a login. It hardly saves any afterwards, and it is not the fastest way to the desktop. These figures come from one virtual machine with a software-drawn display. Other hardware and desktops will give others.
+At the login prompt, 307 MiB of memory were in use with lightXDM, 305 with Ly, 304 with plain TTY1 and 471 with SDDM. SDDM's greeter ends at login. On the idle desktop the four medians lie between 522 and 535 MiB, with SDDM 6 MiB above lightXDM. So lightXDM saves memory while the computer waits for a login. It hardly saves any afterwards, and it is not the fastest way to the desktop. These figures come from one virtual machine with a software-drawn display. Other hardware and desktops will give others.
 
 ## Known limitations
 

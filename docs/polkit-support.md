@@ -18,7 +18,7 @@ Older releases installed `/etc/polkit-1/rules.d/49-nopasswd.rules`. The last rul
 
 ## • Manual Polkit Agent Startup
 
-The [desktop table](features.md#multi-desktop-environment-support) names each agent. Every desktop except i3 starts its own. On XFCE an autostart entry of Arch's `xfce4-session` starts `polkit-gnome`. i3 has no such entry, so its template starts the agent in `~/.xinitrc`.
+The [desktop table](features.md#multi-desktop-environment-support) names each agent. Every desktop except i3 starts its own. On XFCE an autostart entry of Arch's `xfce4-session` starts `polkit-gnome`. If you switch it off in Xfce's **Session and Startup** settings, no password dialog appears. i3 has no such entry, so its template starts the agent in `~/.xinitrc`.
 
 ```bash
 if [ -x "${POLKIT_GNOME_AGENT:-/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1}" ]; then
@@ -26,7 +26,7 @@ if [ -x "${POLKIT_GNOME_AGENT:-/usr/lib/polkit-gnome/polkit-gnome-authentication
 fi
 ```
 
-Generated X11 templates start `polkit-gnome` if installed. For custom Wayland install an agent and start it from the compositor. On Sway with `polkit-gnome` add `exec /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1` to the configuration.
+X11 templates generated for [custom sessions](installation.md#custom-sessions) start `polkit-gnome` if installed. For a custom Wayland session, install an agent and start it from the compositor. On Sway with `polkit-gnome` add `exec /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1` to the configuration.
 
 ## • Verifying That It Works
 
