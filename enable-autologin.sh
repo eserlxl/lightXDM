@@ -17,14 +17,11 @@ ISSUE_FILE="${MACHINE_OWNER_FILE%/*}/tty1.issue"
 # The tty1.issue that v1.4.0 wrote, with ACCOUNT for the user name
 OLD_ISSUE_SHA256=bfc3b68305125226f327a9f6dac0238f00b00100cbfa43e545940e7895f988e5
 
-usage() {
-  echo "Usage: sudo bash $0 <username> | --preset-user <username> [--picture <tux|arch>] | --disable [--require-password]; bash $0 --status [--json] | -h | --help" >&2
-  exit 1
-}
-
 show_help() {
+  local cmd
+  cmd="$(packaged_cmd enable-autologin.sh || printf 'bash %s' "$0")"
   cat <<EOF
-Usage: sudo bash $0 <username> | --preset-user <username> [--picture <tux|arch>] | --disable [--require-password]; bash $0 --status [--json] | -h | --help
+Usage: sudo $cmd <username> | --preset-user <username> [--picture <tux|arch>] | --disable [--require-password]; $cmd --status [--json] | -h | --help
 
 Turn passwordless TTY1 autologin, or a TTY1 login that asks only for the password, on or off
 (changes apply at the next login or reboot).
@@ -51,7 +48,7 @@ inspect_login_keyring() {
   if [[ -f "$LOGIN_FILE" ]]; then
     if [[ ! -r "$LOGIN_FILE" ]]; then
       LOGIN_KEYRING_STATE="null"
-      LOGIN_KEYRING_NOTE="Note: cannot read $LOGIN_FILE; run --status with sudo for an exact result."
+      LOGIN_KEYRING_NOTE="Note: cannot read $LOGIN_FILE; for an exact result, run: sudo $(script_cmd enable-autologin.sh) --status"
       return 0
     fi
     if pam_has_keyring_rule <"$LOGIN_FILE"; then
@@ -67,7 +64,7 @@ inspect_login_keyring() {
     done
     if [[ -d "$probe" && ! -x "$probe" ]]; then
       LOGIN_KEYRING_STATE="null"
-      LOGIN_KEYRING_NOTE="Note: cannot read $LOGIN_FILE; run --status with sudo for an exact result."
+      LOGIN_KEYRING_NOTE="Note: cannot read $LOGIN_FILE; for an exact result, run: sudo $(script_cmd enable-autologin.sh) --status"
     fi
   fi
 }
@@ -266,9 +263,10 @@ show_status() {
   [[ "${1:-}" == "--json" ]] && json_mode=1
   local file line status_file="" target_user="" preset_user="" reset_file="" login_warn="" foreign_autologin=0 any_unreadable=0 LC_ALL=C
   local -a warnings=() notes=() dropin_files=()
-  local LOGIN_KEYRING_STATE="false" LOGIN_KEYRING_NOTE="" LOGIN_KEYRING_WARNING=""
+  local LOGIN_KEYRING_STATE="false" LOGIN_KEYRING_NOTE="" LOGIN_KEYRING_WARNING="" as_root
+  as_root="for an exact result, run: sudo $(script_cmd enable-autologin.sh) --status"
   if [[ -d "$OVERRIDE_DIR" && ! ( -r "$OVERRIDE_DIR" && -x "$OVERRIDE_DIR" ) ]]; then
-    local dir_note="Note: cannot read $OVERRIDE_DIR; run --status with sudo for an exact result."
+    local dir_note="Note: cannot read $OVERRIDE_DIR; $as_root"
     notes+=("$dir_note")
     any_unreadable=1
     [[ $json_mode -eq 0 ]] && echo "$dir_note" >&2
@@ -277,7 +275,7 @@ show_status() {
   for file in "$OVERRIDE_FILE" "$LEGACY_OVERRIDE_FILE"; do
     [[ -f "$file" ]] || continue
     if [[ ! -r "$file" ]]; then
-      local file_note="Note: cannot read $file; run --status with sudo for an exact result."
+      local file_note="Note: cannot read $file; $as_root"
       notes+=("$file_note")
       any_unreadable=1
       [[ $json_mode -eq 0 ]] && echo "$file_note" >&2
@@ -349,7 +347,7 @@ show_status() {
     fi
     if [[ -f "$file" && ! -r "$file" ]]; then
       if [[ "$file" != "$OVERRIDE_FILE" && "$file" != "$LEGACY_OVERRIDE_FILE" ]]; then
-        local foreign_note="Note: cannot read $file; run --status with sudo for an exact result."
+        local foreign_note="Note: cannot read $file; $as_root"
         notes+=("$foreign_note")
         [[ $json_mode -eq 0 ]] && echo "$foreign_note" >&2
       fi
@@ -753,67 +751,66 @@ publish_autologin() (
 )
 
 main() {
-  if [[ $# -eq 1 ]] && [[ "$1" == "-h" || "$1" == "--help" ]]; then
-    show_help
-  fi
-
-  local saw_status=0 saw_json=0 arg
+  local saw_status=0 saw_json=0 saw_disable=0 saw_require=0 arg args=()
   for arg in "$@"; do
     case "$arg" in
-      --status)
-        [[ $saw_status -eq 0 ]] || usage
-        saw_status=1
-        ;;
-      --json)
-        [[ $saw_json -eq 0 ]] || usage
-        saw_json=1
-        ;;
+      -h | --help) show_help ;;
+      # A repeated option without a value counts once, as in install.sh.
+      --status) ((saw_status++ == 0)) || continue ;;
+      --json) ((saw_json++ == 0)) || continue ;;
+      --disable) ((saw_disable++ == 0)) || continue ;;
+      --require-password) ((saw_require++ == 0)) || continue ;;
+      --preset-user | --picture) ;;
+      -*) option_error "Unknown option: $arg" enable-autologin.sh ;;
     esac
+    args+=("$arg")
   done
-  if [[ $saw_json -eq 1 && $saw_status -eq 0 ]]; then
-    echo "--json requires --status." >&2
-    usage
+  set -- "${args[@]}"
+  if [[ $saw_json -gt 0 && $saw_status -eq 0 ]]; then
+    option_error "--json requires --status." enable-autologin.sh
   fi
-  if [[ $saw_status -eq 1 ]]; then
-    if [[ $saw_json -eq 1 ]]; then
-      [[ $# -eq 2 ]] || usage
+  if [[ $saw_status -gt 0 ]]; then
+    if [[ $saw_json -gt 0 && $# -eq 2 ]]; then
       show_status --json
-    else
-      [[ $# -eq 1 ]] || usage
+    elif [[ $# -eq 1 ]]; then
       show_status
+    else
+      option_error "--status takes only optional --json." enable-autologin.sh
     fi
     exit 0
   fi
 
   # The shell completions offer --picture before --preset-user too.
   [[ $# -ne 4 || "$1" != "--picture" || "$3" != "--preset-user" ]] || set -- "$3" "$4" "$1" "$2"
-  if [[ $# -eq 1 && -n "$1" ]] || [[ $# -eq 2 && "$1" == "--disable" && "$2" == "--require-password" ]]; then
+  if [[ $# -eq 1 && ( "$1" == "--disable" || "$1" == [!-]* ) ]] || [[ $# -eq 2 && "$1" == "--disable" && "$2" == "--require-password" ]]; then
     change_autologin "$@"
   elif [[ $# -eq 2 && "$1" == "--preset-user" && -n "$2" && "$2" != -* ]]; then
     change_autologin "$2" --preset-user
   elif [[ $# -eq 4 && "$1" == "--preset-user" && -n "$2" && "$2" != -* && "$3" == "--picture" && "$4" =~ ^(tux|arch)$ ]]; then
     change_autologin "$2" --preset-user "$4"
+  elif [[ $((saw_disable + saw_require)) -gt 0 ]]; then
+    option_error "Give only --disable, or --disable --require-password." enable-autologin.sh
+  elif [[ " $* " == *" --preset-user "* || " $* " == *" --picture "* ]]; then
+    option_error "Give only --preset-user <username>, or --preset-user <username> --picture <tux|arch>." enable-autologin.sh
   else
-    usage
+    option_error "Give one user name or an option." enable-autologin.sh
   fi
 }
 
 change_autologin() {
   if [[ "$1" == -* && "$1" != "--disable" ]]; then
-    echo "Invalid username: '$1'." >&2
-    usage
+    option_error "Invalid username: '$1'." enable-autologin.sh
   fi
 
   # The name lands verbatim in the agetty ExecStart line, where systemd
   # expands '%' specifiers and '$' variables; allow only the portable
   # passwd-name set (spelled out so a locale-aware range cannot miss I/i).
   if [[ "$1" == *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]* ]]; then
-    echo "Invalid username: '$1'." >&2
-    usage
+    option_error "Invalid username: '$1'." enable-autologin.sh
   fi
 
   if [[ $EUID -ne 0 ]]; then
-    echo "Please run as root (with sudo)."
+    echo "Please run as root (with sudo)." >&2
     exit 1
   fi
 
@@ -835,18 +832,18 @@ change_autologin() {
   autologin_account_problem "$target_user" account_problem pw_uid || account_rc=$?
   if [[ $account_rc -ne 0 ]]; then
     if [[ $account_rc -eq 2 ]]; then
-      echo "$refusal: $account_problem"
+      echo "$refusal: $account_problem" >&2
       exit 1
     fi
     case "$account_problem" in
       "is root (UID 0)")
-        echo "$refusal for root (UID 0)."
+        echo "$refusal for root (UID 0)." >&2
         ;;
       "has non-interactive shell "*)
-        echo "User '$target_user' $account_problem."
+        echo "User '$target_user' $account_problem." >&2
         ;;
       *)
-        echo "User '$target_user' does not exist."
+        echo "User '$target_user' does not exist." >&2
         ;;
     esac
     exit 1

@@ -537,9 +537,30 @@ print_json_string_array() {
   json_string_array "$@"
 }
 
-# Print how to run bundled script $1 from any directory: bash and its shell-escaped path
+# Print the command that the package installs for bundled script $1 (with --update as $2: for install.sh --update), and
+# fail for any other copy, which has none.
+packaged_cmd() {
+  local name
+  [[ "$SCRIPT_DIR" == /usr/share/lightxdm ]] || return 1
+  case "$*" in
+    "install.sh --update") name=lightxdm-update ;;
+    install.sh | uninstall.sh) name="lightxdm-${1%.sh}" ;;
+    enable-autologin.sh) name=lightxdm-autologin ;;
+    *) return 1 ;;
+  esac
+  [[ -x "/usr/bin/$name" ]] && printf '%s' "$name"
+}
+
+# Print how to run bundled script $1 from any directory: the package's command, else bash and the shell-escaped path.
+# --update as $2 asks for install.sh --update, which is a command of its own in the package.
 script_cmd() {
-  LC_ALL=C.UTF-8 printf 'bash %q' "$SCRIPT_DIR/$1"
+  packaged_cmd "$@" || LC_ALL=C.UTF-8 printf 'bash %q%s' "$SCRIPT_DIR/$1" "${2:+ $2}"
+}
+
+# Refuse a wrong command line with one line. $1 is the error, the rest names the command as for script_cmd.
+option_error() {
+  log "${1%.}. See $(script_cmd "${@:2}") --help"
+  exit 1
 }
 
 # Print the path of guide docs/$1: beside the script in a checkout, else where the package installs it

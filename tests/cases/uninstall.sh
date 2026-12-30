@@ -874,19 +874,19 @@ else
   output_two="$(OVERRIDE_DIR="$autologin_dir" unshare -r bash "$REPO_ROOT/enable-autologin.sh" "$real_test_user" extra 2>&1)"
   status_two=$?
   set -e
-  if [[ $status_zero -ne 0 && "$output_zero" == *"Usage:"* && $status_two -ne 0 && "$output_two" == *"Usage:"* && ! -e "$autologin_dir/lightxdm-autologin.conf" ]]; then
+  if [[ $status_zero -ne 0 && "$output_zero" == *"Give one user name"* && $status_two -ne 0 && "$output_two" == *"Give one user name"* && ! -e "$autologin_dir/lightxdm-autologin.conf" ]]; then
     pass "enable-autologin.sh requires exactly one argument"
   else
     fail "enable-autologin.sh argument count (status_zero=$status_zero, out_zero=$output_zero, status_two=$status_two, out_two=$output_two)"
   fi
 fi
 
-# Case 12b: no argument shows the usage text before any root check
+# Case 12b: no argument is refused before any root check
 set +e
 output="$(bash "$REPO_ROOT/enable-autologin.sh" 2>&1)"
 status=$?
 set -e
-if [[ $status -ne 0 && "$output" == *"Usage:"* && "$output" != *"Please run as root"* ]]; then
+if [[ $status -ne 0 && "$output" == "=> Give one user name or an option. See $CMD_AUTOLOGIN --help" ]]; then
   pass "enable-autologin.sh checks its arguments before asking for root"
 else
   fail "enable-autologin.sh no-argument usage as normal user (status=$status, output=$output)"
@@ -897,7 +897,7 @@ set +e
 output="$(bash "$REPO_ROOT/enable-autologin.sh" --disble 2>&1)"
 status=$?
 set -e
-if [[ $status -ne 0 && "$output" == *"Invalid username: '--disble'"* && "$output" == *"Usage:"* && "$output" != *"Please run as root"* ]]; then
+if [[ $status -ne 0 && "$output" == "=> Unknown option: --disble. See $CMD_AUTOLOGIN --help" ]]; then
   pass "enable-autologin.sh names a rejected option before asking for root"
 else
   fail "enable-autologin.sh --disble as normal user (status=$status, output=$output)"
@@ -908,7 +908,7 @@ set +e
 output="$(bash "$REPO_ROOT/enable-autologin.sh" 'bob%i' 2>&1)"
 status=$?
 set -e
-if [[ $status -ne 0 && "$output" == *"Invalid username: 'bob%i'"* && "$output" == *"Usage:"* && "$output" != *"Please run as root"* ]]; then
+if [[ $status -ne 0 && "$output" == "=> Invalid username: 'bob%i'. See $CMD_AUTOLOGIN --help" ]]; then
   pass "enable-autologin.sh rejects a user name with systemd specifier characters"
 else
   fail "enable-autologin.sh 'bob%i' as normal user (status=$status, output=$output)"
@@ -921,7 +921,7 @@ else
   for bad_user in -u --bad-flag nonexistent_autologin_user_99999; do
     expected_msg="does not exist"
     if [[ "$bad_user" == -* ]]; then
-      expected_msg="Invalid username"
+      expected_msg="Unknown option: $bad_user"
     fi
     rm -rf "$autologin_dir"
     : >"$STUB_LOG"
@@ -1310,15 +1310,27 @@ fi
 
 # 4) Reject invalid --json combinations cleanly before root checks
 for bad_auto_js in "--json" "--disable --json" "testuser --json" "--json testuser" "--status --json --extra" \
-  "--status --status" "--json --json" "--status --help" "--help --status" "--help --json" "--json --help"; do
+  "--json --json" "--bogus --help"; do
   read -r -a bad_auto_argv <<<"$bad_auto_js"
   set +e
   bad_auto_out="$(env OVERRIDE_DIR="$auto_json_dir/missing.d" bash "$REPO_ROOT/enable-autologin.sh" "${bad_auto_argv[@]}" 2>&1)"
   bad_auto_rc=$?
   set -e
-  if [[ $bad_auto_rc -ne 1 || "$bad_auto_out" != *"Usage:"* || "$bad_auto_out" == *"Please run as root"* ]]; then
+  if [[ $bad_auto_rc -ne 1 || "$bad_auto_out" != "=> "*". See $CMD_AUTOLOGIN --help" || "$bad_auto_out" == *$'\n'* ]]; then
     auto_json_report+=" [bad combo '$bad_auto_js': rc=$bad_auto_rc out=$bad_auto_out]"
   fi
+done
+# --help wins at every position, and a repeated option counts once: "<arguments>|<the same as>"
+for bad_auto_js in "--status --help|--help" "--help --status|--help" "--json -h|--help" "--preset-user testuser --help|--help" \
+  "--status --status|--status" "--json --status --json|--status --json" "--disable --require-password --disable|--disable"; do
+  read -r -a bad_auto_argv <<<"${bad_auto_js%|*}"
+  read -r -a same_auto_argv <<<"${bad_auto_js#*|}"
+  set +e
+  bad_auto_out="$(env OVERRIDE_DIR="$auto_json_dir/missing.d" bash "$REPO_ROOT/enable-autologin.sh" "${bad_auto_argv[@]}" 2>&1; echo "rc=$?")"
+  same_auto_out="$(env OVERRIDE_DIR="$auto_json_dir/missing.d" bash "$REPO_ROOT/enable-autologin.sh" "${same_auto_argv[@]}" 2>&1; echo "rc=$?")"
+  set -e
+  [[ "$bad_auto_out" == "$same_auto_out" && "$bad_auto_out" != *" --help"$'\n'"rc=1" ]] ||
+    auto_json_report+=" [$bad_auto_js: out=$bad_auto_out]"
 done
 
 if [[ -z "$auto_json_report" ]]; then
@@ -3187,18 +3199,19 @@ output="$(HOME="$help_home" bash "$REPO_ROOT/install.sh" --unknown 2>&1)"
 status=$?
 set -e
 log_content="$(cat "$STUB_LOG")"
-if [[ $status -eq 1 && "$output" == *"Unknown option: --unknown"* && "$output" == *"Usage:"* && -z "$log_content" ]] &&
+if [[ $status -eq 1 && "$output" == "=> Unknown option: --unknown. See $CMD_INSTALL --help" && -z "$log_content" ]] &&
   [[ "$(cat "$help_home/.bash_profile")" == "# untouched bash_profile" ]] &&
   [[ "$(cat "$LOGIN_FILE")" == "# untouched login" ]]; then
-  pass "install.sh rejects unknown argument with usage and exits 1"
+  pass "install.sh rejects unknown argument in one line and exits 1"
 else
   fail "install.sh --unknown (status=$status, output=$output, log=$log_content)"
 fi
 
-for flag in --help -h; do
+for flag in --help -h "--help --dry-run" "--keyring-only --json -h"; do
+  read -r -a help_argv <<<"$flag"
   : >"$STUB_LOG"
   set +e
-  output="$(TARGET_HOME="$help_home" OVERRIDE_DIR="$help_dir" POLKIT_RULE="$help_polkit" "${uninstall_runner[@]}" "$flag" 2>&1)"
+  output="$(TARGET_HOME="$help_home" OVERRIDE_DIR="$help_dir" POLKIT_RULE="$help_polkit" "${uninstall_runner[@]}" "${help_argv[@]}" 2>&1)"
   status=$?
   set -e
   log_content="$(cat "$STUB_LOG")"
@@ -3218,29 +3231,25 @@ output="$(TARGET_HOME="$help_home" OVERRIDE_DIR="$help_dir" POLKIT_RULE="$help_p
 status=$?
 set -e
 log_content="$(cat "$STUB_LOG")"
-if [[ $status -eq 1 && "$output" == *"Unknown option: --unknown"* && "$output" == *"Usage:"* && -z "$log_content" ]] &&
+if [[ $status -eq 1 && "$output" == "=> Unknown option: --unknown. See $CMD_UNINSTALL --help" && -z "$log_content" ]] &&
   [[ -f "${LOGIN_FILE}.lightxdm.bak" && "$(cat "$LOGIN_FILE")" == "# untouched login" ]] &&
   [[ -f "$help_autologin" && -f "$help_override" && -f "$help_polkit" ]] &&
   [[ -f "$help_home/.bash_profile.lightxdm.bak" && "$(cat "$help_home/.bash_profile")" == "# untouched bash_profile" ]]; then
-  pass "uninstall.sh rejects unknown argument with usage and exits 1"
+  pass "uninstall.sh rejects unknown argument in one line and exits 1"
 else
   fail "uninstall.sh --unknown (status=$status, output=$output, log=$log_content)"
 fi
 
-# uninstall.sh refuses a misplaced --help, a repeated option and --json without --dry-run before touching anything.
+# uninstall.sh refuses an unknown option and --json without --dry-run before touching anything.
 guard_io="$TMP_DIR/uninstall_guard_io"
 mkdir -p "$guard_io"
-guard_usage="Usage: sudo bash $REPO_ROOT/uninstall.sh [-h|--help] [--keyring-only] [--dry-run [--json]]"
 guard_fingerprint() {
   find "$TMP_DIR" -path "$guard_io" -prune -o -printf '%P %y %s %m %T@ %l\n' | LC_ALL=C sort
 }
 guard_cases=(
   "--json requires --dry-run.|--json"
-  "Duplicate option: --dry-run|--dry-run --dry-run"
-  "Duplicate option: --keyring-only|--keyring-only --keyring-only"
-  "Duplicate option: --json|--dry-run --json --json"
-  "Unknown option: --help --dry-run|--help --dry-run"
-  "Unknown option: --keyring-ony|--dry-run --keyring-ony"
+  "Unknown option: --keyring-ony.|--dry-run --keyring-ony"
+  "Unknown option: --bogus.|--bogus --help"
 )
 for guard_case in "${guard_cases[@]}"; do
   guard_message="${guard_case%%|*}"
@@ -3258,14 +3267,24 @@ for guard_case in "${guard_cases[@]}"; do
   log_content="$(cat "$STUB_LOG")"
   guard_changed=no
   [[ "$guard_after" == "$guard_before" ]] || guard_changed=yes
-  if [[ $status -eq 1 && -z "$guard_stdout" && "$guard_stderr" == "$guard_message"$'\n'"$guard_usage" &&
+  if [[ $status -eq 1 && -z "$guard_stdout" && "$guard_stderr" == "=> $guard_message See $CMD_UNINSTALL --help" &&
     -z "$log_content" && $guard_changed == no ]]; then
-    pass "uninstall.sh ${guard_args[*]} refuses with '$guard_message' and usage, exits 1, and changes nothing"
+    pass "uninstall.sh ${guard_args[*]} refuses with '$guard_message', exits 1, and changes nothing"
   else
     fail "uninstall.sh ${guard_args[*]} (status=$status, stdout=$guard_stdout, stderr=$guard_stderr, log=$log_content, changed=$guard_changed)"
   fi
 done
 rm -rf "$guard_io"
+# A repeated option without a value counts once.
+guard_once="$(TARGET_HOME="$help_home" OVERRIDE_DIR="$help_dir" POLKIT_RULE="$help_polkit" \
+  bash "$REPO_ROOT/uninstall.sh" --dry-run --keyring-only --json 2>&1)" || guard_once="rc=$?"
+guard_twice="$(TARGET_HOME="$help_home" OVERRIDE_DIR="$help_dir" POLKIT_RULE="$help_polkit" \
+  bash "$REPO_ROOT/uninstall.sh" --dry-run --keyring-only --json --json --keyring-only --dry-run 2>&1)" || guard_twice="rc=$?"
+if [[ "$guard_once" == "{"* && "$guard_twice" == "$guard_once" ]]; then
+  pass "uninstall.sh accepts a repeated option"
+else
+  fail "uninstall.sh with repeated options (once=$guard_once, twice=$guard_twice)"
+fi
 
 # Case 32: enable-autologin.sh warns when LOGIN_FILE has active keyring PAM lines and stays quiet otherwise
 if [[ $can_unshare -eq 0 ]]; then
@@ -5075,7 +5094,7 @@ EOF
   chmod 000 -- "$owner_file" || return 1
 
   run_uown
-  if [[ $rc -ne 1 || "$out" != *"Please run as root (with sudo)."* ||
+  if [[ $rc -ne 1 || "$err" != *"Please run as root (with sudo)."* ||
     "$out" == *"Home uninstall complete."* || "$out" == *"Removing"* ||
     "$err" != *"Machine login owner: unknown (needs root to inspect $owner_file)."* ||
     "$err" == *"Permission denied"* || -s "$STUB_LOG" ]] ||
@@ -5113,7 +5132,7 @@ assert any(f"Machine login owner: unknown (needs root to inspect {owner})." in n
   chmod 000 -- "$owner_dir" || return 1
 
   run_uown
-  if [[ $rc -ne 1 || "$out" != *"Please run as root (with sudo)."* ||
+  if [[ $rc -ne 1 || "$err" != *"Please run as root (with sudo)."* ||
     "$out" == *"Home uninstall complete."* || "$out" == *"Removing"* ||
     "$err" != *"Machine login owner: unknown (needs root to inspect $owner_file)."* ||
     "$err" == *"Permission denied"* || -s "$STUB_LOG" ]] ||
@@ -5142,7 +5161,7 @@ assert any(f"Machine login owner: unknown (needs root to inspect {owner})." in n
 
   run_uown
   if [[ $rc -ne 0 || "$out" != *"Home uninstall complete."* ||
-    "$out" == *"Please run as root (with sudo)."* ||
+    "$err" == *"Please run as root (with sudo)."* ||
     "$err" != *"Machine login owner: UID $other_uid"* ||
     "$err" != *"Skipping shared rollback for target UID $EUID (invoking UID $EUID)."* ||
     -e "$home/.bash_profile" || -e "$home/.xinitrc" || -e "$home/.local/state/lightxdm/install-choices" ||
@@ -5272,7 +5291,7 @@ EOF
         ;;
     esac
     run_unr "$home" "" --keyring-only
-    if [[ $rc -ne 1 || "$out" != "Please run as root (with sudo)." || -n "$err" || -s "$STUB_LOG" ]] ||
+    if [[ $rc -ne 1 || -n "$out" || "$err" != "Please run as root (with sudo)." || -s "$STUB_LOG" ]] ||
       [[ "$(sha256sum -- "${home_files[@]}" 2>/dev/null)" != "$home_before" ]] ||
       [[ "$(sha256sum -- "${shared_files[@]}" 2>/dev/null)" != "$shared_before" ]] ||
       { [[ "$ko_state" == absent ]] && [[ -e "$owner_file" ]]; } ||
@@ -5321,7 +5340,7 @@ EOF
   populate_home "$home" || return 1
   run_unr "$home" ""
   if [[ $rc -ne 0 || "$out" != *"Home uninstall complete."* ||
-    "$out" == *"Please run as root (with sudo)."* || "$out" == *"Uninstall complete."* ||
+    "$err" == *"Please run as root (with sudo)."* || "$out" == *"Uninstall complete."* ||
     "$err" != *"Machine login owner: unassigned. To adopt the shared configuration, run sudo $CMD_INSTALL --set-owner <user>."* ||
     "$err" != *"Skipping shared rollback for target UID $EUID (invoking UID $EUID)."* ||
     -e "$home/.bash_profile" || -e "$home/.xinitrc" || -e "$home/.local/state/lightxdm/install-choices" ||
@@ -5341,7 +5360,7 @@ EOF
   populate_home "$home" || return 1
   run_unr "$home" ""
   if [[ $rc -ne 0 || "$out" != *"Home uninstall complete."* ||
-    "$out" == *"Please run as root (with sudo)."* || "$out" == *"Uninstall complete."* ||
+    "$err" == *"Please run as root (with sudo)."* || "$out" == *"Uninstall complete."* ||
     "$err" != *"Cannot read a single non-root UID from $owner_file."* ||
     "$err" != *"Skipping shared rollback for target UID $EUID (invoking UID $EUID)."* ||
     -e "$home/.bash_profile" || -e "$home/.xinitrc" || -e "$home/.local/state/lightxdm/install-choices" ||

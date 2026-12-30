@@ -3508,7 +3508,7 @@ preset_user_case() (
   getty() {
     rc=0
     out="$(env -u SUDO_USER SUDO_UID="$lm_owner_uid" PATH="$lm_case/bin:$PATH" OVERRIDE_DIR="$dropins" LOGIN_FILE="$login" \
-      SYSTEMD_RUN_DIR="${LM_RUN_DIR:-$lm_case/systemd_run}" bash "$lm_case/sim/enable-autologin.sh" "$@" 2>&1)" || rc=$?
+      SYSTEMD_RUN_DIR="${LM_RUN_DIR:-$lm_case/systemd_run}" bash "$lm_case/sim/enable-autologin.sh" "$@" 2>&"${getty_err:-1}")" || rc=$?
   }
   uninstall_fixture() {
     local uninstall_script="$1"
@@ -3916,15 +3916,19 @@ EOF
     refusals)
       getty --preset-user testuser
       files="$(cat -- "$dropin" "$start")"
+      local getty_cmd getty_err
+      printf -v getty_cmd 'bash %q' "$lm_case/sim/enable-autologin.sh"
       # "<arguments>|<text>"
-      for item in "--preset-user|Usage:" "--preset-user testuser more|Usage:" "--preset-user testuser --picture|Usage:" "--preset-user testuser --picture bsd|Usage:" "testuser --picture arch|Usage:" "testuser --preset-user|Usage:" "--preset-user --disable|Usage:" \
-        "--disable --preset-user|Usage:" "--preset-user bad%name|Invalid username: 'bad%name'." "--preset-user nobodyhere|User 'nobodyhere' does not exist." \
+      for item in "--preset-user|. See $getty_cmd --help" "--preset-user testuser more|. See $getty_cmd --help" "--preset-user testuser --picture|. See $getty_cmd --help" "--preset-user testuser --picture bsd|. See $getty_cmd --help" "testuser --picture arch|. See $getty_cmd --help" "testuser --preset-user|. See $getty_cmd --help" "--preset-user --disable|. See $getty_cmd --help" \
+        "--disable --preset-user|. See $getty_cmd --help" "--preset-user bad%name|Invalid username: 'bad%name'." "--preset-user nobodyhere|User 'nobodyhere' does not exist." \
         "--preset-user nologinuser|User 'nologinuser' has non-interactive shell" "--preset-user rootuser|Refusing to set a preset user for root (UID 0)." \
         "--preset-user otheruser|Shared login changes require the owner."; do
         IFS='|' read -r args want <<<"$item"
         read -r -a argv <<<"$args"
         getty "${argv[@]}"
         [[ $rc -eq 1 && "$out" == *"$want"* && "$(cat -- "$dropin" "$start")" == "$files" ]] || broken "$args"
+        getty_err=9 getty "${argv[@]}" 9>/dev/null
+        [[ -z "$out" ]] || broken "$args: on standard output: $out"
       done
       ;;
     installer)
@@ -4034,7 +4038,7 @@ EOF
       for item in "--picture" "--picture bsd" "--picture tux" "--login-mode password --picture tux" "--login-mode autologin --picture tux" "--no-keyring --autologin --picture tux"; do
         read -r -a argv <<<"$item"
         installer "${argv[@]}" --dry-run
-        [[ $rc -eq 1 && "$out" == *"--picture "*"Usage: "* && ! -e "$dropin" ]] || broken "$item"
+        [[ $rc -eq 1 && "$out" == "=> "*"--picture "*". See bash "*"/sim/install.sh --help" && ! -e "$dropin" ]] || broken "$item"
       done
       ;;
     screen)

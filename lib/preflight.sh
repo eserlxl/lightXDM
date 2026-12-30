@@ -354,8 +354,8 @@ run_preflight_checks() {
       "$existing_de" "$first_install" "$home_wait"
     diag_record_check "$json_mode" "Existing setup" "info" "$diag_msg" "$diag_msg"
   elif [[ -n "$existing_de" ]]; then
-    printf -v diag_msg 'recorded for %s — run: %s --update --dry-run%s (or %s --status / --doctor)' \
-      "$existing_de" "$install_cmd" "$home_wait" "$install_cmd"
+    printf -v diag_msg 'recorded for %s — run: %s --dry-run%s (or %s --status / --doctor)' \
+      "$existing_de" "$(script_cmd install.sh --update)" "$home_wait" "$install_cmd"
     diag_record_check "$json_mode" "Existing setup" "info" "$diag_msg" "$diag_msg"
   elif [[ $choices_path_ok -eq 1 && -n "$pending_first_de" &&
     ( $choices_readable -eq 1 || ( $choices_parent_rc -ne 1 && ! -L "$choices_file" && ! -e "$choices_file" ) ) ]]; then
@@ -400,7 +400,8 @@ run_preflight_checks() {
     done
   fi
 
-  local detected_raw="" first_de="" next_step="" existing_next="$install_cmd --update --dry-run"
+  local detected_raw="" first_de="" next_step="" existing_next
+  existing_next="$(script_cmd install.sh --update) --dry-run"
   if [[ -n "$pending_other_de" ]]; then
     existing_next="$pending_cmd --dry-run$hook_flag"
   elif [[ -n "$first_install" ]]; then

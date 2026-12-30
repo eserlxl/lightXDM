@@ -1,6 +1,6 @@
 # CLI Reference
 
-`lightxdm-install` runs `install.sh` with the same options. Run `bash install.sh --help` in a Git clone for the short list. See [Installation](installation.md) for the steps and [AUR commands](installation.md#install-from-the-aur) for the other launchers.
+`lightxdm-install` runs `install.sh` with the same options. Run `bash install.sh --help` in a Git clone for the short list. See [Installation](installation.md) for the steps and [AUR commands](installation.md#install-from-the-aur) for the other launchers. Commands that lightXDM prints for you to run have the package's names, such as `lightxdm-update`. In a Git clone they are `bash` and the full path of the script.
 
 - [Install a desktop](#install-a-desktop): `--guided`, `--de`, `--dry-run`, `--list-packages`, `--no-packages`, `--non-interactive`, `--set-owner`
 - [Login and keyring](#login-and-keyring): `--keyring`, `--no-keyring`, `--autologin`, `--password-login`, `--picture`, `--login-mode`, `--pam-only`, `--take-pacnew`
@@ -15,7 +15,9 @@
 
 ## Install a desktop
 
-- `-h` or `--help` prints help and exits `0` as soon as the parser reaches it.
+- `-h` or `--help` prints help and exits `0` as soon as the parser reaches it, whatever other options are there. This and the next two rules hold for all four commands.
+- A wrong option or combination exits `1` with one line on standard error: the error and `See <command> --help`.
+- Repeating an option without a value changes nothing. Only `--set-owner`, `--shell-snippet`, `--check-keyring`, `--verify-session`, `--session-log` and `--guided` refuse any repeated option.
 - `--guided` accepts only `--dry-run`. It runs `--preflight` before questions or `sudo` and stops on a blocker. It prints the equivalent command and preview. Only a live run asks whether to apply it.
   - It notes a saved setup, an unfinished first install or an unfinished switch to another desktop (`install-pending` with `update=0`).
   - The menu starts with detected desktops and ready custom sessions. An enabled display manager's matching session comes first as `(your current <dm> session)`. If the manager has no configured session the wizard checks `~/.dmrc`. It offers all nine built-in desktops directly or in a submenu. **GNOME cannot lock the screen without GDM.** The wizard asks for confirmation before installing built-in GNOME.
@@ -133,7 +135,7 @@ None of these options changes a file or needs `sudo`. `--sync-env` is the only o
     - `bash install.sh --fix` rechecks a stale `-c` or `-l` lock before removing it.
 - `--status` with optional [`--json`](#json-output) reports the current setup.
   - **Install choices.** The report includes saved choices and any `install-pending` record (`Unfinished install: ...`). In JSON `install_choices.pending` is `null` without a record or contains `de`, `update` and `started` when readable.
-  - **`Reproduce with: bash install.sh <args>`** selects `--de`, `--no-packages`, `--keyring` or `--no-keyring` as [`--update`](#update) does. For a custom desktop copy its `~/.config/lightxdm/` template to the other machine first. The command can also include these options.
+  - **`Reproduce with: bash install.sh <args>`** (`lightxdm-install <args>` in the package) selects `--de`, `--no-packages`, `--keyring` or `--no-keyring` as [`--update`](#update) does. For a custom desktop copy its `~/.config/lightxdm/` template to the other machine first. The command can also include these options.
     - `--autologin` for an active lightXDM autologin drop-in with unlock off.
     - `--password-login --picture <tux|arch>` for the machine login owner as preset user. An unknown picture defaults to `arch`.
     - `--setup-shell <zsh|fish>` for a managed start block in your login shell.
@@ -146,7 +148,7 @@ None of these options changes a file or needs `sudo`. `--sync-env` is the only o
   - **PAM.** The report shows keyring lines, GNOME's block and any waiting `/etc/pam.d/login.pacnew`. The label `configured for <user>` (`other-user` in JSON) identifies another account's block. A block left for the current user on a non-GNOME desktop reads `configured for <user> on de=<id>` (`stale-non-gnome`).
   - **Boot.** The report covers `getty@tty1.service`, disabled display managers and autologin. A missing or renamed account, UID `0` or a shell named `nologin`, `false` or `git-shell` gives a warning for autologin or a preset user. Other `getent` errors give notes. The display manager row names a rejected unit or shows `invalid record (...)` if no valid units remain. In JSON `disabled_display_managers.invalid_unit` names it (`null` if all are valid). The fields `state` and `units` describe valid records.
   - **Owner and leftovers:** the machine login owner and your role (owner or another user), the `--take-pacnew` rollback copy (`/etc/pam.d/login.lightxdm-pre-pacnew`) and earlier ones, and a moved-aside `display-manager.service.lightxdm-moved` unit.
-  - A root-owned file that it cannot read gives `unknown (needs root)` for PAM and the display managers, and `disabled` with `Note: cannot read ...; run --status with sudo for an exact result.` for autologin. JSON says `unknown-needs-root`, or `block-present-needs-root` when only GNOME's conf file is unreadable. A visible non-regular state file is identified by path and has state `not-regular` in JSON.
+  - A root-owned file that it cannot read gives `unknown (needs root)` for PAM and the display managers, and `disabled` with `Note: cannot read ...; for an exact result, run: sudo lightxdm-autologin --status` for autologin. JSON says `unknown-needs-root`, or `block-present-needs-root` when only GNOME's conf file is unreadable. A visible non-regular state file is identified by path and has state `not-regular` in JSON.
 - `--doctor` with optional `--json` checks the installed setup from the home directory to the next boot. Failures give exit `1`, warnings alone `0`. Some diagnostics name a repair command. Others require manual changes.
   - **Home and records:** the home directory (an unset, missing or non-directory `$HOME`, or a symlinked one that root alone does not control, fails, as the installer refuses it), a state directory that lightXDM cannot write (`Install choices` names the command that repairs it), and the records of the installed dotfiles.
   - **Unfinished install or update.** An `install-pending` marker fails `Install state`. Wait if another install is running. Otherwise the report names the unfinished desktop, the command to retry and any different saved desktop with its saved options. A successful run for either desktop normally clears the marker. Until the first install finishes, other checks use the pending desktop for advice.

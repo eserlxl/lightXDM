@@ -1420,7 +1420,7 @@ if [[ $EUID -ne 0 ]]; then
   set -e
   chmod 644 "$pam_perm_case/priv_login/login"
   if [[ $al_unread_rc -ne 0 || "$al_unread_out" != *"enabled for tester"* ||
-    "$al_unread_out" != *"Note: cannot read $pam_perm_case/priv_login/login; run --status with sudo for an exact result."* ||
+    "$al_unread_out" != *"Note: cannot read $pam_perm_case/priv_login/login; for an exact result, run: sudo $CMD_AUTOLOGIN --status"* ||
     "$al_unread_out" == *'Permission denied'* || "$al_unread_out" == *"autologin account"* ]]; then
     pam_perm_report+=" [enable-autologin --status unreadable login: rc=$al_unread_rc, out=$al_unread_out]"
   fi

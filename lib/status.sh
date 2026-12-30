@@ -1162,7 +1162,8 @@ status_print_prose() {
     printf 'Unfinished install: %s (%s; see --doctor)\n' "$pending_text" "$pending_file"
   fi
   if [[ -n "$reproduce_text" ]]; then
-    printf 'Reproduce with: bash install.sh%s\n' "$reproduce_text"
+    # Often for another machine, where the path of this checkout does not fit.
+    printf 'Reproduce with: %s%s\n' "$(packaged_cmd install.sh || printf 'bash install.sh')" "$reproduce_text"
   fi
   [[ -z "$de" ]] || printf 'Session template: %s\n' "$template_text"
   printf 'TTY1 launcher: %s\n' "$launcher"
@@ -1247,7 +1248,7 @@ status_print_prose() {
     elif command -v lightxdm-update >/dev/null 2>&1; then
       pacnew_update_cmd="lightxdm-update"
     else
-      pacnew_update_cmd="$(script_cmd install.sh) --update"
+      pacnew_update_cmd="$(script_cmd install.sh --update)"
     fi
     if [[ $pacnew_waiting -eq 1 && $pacnew_replaced -eq 1 ]]; then
       printf 'PAM pacnew: %s.pacnew waiting; %s looks package-replaced (%srun %s)\n' "$LOGIN_FILE" "$LOGIN_FILE" "$pacnew_for" "$pacnew_update_cmd"

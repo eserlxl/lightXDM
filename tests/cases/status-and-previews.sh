@@ -1851,8 +1851,8 @@ if [[ $EUID -ne 0 ]]; then
   fi
 fi
 
-# 4) Reject duplicate/invalid flag combinations, symlinked TARGET_HOME, and document --dry-run in --help.
-for bad_un_args in "--dry-run --dry-run" "--keyring-only --keyring-only" "--help --dry-run" "--dry-run --help"; do
+# 4) Reject invalid flag combinations, symlinked TARGET_HOME, and document --dry-run in --help.
+for bad_un_args in "--dry-run --bogus" "--keyring-only --json" "--bogus --help"; do
   set +e
   read -r -a bad_un_argv <<<"$bad_un_args"
   bad_un_out="$(HOME="$dry_un_dir/home" bash "$REPO_ROOT/uninstall.sh" "${bad_un_argv[@]}" 2>&1)"
@@ -2271,13 +2271,13 @@ assert dots[".bash_profile"] == "remove", dots
   un_js_report+=" [special: rc=$special_js_rc err=$(cat "$un_js_dir/special.err") out=$special_js_out]"
 fi
 
-for bad_un_js in "--json" "--keyring-only --json" "--json --keyring-only" "--dry-run --json --json" "--help --json" "--json --help"; do
+for bad_un_js in "--json" "--keyring-only --json" "--json --keyring-only"; do
   read -r -a bad_un_js_argv <<<"$bad_un_js"
   set +e
   bad_un_js_out="$(HOME="$un_js_dir/home" bash "$REPO_ROOT/uninstall.sh" "${bad_un_js_argv[@]}" 2>&1)"
   bad_un_js_rc=$?
   set -e
-  if [[ $bad_un_js_rc -ne 1 || "$bad_un_js_out" != *"Usage:"* || "$bad_un_js_out" == *"Please run as root"* ]]; then
+  if [[ $bad_un_js_rc -ne 1 || "$bad_un_js_out" != "=> --json requires --dry-run. See $CMD_UNINSTALL --help" ]]; then
     un_js_report+=" [bad combo '$bad_un_js': rc=$bad_un_js_rc out=$bad_un_js_out]"
   fi
 done

@@ -3587,15 +3587,15 @@ assert any("Would restore" in a for a in d["actions"]), d["actions"]
   fi
 done
 
-# --de followed by another flag prints usage instead of taking the flag as the id
+# --de followed by another flag is refused instead of taking the flag as the id
 for flag_after_de in --help --list-packages --no-packages --no-keyring --no-polkit-rule; do
   : >"$STUB_LOG"
   set +e
   output="$(run_main_with_stubs "$sudo_pw_dir" --de "$flag_after_de" 2>&1)"
   status=$?
   set -e
-  if [[ $status -eq 1 && "$output" == *"Usage:"* && "$output" == *"Missing argument for --de"* && "$(cat "$STUB_LOG")" != *"sudo -v"* ]]; then
-    pass "main --de $flag_after_de prints usage and exits 1"
+  if [[ $status -eq 1 && "$output" == "=> Missing argument for --de "*". See $CMD_INSTALL --help" && "$(cat "$STUB_LOG")" != *"sudo -v"* ]]; then
+    pass "main --de $flag_after_de names the missing id and exits 1"
   else
     fail "main --de $flag_after_de (status=$status, output=$output)"
   fi

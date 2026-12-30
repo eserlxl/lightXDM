@@ -6432,11 +6432,11 @@ EOF
   chmod 755 "$auto_priv_case/priv_pamd"
 
   if [[ $auto_direct_rc -eq 0 && "$auto_direct_out" == *"enabled for testuser"* &&
-    "$auto_direct_out" == *"Note: cannot read $auto_priv_case/priv_pamd/login; run --status with sudo for an exact result."* &&
+    "$auto_direct_out" == *"Note: cannot read $auto_priv_case/priv_pamd/login; for an exact result, run: sudo $CMD_AUTOLOGIN --status"* &&
     "$auto_direct_out" != *"Permission denied"* &&
     "$auto_direct_out" != *"autologin account"* &&
     $auto_sym_rc -eq 0 && "$auto_sym_out" == *"enabled for testuser"* &&
-    "$auto_sym_out" == *"Note: cannot read $auto_priv_case/pub_pamd/login; run --status with sudo for an exact result."* &&
+    "$auto_sym_out" == *"Note: cannot read $auto_priv_case/pub_pamd/login; for an exact result, run: sudo $CMD_AUTOLOGIN --status"* &&
     "$auto_sym_out" != *"autologin account"* &&
     $auto_miss_rc -eq 0 && "$auto_miss_out" != *"Note: cannot read"* &&
     "$auto_miss_out" != *"autologin account"* &&

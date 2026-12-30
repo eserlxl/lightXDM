@@ -1729,11 +1729,11 @@ def check_install_option_docs(root: Path, errors: list[str]) -> None:
     else:
         call_idx, allowlist = pam_call
         log_line = next(
-            (line for line in script_lines[call_idx + 1 :] if line.lstrip().startswith('log "--pam-only')), None
+            (line for line in script_lines[call_idx + 1 :] if line.lstrip().startswith('refuse_options "--pam-only')), None
         )
         if log_line is None:
             errors.append(
-                'install.sh has no log "--pam-only ..." refusal line after its only_options_seen --pam-only call'
+                'install.sh has no refuse_options "--pam-only ..." refusal line after its only_options_seen --pam-only call'
             )
         elif COMBINE_CLAUSE not in log_line:
             errors.append(f'install.sh --pam-only refusal message has no "{COMBINE_CLAUSE}" clause')

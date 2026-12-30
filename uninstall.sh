@@ -332,15 +332,11 @@ shared_login_state_present() {
 main() {
   local keyring_only=0 dry_run=0 json_mode=0 arg
   local target_uid="" target_gid="" actor_uid shared_login=0 owner_lock_fd
-  local usage="Usage: sudo bash $0 [-h|--help] [--keyring-only] [--dry-run [--json]]"
+  local usage
+  usage="Usage: sudo $(packaged_cmd uninstall.sh || printf 'bash %s' "$0") [-h|--help] [--keyring-only] [--dry-run [--json]]"
   for arg in "$@"; do
     case "$arg" in
       -h | --help)
-        if [[ $# -ne 1 ]]; then
-          echo "Unknown option: $*" >&2
-          echo "$usage" >&2
-          exit 1
-        fi
         echo "$usage"
         echo "  --keyring-only  remove only the keyring lines lightXDM added to /etc/pam.d/login (for switching to autologin)"
         echo "  --dry-run       preview the changes uninstall would make without modifying files or systemd units (no sudo needed for readable files)"
@@ -351,41 +347,22 @@ main() {
         exit 0
         ;;
       --keyring-only)
-        if [[ $keyring_only -eq 1 ]]; then
-          echo "Duplicate option: $arg" >&2
-          echo "$usage" >&2
-          exit 1
-        fi
         keyring_only=1
         ;;
       --dry-run)
-        if [[ $dry_run -eq 1 ]]; then
-          echo "Duplicate option: $arg" >&2
-          echo "$usage" >&2
-          exit 1
-        fi
         dry_run=1
         ;;
       --json)
-        if [[ $json_mode -eq 1 ]]; then
-          echo "Duplicate option: $arg" >&2
-          echo "$usage" >&2
-          exit 1
-        fi
         json_mode=1
         ;;
       *)
-        echo "Unknown option: $arg" >&2
-        echo "$usage" >&2
-        exit 1
+        option_error "Unknown option: $arg" uninstall.sh
         ;;
     esac
   done
 
   if [[ $json_mode -eq 1 && $dry_run -eq 0 ]]; then
-    echo "--json requires --dry-run." >&2
-    echo "$usage" >&2
-    exit 1
+    option_error "--json requires --dry-run." uninstall.sh
   fi
 
   check_state_file_parents "$MACHINE_OWNER_FILE" || return 1
@@ -395,7 +372,7 @@ main() {
       if [[ "$MACHINE_OWNER_UID" == unknown ]]; then
         log "$OWNER_NOTE"
       fi
-      echo "Please run as root (with sudo)."
+      echo "Please run as root (with sudo)." >&2
       exit 1
     fi
     if [[ -n "${TARGET_HOME:-}" && "$TARGET_HOME" != "${HOME:-}" ]]; then
@@ -500,7 +477,7 @@ main() {
     if [[ $dry_run -eq 0 ]]; then
       # Ownership may have changed since the initial privilege check.
       if [[ $EUID -ne 0 ]]; then
-        echo "Please run as root (with sudo)."
+        echo "Please run as root (with sudo)." >&2
         return 1
       fi
       lock_machine_owner || return 1

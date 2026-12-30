@@ -3296,6 +3296,68 @@ if [[ -z "$launcher_report" ]]; then
 else
   fail "package launchers:$launcher_report"
 fi
+
+# The installed package names its own commands in help, errors and hints; a checkout names bash and the path of the
+# script. The copy stands in for the package: its two package paths point into TMP_DIR.
+pkg_names_dir="$TMP_DIR/package_names"
+mkdir -p "$pkg_names_dir/share" "$pkg_names_dir/bin" "$pkg_names_dir/home"
+cp -R "$REPO_ROOT/install.sh" "$REPO_ROOT/uninstall.sh" "$REPO_ROOT/enable-autologin.sh" "$REPO_ROOT/lib" \
+  "$REPO_ROOT/dotfiles" "$REPO_ROOT/pam" "$pkg_names_dir/share/"
+cp "$REPO_ROOT"/bin/* "$pkg_names_dir/bin/"
+sed -i "s#/usr/share/lightxdm\b#$pkg_names_dir/share#; s#/usr/bin/\\\$name#$pkg_names_dir/bin/\$name#" \
+  "$pkg_names_dir/share/lib/common.sh"
+pkg_names_report=""
+pkg_names_check() { # share folder | launcher and options | status | stream that has the text | text
+  local share cmdline want_rc stream want rc=0 other=err
+  IFS='|' read -r share cmdline want_rc stream want <<<"$1"
+  local -a words
+  read -r -a words <<<"$cmdline"
+  HOME="$pkg_names_dir/home" XDG_CONFIG_HOME="$pkg_names_dir/home/.config" XDG_STATE_HOME="$pkg_names_dir/home/.state" \
+    LIGHTXDM_DIR="$share" "$pkg_names_dir/bin/${words[0]}" "${words[@]:1}" \
+    >"$pkg_names_dir/out" 2>"$pkg_names_dir/err" </dev/null || rc=$?
+  if [[ $stream == err ]]; then
+    other=out
+    [[ "$(<"$pkg_names_dir/err")" == "$want" ]] || rc="$rc, wrong text"
+  else
+    grep -qF -- "$want" "$pkg_names_dir/out" || rc="$rc, text missing"
+  fi
+  if [[ "$rc" != "$want_rc" || -s "$pkg_names_dir/$other" ]]; then
+    pkg_names_report+=" [$cmdline: status=$rc, out=$(head -n 3 "$pkg_names_dir/out"), err=$(head -n 3 "$pkg_names_dir/err")]"
+  fi
+}
+for pkg_names_case in \
+  "$pkg_names_dir/share|lightxdm-install --bogus|1|err|=> Unknown option: --bogus. See lightxdm-install --help" \
+  "$pkg_names_dir/share|lightxdm-update --bogus|1|err|=> Unknown option: --bogus. See lightxdm-update --help" \
+  "$pkg_names_dir/share|lightxdm-uninstall --bogus|1|err|=> Unknown option: --bogus. See lightxdm-uninstall --help" \
+  "$pkg_names_dir/share|lightxdm-autologin --bogus|1|err|=> Unknown option: --bogus. See lightxdm-autologin --help" \
+  "$pkg_names_dir/share|lightxdm-install --help|0|out|Usage: lightxdm-install [" \
+  "$pkg_names_dir/share|lightxdm-uninstall --help|0|out|Usage: sudo lightxdm-uninstall [" \
+  "$pkg_names_dir/share|lightxdm-autologin --help|0|out|lightxdm-autologin --status" \
+  "$REPO_ROOT|lightxdm-install --bogus|1|err|=> Unknown option: --bogus. See $(LC_ALL=C.UTF-8 printf 'bash %q' "$REPO_ROOT/install.sh") --help" \
+  "$REPO_ROOT|lightxdm-update --bogus|1|err|=> Unknown option: --bogus. See $(LC_ALL=C.UTF-8 printf 'bash %q' "$REPO_ROOT/install.sh") --update --help"; do
+  pkg_names_check "$pkg_names_case"
+done
+pkg_names_hint="$(
+  # shellcheck source=lib/common.sh disable=SC1091
+  source "$pkg_names_dir/share/lib/common.sh"
+  # shellcheck disable=SC2034 # read by script_cmd
+  SCRIPT_DIR="$pkg_names_dir/share"
+  script_cmd install.sh --update
+  printf '|'
+  script_cmd install.sh
+  printf '|'
+  rm "$pkg_names_dir/bin/lightxdm-update"
+  script_cmd install.sh --update
+)" || pkg_names_report+=" [script_cmd failed]"
+[[ "$pkg_names_hint" == "lightxdm-update|lightxdm-install|bash $(LC_ALL=C.UTF-8 printf %q "$pkg_names_dir/share/install.sh") --update" ]] ||
+  pkg_names_report+=" [hints: $pkg_names_hint]"
+unset -f pkg_names_check
+rm -rf -- "$pkg_names_dir"
+if [[ -z "$pkg_names_report" ]]; then
+  pass "the installed package names lightxdm-* in help, errors and hints, and a checkout names its scripts"
+else
+  fail "names of the package's commands:$pkg_names_report"
+fi
 # Packaged launcher output controls and stdout /dev/full write-error propagation for all four bin/
 # --help paths (lightxdm-install, lightxdm-update including after a valid --dotfile-updates action,
 # lightxdm-uninstall, lightxdm-autologin) plus lightxdm-autologin --status --json and

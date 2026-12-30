@@ -625,8 +625,7 @@ check_autostart_delay_path() {
     off) mode="remove" ;;
     [123456789] | [12][0123456789] | 30) ;;
     *)
-      log "Invalid value for --autostart-delay: $value (valid values: 1-30 or off)"
-      return 1
+      refuse_options "Invalid value for --autostart-delay: $value (valid values: 1-30 or off)"
       ;;
   esac
   _check_lightxdm_config_file_path "autostart-delay" "auto-start delay" "$mode" "$preview"
@@ -639,8 +638,7 @@ check_crash_window_path() {
     default) mode="remove" ;;
     [3456789][0123456789] | [12][0123456789][0123456789] | 300) ;;
     *)
-      log "Invalid value for --crash-window: $value (valid values: 30-300 or default)"
-      return 1
+      refuse_options "Invalid value for --crash-window: $value (valid values: 30-300 or default)"
       ;;
   esac
   _check_lightxdm_config_file_path "crash-window" "crash window" "$mode" "$preview"
@@ -653,8 +651,7 @@ check_session_journal_path() {
     on) ;;
     off) mode="remove" ;;
     *)
-      log "Invalid value for --session-journal: $value (valid values: on or off)"
-      return 1
+      refuse_options "Invalid value for --session-journal: $value (valid values: on or off)"
       ;;
   esac
   _check_lightxdm_config_file_path "session-journal" "session journal" "$mode" "$preview"
@@ -674,7 +671,7 @@ login_file_lacks_setting() {
   install_cmd="$(script_cmd install.sh)"
   if [[ "$SHELL_HOOK_STATUS_KIND" == bash ]]; then
     [[ $preview -eq 0 ]] || return 1
-    remedy="run: $install_cmd --update (if you edited the profile, use $install_cmd --dotfile-updates interactive to review and adopt only ~/.bash_profile, skipping other files; without saved install choices, run instead: $install_cmd --recover --de <id>; <id> is the installed desktop)."
+    remedy="run: $(script_cmd install.sh --update) (if you edited the profile, use $install_cmd --dotfile-updates interactive to review and adopt only ~/.bash_profile, skipping other files; without saved install choices, run instead: $install_cmd --recover --de <id>; <id> is the installed desktop)."
     [[ ! -L "$SHELL_HOOK_STATUS_PATH" ]] ||
       remedy="compare and merge $SCRIPT_DIR/dotfiles/.bash_profile by hand, then choose keep for any pending update in $install_cmd --dotfile-updates interactive."
   else
@@ -840,6 +837,11 @@ only_options_seen() {
     [[ $matched -eq 1 ]] || return 1
   done
   return 0
+}
+
+# Refuse install_main's command line; help_cmd is its local.
+refuse_options() {
+  option_error "$1" "${help_cmd[@]}"
 }
 
 # Parse install.sh's options into install_main's option locals through dynamic scope.
@@ -1022,8 +1024,7 @@ EOF
         ;;
       --set-owner)
         if [[ -z "${2:-}" || "$2" == -* ]]; then
-          log "--set-owner requires an account name."
-          exit 1
+          refuse_options "--set-owner requires an account name."
         fi
         set_owner="$2"
         shift 2
@@ -1046,45 +1047,36 @@ EOF
         ;;
       --shell-snippet)
         if [[ $# -lt 2 || -z "$2" || "$2" == -* ]]; then
-          log "Missing argument for --shell-snippet (valid shells: zsh fish)"
-          echo "$usage" >&2
-          exit 1
+          refuse_options "Missing argument for --shell-snippet (valid shells: zsh fish)"
         fi
         case "$2" in
           zsh | fish) shell_snippet="$2" ;;
           *)
-            log "Invalid shell for --shell-snippet: $2 (valid shells: zsh fish)"
-            exit 1
+            refuse_options "Invalid shell for --shell-snippet: $2 (valid shells: zsh fish)"
             ;;
         esac
         shift 2
         ;;
       --setup-shell)
         if [[ $# -lt 2 || -z "$2" || "$2" == -* ]]; then
-          log "Missing argument for --setup-shell (valid options: zsh fish auto remove)"
-          echo "$usage" >&2
-          exit 1
+          refuse_options "Missing argument for --setup-shell (valid options: zsh fish auto remove)"
         fi
         case "$2" in
           zsh | fish | auto | remove) setup_shell="$2" ;;
           *)
-            log "Invalid option for --setup-shell: $2 (valid options: zsh fish auto remove)"
-            exit 1
+            refuse_options "Invalid option for --setup-shell: $2 (valid options: zsh fish auto remove)"
             ;;
         esac
         shift 2
         ;;
       --setup-gpg)
         if [[ $# -lt 2 || -z "$2" || "$2" == -* ]]; then
-          log "Missing argument for --setup-gpg (valid options: gnome kwallet auto remove)"
-          echo "$usage" >&2
-          exit 1
+          refuse_options "Missing argument for --setup-gpg (valid options: gnome kwallet auto remove)"
         fi
         case "$2" in
           gnome | kwallet | auto | remove) setup_gpg="$2" ;;
           *)
-            log "Invalid option for --setup-gpg: $2 (valid options: gnome kwallet auto remove)"
-            exit 1
+            refuse_options "Invalid option for --setup-gpg: $2 (valid options: gnome kwallet auto remove)"
             ;;
         esac
         shift 2
@@ -1099,45 +1091,36 @@ EOF
         ;;
       --autostart-delay)
         if [[ $# -lt 2 || -z "$2" || "$2" == --* || "$2" == -h ]]; then
-          log "Missing argument for --autostart-delay (valid values: 1-30 or off)"
-          echo "$usage" >&2
-          exit 1
+          refuse_options "Missing argument for --autostart-delay (valid values: 1-30 or off)"
         fi
         case "$2" in
           off | [123456789] | [12][0123456789] | 30) autostart_delay="$2" ;;
           *)
-            log "Invalid value for --autostart-delay: $2 (valid values: 1-30 or off)"
-            exit 1
+            refuse_options "Invalid value for --autostart-delay: $2 (valid values: 1-30 or off)"
             ;;
         esac
         shift 2
         ;;
       --crash-window)
         if [[ $# -lt 2 || -z "$2" || "$2" == --* || "$2" == -h ]]; then
-          log "Missing argument for --crash-window (valid values: 30-300 or default)"
-          echo "$usage" >&2
-          exit 1
+          refuse_options "Missing argument for --crash-window (valid values: 30-300 or default)"
         fi
         case "$2" in
           default | [3456789][0123456789] | [12][0123456789][0123456789] | 300) crash_window="$2" ;;
           *)
-            log "Invalid value for --crash-window: $2 (valid values: 30-300 or default)"
-            exit 1
+            refuse_options "Invalid value for --crash-window: $2 (valid values: 30-300 or default)"
             ;;
         esac
         shift 2
         ;;
       --session-journal)
         if [[ $# -lt 2 || -z "$2" || "$2" == -* ]]; then
-          log "Missing argument for --session-journal (valid values: on or off)"
-          echo "$usage" >&2
-          exit 1
+          refuse_options "Missing argument for --session-journal (valid values: on or off)"
         fi
         case "$2" in
           on | off) session_journal="$2" ;;
           *)
-            log "Invalid value for --session-journal: $2 (valid values: on or off)"
-            exit 1
+            refuse_options "Invalid value for --session-journal: $2 (valid values: on or off)"
             ;;
         esac
         shift 2
@@ -1160,30 +1143,24 @@ EOF
         ;;
       --keyring)
         if [[ $# -lt 2 || "$2" == -* ]]; then
-          log "Missing argument for --keyring (valid backends: gnome kwallet)"
-          echo "$usage" >&2
-          exit 1
+          refuse_options "Missing argument for --keyring (valid backends: gnome kwallet)"
         fi
         case "$2" in
           gnome | kwallet) keyring="$2" ;;
           *)
-            log "Invalid keyring backend: $2 (valid backends: gnome kwallet)"
-            exit 1
+            refuse_options "Invalid keyring backend: $2 (valid backends: gnome kwallet)"
             ;;
         esac
         shift 2
         ;;
       --check-keyring)
         if [[ $# -lt 2 || "$2" == -* ]]; then
-          log "Missing argument for --check-keyring (valid backends: gnome kwallet auto)"
-          echo "$usage" >&2
-          exit 1
+          refuse_options "Missing argument for --check-keyring (valid backends: gnome kwallet auto)"
         fi
         case "$2" in
           gnome | kwallet | auto) check_keyring="$2" ;;
           *)
-            log "Invalid keyring backend: $2 (valid backends: gnome kwallet auto)"
-            exit 1
+            refuse_options "Invalid keyring backend: $2 (valid backends: gnome kwallet auto)"
             ;;
         esac
         shift 2
@@ -1210,8 +1187,7 @@ EOF
         ;;
       --autologin | --password-login)
         if [[ -n "$install_login" && "$install_login" != "$1" ]]; then
-          log "--autologin and --password-login cannot be combined."
-          exit 1
+          refuse_options "--autologin and --password-login cannot be combined."
         fi
         install_login="$1"
         shift
@@ -1220,9 +1196,7 @@ EOF
         case "${2:-}" in
           tux | arch) picture="$2" ;;
           *)
-            log "--picture needs one of: tux arch"
-            echo "$usage" >&2
-            exit 1
+            refuse_options "--picture needs one of: tux arch"
             ;;
         esac
         shift 2
@@ -1241,30 +1215,24 @@ EOF
         ;;
       --login-mode)
         if [[ $# -lt 2 || -z "$2" || "$2" == -* ]]; then
-          log "Missing argument for --login-mode (valid modes: password preset-user autologin)"
-          echo "$usage" >&2
-          exit 1
+          refuse_options "Missing argument for --login-mode (valid modes: password preset-user autologin)"
         fi
         case "$2" in
           password | preset-user | autologin) login_mode="$2" ;;
           *)
-            log "Invalid login mode: $2 (valid modes: password preset-user autologin)"
-            exit 1
+            refuse_options "Invalid login mode: $2 (valid modes: password preset-user autologin)"
             ;;
         esac
         shift 2
         ;;
       --dotfile-updates)
         if [[ $# -lt 2 || -z "$2" || "$2" == -* ]]; then
-          log "Missing argument for --dotfile-updates (valid actions: diff accept dismiss interactive)"
-          echo "$usage" >&2
-          exit 1
+          refuse_options "Missing argument for --dotfile-updates (valid actions: diff accept dismiss interactive)"
         fi
         case "$2" in
           diff | accept | dismiss | interactive) dotfile_updates="$2" ;;
           *)
-            log "Invalid action for --dotfile-updates: $2 (valid actions: diff accept dismiss interactive)"
-            exit 1
+            refuse_options "Invalid action for --dotfile-updates: $2 (valid actions: diff accept dismiss interactive)"
             ;;
         esac
         shift 2
@@ -1299,36 +1267,28 @@ EOF
         ;;
       --from-session)
         if [[ $# -lt 2 || -z "$2" || "$2" == -* ]]; then
-          log "Missing argument for --from-session"
-          echo "$usage" >&2
-          exit 1
+          refuse_options "Missing argument for --from-session"
         fi
         from_session="$2"
         shift 2
         ;;
       --install-session)
         if [[ $# -lt 2 || -z "$2" || "$2" == -* ]]; then
-          log "Missing argument for --install-session"
-          echo "$usage" >&2
-          exit 1
+          refuse_options "Missing argument for --install-session"
         fi
         install_session="$2"
         shift 2
         ;;
       --de)
         if [[ $# -lt 2 || "$2" == -* ]]; then
-          log "Missing argument for --de (valid ids: $(builtin_de_ids))"
-          echo "$usage" >&2
-          exit 1
+          refuse_options "Missing argument for --de (valid ids: $(builtin_de_ids))"
         fi
         de="$2"
         de_specified=1
         shift 2
         ;;
       *)
-        log "Unknown option: $1"
-        echo "$usage" >&2
-        exit 1
+        refuse_options "Unknown option: $1"
         ;;
     esac
     record_seen_opt "$opt"
@@ -1785,9 +1745,7 @@ apply_install() {
 run_install_mode() {
   if [[ $status_only -eq 1 ]]; then
     if ! only_options_seen --status --json; then
-      log "--status cannot be combined with any other option."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--status cannot be combined with any other option."
     fi
     if [[ $json_output -eq 1 ]]; then
       mode_cmd=(show_install_status --json)
@@ -1799,9 +1757,7 @@ run_install_mode() {
 
   if [[ $list_sessions -eq 1 ]]; then
     if ! only_options_seen --list-sessions --json; then
-      log "--list-sessions cannot be combined with any other option (except --json)."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--list-sessions cannot be combined with any other option (except --json)."
     fi
     if [[ $json_output -eq 1 ]]; then
       mode_cmd=(list_desktop_sessions --json)
@@ -1813,9 +1769,7 @@ run_install_mode() {
 
   if [[ -n "$shell_snippet" ]]; then
     if [[ $argument_count -ne 2 ]]; then
-      log "--shell-snippet cannot be combined with any other option."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--shell-snippet cannot be combined with any other option."
     fi
     print_shell_snippet "$shell_snippet" || mode_rc=$?
     return 0
@@ -1823,9 +1777,7 @@ run_install_mode() {
 
   if [[ $preflight_only -eq 1 ]]; then
     if ! only_options_seen --preflight --json; then
-      log "--preflight cannot be combined with any other option (except --json)."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--preflight cannot be combined with any other option (except --json)."
     fi
     if [[ $json_output -eq 1 ]]; then
       run_preflight --json || mode_rc=$?
@@ -1837,9 +1789,7 @@ run_install_mode() {
 
   if [[ $doctor_only -eq 1 ]]; then
     if ! only_options_seen --doctor --json; then
-      log "--doctor cannot be combined with any other option (except --json)."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--doctor cannot be combined with any other option (except --json)."
     fi
     if [[ $json_output -eq 1 ]]; then
       run_doctor --json || mode_rc=$?
@@ -1851,19 +1801,13 @@ run_install_mode() {
 
   if [[ $recover -eq 1 ]]; then
     if ! only_options_seen --recover --dry-run --de --setup-shell; then
-      log "--recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>."
     fi
     if [[ "$setup_shell" == "remove" ]]; then
-      log "--setup-shell remove must be run standalone (not combined with --recover)."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--setup-shell remove must be run standalone (not combined with --recover)."
     fi
     if [[ $de_specified -eq 1 && -z "$de" ]]; then
-      log "--de requires a desktop id."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--de requires a desktop id."
     fi
     if [[ $EUID -eq 0 && $dry_run -eq 0 ]]; then
       log "Do not run --recover as root or with sudo; run it as the user who logs in."
@@ -1876,9 +1820,7 @@ run_install_mode() {
 
   if [[ $resume_autostart -eq 1 ]]; then
     if ! only_options_seen --resume-autostart --dry-run; then
-      log "--resume-autostart takes only optional --dry-run."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--resume-autostart takes only optional --dry-run."
     fi
     if [[ $EUID -eq 0 && $dry_run -eq 0 ]]; then
       log "Do not run --resume-autostart as root or with sudo; run it as the user who logs in."
@@ -1891,14 +1833,10 @@ run_install_mode() {
 
   if [[ $fix_mode -eq 1 ]]; then
     if ! only_options_seen --fix --dry-run --non-interactive --de; then
-      log "--fix takes only optional --dry-run, --non-interactive, and --de <id>."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--fix takes only optional --dry-run, --non-interactive, and --de <id>."
     fi
     if [[ $de_specified -eq 1 && -z "$de" ]]; then
-      log "--de requires a desktop id."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--de requires a desktop id."
     fi
     if [[ $EUID -eq 0 && $dry_run -eq 0 ]]; then
       log "Do not run --fix as root or with sudo; run it as the user who logs in."
@@ -1911,12 +1849,10 @@ run_install_mode() {
 
   if [[ $update -eq 1 ]]; then
     if ! only_options_seen --update --dry-run --non-interactive --dotfile-updates; then
-      log "--update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run $(script_cmd install.sh) with its options."
-      exit 1
+      refuse_options "--update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run $(script_cmd install.sh) with its options."
     fi
     if [[ "$dotfile_updates" == "interactive" && $non_interactive -eq 1 ]]; then
-      log "--dotfile-updates interactive cannot be combined with --non-interactive."
-      exit 1
+      refuse_options "--dotfile-updates interactive cannot be combined with --non-interactive."
     fi
     # The review refuses root (run_dotfile_updates); refuse before the update runs, not after it changed the system.
     if [[ -n "$dotfile_updates" && $EUID -eq 0 && $dry_run -eq 0 && "$dotfile_updates" != diff ]]; then
@@ -1947,8 +1883,7 @@ run_install_mode() {
   fi
   if [[ -n "$check_keyring" ]]; then
     if [[ $argument_count -ne $((2 + json_output)) ]]; then
-      log "--check-keyring cannot be combined with any other option."
-      exit 1
+      refuse_options "--check-keyring cannot be combined with any other option."
     fi
     if [[ $EUID -eq 0 ]]; then
       log "Do not run --check-keyring as root or with sudo; run it in the desktop user's session."
@@ -1970,16 +1905,13 @@ run_install_mode() {
   fi
   if [[ $verify_session -eq 1 ]]; then
     if [[ $sync_env -eq 1 && $json_output -eq 1 ]]; then
-      log "--sync-env cannot be combined with --json."
-      exit 1
+      refuse_options "--sync-env cannot be combined with --json."
     fi
     if [[ $dry_run -eq 1 && $sync_env -eq 0 ]]; then
-      log "--verify-session cannot be combined with any other option."
-      exit 1
+      refuse_options "--verify-session cannot be combined with any other option."
     fi
     if [[ $argument_count -ne $((1 + json_output + sync_env + dry_run)) ]]; then
-      log "--verify-session cannot be combined with any other option."
-      exit 1
+      refuse_options "--verify-session cannot be combined with any other option."
     fi
     if [[ $EUID -eq 0 ]]; then
       log "Do not run --verify-session as root or with sudo; run it in the desktop user's session."
@@ -1998,14 +1930,11 @@ run_install_mode() {
     exit "$verify_status"
   fi
   if [[ $sync_env -eq 1 ]]; then
-    log "--sync-env requires --verify-session."
-    echo "$usage" >&2
-    exit 1
+    refuse_options "--sync-env requires --verify-session."
   fi
   if [[ $session_log -eq 1 ]]; then
     if [[ $argument_count -ne 1 ]]; then
-      log "--session-log cannot be combined with any other option."
-      exit 1
+      refuse_options "--session-log cannot be combined with any other option."
     fi
     if [[ $EUID -eq 0 ]]; then
       log "Do not run --session-log as root or with sudo; run it as the user who logs in."
@@ -2018,39 +1947,27 @@ run_install_mode() {
 
   if [[ $guided -eq 1 ]]; then
     if [[ $argument_count -ne $((1 + dry_run)) ]]; then
-      log "--guided takes only optional --dry-run."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--guided takes only optional --dry-run."
     fi
     return 2
   fi
 
   if [[ -n "$picture" && "$login_mode" != preset-user && "$install_login" != --password-login ]]; then
-    log "--picture goes with --login-mode preset-user or --password-login."
-    echo "$usage" >&2
-    exit 1
+    refuse_options "--picture goes with --login-mode preset-user or --password-login."
   fi
 
   if [[ -n "$login_mode" ]]; then
     if ! only_options_seen --login-mode --dry-run --non-interactive --de --keyring --no-keyring --picture; then
-      log "--login-mode takes only optional --dry-run, --non-interactive, (except with autologin) --de <id> / --keyring <gnome|kwallet> / --no-keyring, and (with preset-user) --picture <tux|arch>."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--login-mode takes only optional --dry-run, --non-interactive, (except with autologin) --de <id> / --keyring <gnome|kwallet> / --no-keyring, and (with preset-user) --picture <tux|arch>."
     fi
     if [[ "$login_mode" == "autologin" && ( $de_specified -eq 1 || -n "$keyring" || $no_keyring -eq 1 ) ]]; then
-      log "--login-mode autologin does not take --de, --keyring, or --no-keyring."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--login-mode autologin does not take --de, --keyring, or --no-keyring."
     fi
     if [[ -n "$keyring" && $no_keyring -eq 1 ]]; then
-      log "--keyring cannot be combined with --no-keyring."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--keyring cannot be combined with --no-keyring."
     fi
     if [[ $de_specified -eq 1 && -z "$de" ]]; then
-      log "--de requires a desktop id."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--de requires a desktop id."
     fi
     check_home_dir_safe || exit 1
     run_login_mode "$login_mode" "$de" "$de_specified" "$keyring" "$dry_run" "$non_interactive" "$no_keyring" "$picture" || mode_rc=$?
@@ -2059,9 +1976,7 @@ run_install_mode() {
 
   if [[ -n "$dotfile_updates" ]]; then
     if ! only_options_seen --dotfile-updates --dry-run; then
-      log "--dotfile-updates takes only optional --dry-run."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--dotfile-updates takes only optional --dry-run."
     fi
     check_home_dir_safe || exit 1
     run_dotfile_updates "$dotfile_updates" "$dry_run" || mode_rc=$?
@@ -2070,51 +1985,37 @@ run_install_mode() {
 
   if [[ -n "$from_session" ]]; then
     if [[ $init_template -eq 0 || ( $de_specified -eq 1 && -z "$de" ) ]]; then
-      log "--from-session requires --init-template --de <custom-id>."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--from-session requires --init-template --de <custom-id>."
     fi
     if is_builtin_de_id "$de"; then
-      log "--from-session is only for custom ids; $de has a built-in template."
-      exit 1
+      refuse_options "--from-session is only for custom ids; $de has a built-in template."
     fi
   fi
 
   if [[ $wayland -eq 1 && $init_template -eq 0 && -z "$install_session" ]]; then
-    log "--wayland requires --init-template --de <custom-id> or --install-session <path>."
-    echo "$usage" >&2
-    exit 1
+    refuse_options "--wayland requires --init-template --de <custom-id> or --install-session <path>."
   fi
 
   if [[ $uwsm -eq 1 ]]; then
     if [[ $init_template -eq 0 && -z "$install_session" ]]; then
-      log "--uwsm requires --init-template --wayland --de <custom-id> or --install-session <path>."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--uwsm requires --init-template --wayland --de <custom-id> or --install-session <path>."
     fi
     if [[ $init_template -eq 1 ]] && is_builtin_de_id "$de"; then
-      log "--uwsm is only for custom ids; $de has a built-in template."
-      exit 1
+      refuse_options "--uwsm is only for custom ids; $de has a built-in template."
     fi
   fi
 
   if [[ "$install_login" == --autologin && $no_keyring -eq 0 ]]; then
-    log "--autologin requires --no-keyring: autologin passes no password, so PAM cannot unlock the keyring."
-    echo "$usage" >&2
-    exit 1
+    refuse_options "--autologin requires --no-keyring: autologin passes no password, so PAM cannot unlock the keyring."
   fi
 
   if [[ $take_pacnew -eq 1 && $pam_only -eq 0 ]]; then
-    log "--take-pacnew requires --pam-only."
-    echo "$usage" >&2
-    exit 1
+    refuse_options "--take-pacnew requires --pam-only."
   fi
 
   if [[ $pam_only -eq 1 ]]; then
     if ! only_options_seen --pam-only --take-pacnew --de --dry-run --non-interactive --no-packages --no-keyring --keyring --no-polkit-rule; then
-      log "--pam-only changes only $LOGIN_FILE and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--pam-only changes only $LOGIN_FILE and cannot be combined with --autologin, --password-login, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session."
     fi
     # Enabling a keyring updates matching choices. Even with --no-keyring, a custom
     # desktop can get its GNOME session type from saved choices or a home template.
@@ -2136,14 +2037,10 @@ run_install_mode() {
 
   if [[ $init_template -eq 1 ]]; then
     if ! only_options_seen --init-template --de --wayland --uwsm --from-session; then
-      log "--init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing."
     fi
     if [[ $de_specified -eq 0 && -z "$from_session" ]]; then
-      log "--init-template requires --de <id>"
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--init-template requires --de <id>"
     fi
     # The template belongs in the desktop user's home, not root's.
     if [[ $EUID -eq 0 ]]; then
@@ -2159,9 +2056,7 @@ run_install_mode() {
       fi
     fi
     if [[ $uwsm -eq 1 && $wayland -eq 0 ]]; then
-      log "--uwsm with --init-template requires --wayland or a wayland-sessions entry: uwsm starts Wayland compositors, not X11 sessions."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--uwsm with --init-template requires --wayland or a wayland-sessions entry: uwsm starts Wayland compositors, not X11 sessions."
     fi
     mode_cmd=(init_xinitrc_template "$de" "$wayland" "$from_session" "" 0 "$uwsm")
     return 2
@@ -2169,18 +2064,13 @@ run_install_mode() {
 
   if [[ -n "$install_session" ]]; then
     if [[ $list_only -eq 1 ]]; then
-      log "--list-packages cannot be combined with --install-session."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--list-packages cannot be combined with --install-session."
     fi
     if [[ "$setup_shell" == "remove" ]]; then
-      log "--setup-shell remove must be run standalone (not combined with install)."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--setup-shell remove must be run standalone (not combined with install)."
     fi
     if [[ -n "$keyring" && $no_keyring -eq 1 ]]; then
-      log "--keyring cannot be combined with --no-keyring."
-      exit 1
+      refuse_options "--keyring cannot be combined with --no-keyring."
     fi
     local RESOLVED_SESSION_ENTRY=""
     resolve_session_name_arg "$install_session" --install-session "$((wayland || uwsm))" || exit 1
@@ -2200,23 +2090,18 @@ run_install_mode() {
 
   if [[ -n "$keyring" ]]; then
     if [[ $no_keyring -eq 1 ]]; then
-      log "--keyring cannot be combined with --no-keyring."
-      exit 1
+      refuse_options "--keyring cannot be combined with --no-keyring."
     fi
     if [[ $de_specified -eq 0 ]]; then
-      log "--keyring requires --de <custom-id>."
-      exit 1
+      refuse_options "--keyring requires --de <custom-id>."
     fi
     if is_builtin_de_id "$de"; then
-      log "--keyring is only for custom ids; $de already has a keyring backend."
-      exit 1
+      refuse_options "--keyring is only for custom ids; $de already has a keyring backend."
     fi
   fi
 
   if [[ $non_interactive -eq 1 && $de_specified -eq 0 ]]; then
-    log "--non-interactive requires --de <id>"
-    echo "$usage" >&2
-    exit 1
+    refuse_options "--non-interactive requires --de <id>"
   fi
 
   if [[ $no_polkit_rule -eq 1 ]]; then
@@ -2225,9 +2110,7 @@ run_install_mode() {
 
   if [[ -n "$setup_shell" && $de_specified -eq 0 ]]; then
     if ! only_options_seen --setup-shell --dry-run; then
-      log "Standalone --setup-shell takes only optional --dry-run (or combine zsh/fish/auto with --recover or --de <id>)."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "Standalone --setup-shell takes only optional --dry-run (or combine zsh/fish/auto with --recover or --de <id>)."
     fi
     if [[ $EUID -eq 0 && $dry_run -eq 0 ]]; then
       log "Do not run --setup-shell standalone as root or with sudo; run it as the user who logs in."
@@ -2239,16 +2122,12 @@ run_install_mode() {
   fi
 
   if [[ "$setup_shell" == "remove" ]]; then
-    log "--setup-shell remove must be run standalone (not combined with install)."
-    echo "$usage" >&2
-    exit 1
+    refuse_options "--setup-shell remove must be run standalone (not combined with install)."
   fi
 
   if [[ -n "$setup_gpg" && $de_specified -eq 0 ]]; then
     if ! only_options_seen --setup-gpg --gpg-ssh --gpg-replace-pinentry --dry-run; then
-      log "Standalone --setup-gpg takes only optional --gpg-ssh, --gpg-replace-pinentry and --dry-run (or combine with --de <id> / --install-session)."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "Standalone --setup-gpg takes only optional --gpg-ssh, --gpg-replace-pinentry and --dry-run (or combine with --de <id> / --install-session)."
     fi
     if [[ $EUID -eq 0 && $dry_run -eq 0 ]]; then
       log "Do not run --setup-gpg standalone as root or with sudo; run it as the user who logs in."
@@ -2262,9 +2141,7 @@ run_install_mode() {
 
   if [[ -n "$autostart_delay" && $de_specified -eq 0 ]]; then
     if ! only_options_seen --autostart-delay --dry-run; then
-      log "Standalone --autostart-delay takes only optional --dry-run (or combine with --de <id> / --install-session)."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "Standalone --autostart-delay takes only optional --dry-run (or combine with --de <id> / --install-session)."
     fi
     if [[ $EUID -eq 0 && $dry_run -eq 0 ]]; then
       log "Do not run --autostart-delay standalone as root or with sudo; run it as the user who logs in."
@@ -2277,9 +2154,7 @@ run_install_mode() {
 
   if [[ -n "$crash_window" && $de_specified -eq 0 ]]; then
     if ! only_options_seen --crash-window --dry-run; then
-      log "Standalone --crash-window takes only optional --dry-run (or combine with --de <id> / --install-session)."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "Standalone --crash-window takes only optional --dry-run (or combine with --de <id> / --install-session)."
     fi
     if [[ $EUID -eq 0 && $dry_run -eq 0 ]]; then
       log "Do not run --crash-window standalone as root or with sudo; run it as the user who logs in."
@@ -2292,9 +2167,7 @@ run_install_mode() {
 
   if [[ -n "$session_journal" && $de_specified -eq 0 ]]; then
     if ! only_options_seen --session-journal --dry-run; then
-      log "Standalone --session-journal takes only optional --dry-run (or combine with --de <id> / --install-session)."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "Standalone --session-journal takes only optional --dry-run (or combine with --de <id> / --install-session)."
     fi
     if [[ $EUID -eq 0 && $dry_run -eq 0 ]]; then
       log "Do not run --session-journal standalone as root or with sudo; run it as the user who logs in."
@@ -2307,59 +2180,40 @@ run_install_mode() {
 
   if [[ -n "$setup_gpg" ]]; then
     if [[ "$setup_gpg" == "remove" ]]; then
-      log "--setup-gpg remove must be run standalone (not combined with install)."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--setup-gpg remove must be run standalone (not combined with install)."
     fi
     if [[ $no_keyring -eq 1 && "$setup_gpg" == "auto" ]]; then
-      log "--setup-gpg auto cannot be combined with --no-keyring; remove --no-keyring or pass --setup-gpg gnome/kwallet explicitly."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--setup-gpg auto cannot be combined with --no-keyring; remove --no-keyring or pass --setup-gpg gnome/kwallet explicitly."
     fi
   fi
 
   if [[ $dry_run -eq 1 ]]; then
     if [[ $de_specified -eq 0 ]]; then
-      log "--dry-run requires --de <id>"
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--dry-run requires --de <id>"
     fi
     if [[ $list_only -eq 1 ]]; then
-      log "Use either --dry-run or --list-packages."
-      exit 1
+      refuse_options "Use either --dry-run or --list-packages."
     fi
   fi
 
   if [[ $list_only -eq 1 ]]; then
     if [[ -n "$autostart_delay" ]]; then
-      log "--list-packages cannot be combined with --autostart-delay."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--list-packages cannot be combined with --autostart-delay."
     fi
     if [[ -n "$crash_window" ]]; then
-      log "--list-packages cannot be combined with --crash-window."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--list-packages cannot be combined with --crash-window."
     fi
     if [[ -n "$session_journal" ]]; then
-      log "--list-packages cannot be combined with --session-journal."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--list-packages cannot be combined with --session-journal."
     fi
     if [[ -n "$setup_shell" || -n "$setup_gpg" || $gpg_ssh -eq 1 || $gpg_replace_pinentry -eq 1 || -n "$install_login" ]]; then
-      log "--list-packages cannot be combined with --setup-shell, --setup-gpg, --autologin or --password-login."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--list-packages cannot be combined with --setup-shell, --setup-gpg, --autologin or --password-login."
     fi
     if ! only_options_seen --list-packages --de --no-keyring --no-packages --no-polkit-rule --non-interactive; then
-      log "--list-packages takes only --de <id>, --no-keyring, --no-packages, --no-polkit-rule and --non-interactive."
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--list-packages takes only --de <id>, --no-keyring, --no-packages, --no-polkit-rule and --non-interactive."
     fi
     if [[ $de_specified -eq 0 ]]; then
-      log "--list-packages requires --de <id> (valid ids: $(builtin_de_ids))"
-      echo "$usage" >&2
-      exit 1
+      refuse_options "--list-packages requires --de <id> (valid ids: $(builtin_de_ids))"
     fi
     if is_builtin_de_id "$de"; then
       if [[ $no_keyring -eq 1 ]]; then
@@ -2395,6 +2249,9 @@ install_main() {
   local sync_env=0
   local session_log=0
   local argument_count=$#
+  # lightxdm-update puts --update first, and has a --help of its own.
+  local help_cmd=(install.sh)
+  [[ "${1:-}" != --update ]] || help_cmd+=(--update)
   local -a seen_opts=()
   local no_polkit_rule=0
   local install_login=""
@@ -2432,7 +2289,8 @@ install_main() {
   local pam_only_saved=0
   local login_mode="" picture=""
   local dotfile_updates=""
-  local usage="Usage: bash $0 [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--gpg-replace-pinentry] [--dry-run]] [--autostart-delay <seconds|off> [--dry-run]] [--crash-window <seconds|default> [--dry-run]] [--session-journal <on|off> [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--resume-autostart [--dry-run]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|preset-user|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring] [--picture <tux|arch>]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json] | --verify-session --sync-env [--dry-run]] [--session-log] [--no-keyring] [--autologin|--password-login [--picture <tux|arch>]] [--update [--dry-run] [--non-interactive] [--dotfile-updates <diff|accept|dismiss|interactive>]] [--pam-only [--take-pacnew]] [--set-owner <user> [--dry-run]]"
+  local usage
+  usage="Usage: $(packaged_cmd install.sh || printf 'bash %s' "$0") [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--gpg-replace-pinentry] [--dry-run]] [--autostart-delay <seconds|off> [--dry-run]] [--crash-window <seconds|default> [--dry-run]] [--session-journal <on|off> [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--resume-autostart [--dry-run]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|preset-user|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring] [--picture <tux|arch>]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json] | --verify-session --sync-env [--dry-run]] [--session-log] [--no-keyring] [--autologin|--password-login [--picture <tux|arch>]] [--update [--dry-run] [--non-interactive] [--dotfile-updates <diff|accept|dismiss|interactive>]] [--pam-only [--take-pacnew]] [--set-owner <user> [--dry-run]]"
   local login_shell="" shell_profile="" shell_hint=""
   local SHELL_HOOK_STATUS_PATH="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
   local mode_rc=0 mode_dispatch=0 saved_args=() update_dotfile_action=""
@@ -2442,29 +2300,22 @@ install_main() {
 
   if [[ -n "$set_owner" ]]; then
     if [[ $argument_count -ne $((2 + dry_run)) ]]; then
-      log "--set-owner takes only the account name and optional --dry-run."
-      return 1
+      refuse_options "--set-owner takes only the account name and optional --dry-run."
     fi
     set_machine_owner "$set_owner" "$dry_run"
     return
   fi
 
   if [[ $json_output -eq 1 && $status_only -eq 0 && $preflight_only -eq 0 && $doctor_only -eq 0 && $list_sessions -eq 0 && -z "$check_keyring" && $verify_session -eq 0 ]]; then
-    log "--json requires --status, --preflight, --doctor, --list-sessions, --check-keyring, or --verify-session."
-    echo "$usage" >&2
-    exit 1
+    refuse_options "--json requires --status, --preflight, --doctor, --list-sessions, --check-keyring, or --verify-session."
   fi
 
   if [[ $gpg_ssh -eq 1 && ( -z "$setup_gpg" || "$setup_gpg" == "remove" ) ]]; then
-    log "--gpg-ssh requires --setup-gpg <gnome|kwallet|auto>."
-    echo "$usage" >&2
-    exit 1
+    refuse_options "--gpg-ssh requires --setup-gpg <gnome|kwallet|auto>."
   fi
 
   if [[ $gpg_replace_pinentry -eq 1 && ( -z "$setup_gpg" || "$setup_gpg" == "remove" ) ]]; then
-    log "--gpg-replace-pinentry requires --setup-gpg <gnome|kwallet|auto>."
-    echo "$usage" >&2
-    exit 1
+    refuse_options "--gpg-replace-pinentry requires --setup-gpg <gnome|kwallet|auto>."
   fi
 
   # PAM and login modes check the home below when they need user state.

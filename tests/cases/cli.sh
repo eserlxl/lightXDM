@@ -1217,7 +1217,7 @@ for lp_flag_case in \
   if [[ $lp_flag_rc -ne 1 || -n "$lp_flag_out" || -s "$lp_flag_log" ||
     -n "$(ls -A "$lp_flag_home")" ||
     "$lp_flag_err_text" != *"$lp_flag_expect_err"* ||
-    "$lp_flag_err_text" != *"Usage: "* ]]; then
+    "$lp_flag_err_text" != *". See $CMD_INSTALL --help" || "$lp_flag_err_text" == *$'\n'* ]]; then
     lp_flag_report+=" [reject($lp_flag_args_str): rc=$lp_flag_rc, out=$lp_flag_out, err=$lp_flag_err_text, log=$(<"$lp_flag_log")]"
   fi
 done
@@ -1265,7 +1265,7 @@ if [[ $lp_flag_rc -ne 0 || "$lp_flag_out" != "$lp_flag_expected" || -z "$lp_flag
 fi
 
 if [[ -z "$lp_flag_report" ]]; then
-  pass "install.sh --list-packages rejects --autologin and --password-login with usage on stderr and leaves plain calls unchanged"
+  pass "install.sh --list-packages rejects --autologin and --password-login in one line on stderr and leaves plain calls unchanged"
 else
   fail "install.sh --list-packages login-flag guard:$lp_flag_report"
 fi
@@ -1386,7 +1386,7 @@ for excl_mode in --status --list-sessions --preflight --doctor; do
       excl_msg_ok=1
     fi
     if [[ $excl_rc -ne 1 || -n "$excl_out" || $excl_msg_ok -ne 1 ||
-      "$excl_err_text" != *"Usage: "* || -s "$excl_sudo_log" || -s "$excl_cmd_log" ]]; then
+      "$excl_err_text" != *". See $CMD_INSTALL --help" || "$excl_err_text" == *$'\n'* || -s "$excl_sudo_log" || -s "$excl_cmd_log" ]]; then
       excl_report+=" [${excl_argv[*]}: rc=$excl_rc, out=$excl_out, err=$excl_err_text, sudo=$(<"$excl_sudo_log"), cmd=$(<"$excl_cmd_log")]"
     fi
   done
@@ -1517,13 +1517,13 @@ else
   fail "quick starts need the folder of the clone beside the checks after the restart"
 fi
 
-# The one-line usage text that option errors print names every long option, except the deprecated --no-polkit-rule.
+# The usage line of --help names every long option, except the deprecated --no-polkit-rule.
 usage_report=""
 set +e
-usage_out="$(bash "$REPO_ROOT/install.sh" --no-such-option 2>&1)"
+usage_out="$(bash "$REPO_ROOT/install.sh" --help 2>&1)"
 usage_rc=$?
 set -e
-[[ $usage_rc -eq 1 ]] || usage_report+=" [--no-such-option rc=$usage_rc]"
+[[ $usage_rc -eq 0 ]] || usage_report+=" [--help rc=$usage_rc]"
 usage_words="$(sed -n '/^Usage: /p' <<<"$usage_out" | LC_ALL=C tr -cs 'A-Za-z0-9-' '\n')"
 mapfile -t usage_opts < <(install_option_specs | sed -nE '/^--no-polkit-rule$/d; s/^(--[^ ]+).*/\1/p')
 if (( ${#usage_opts[@]} < 30 )); then
@@ -2722,7 +2722,6 @@ run_verdict_row() {
   [[ ! -s "$EXCL_MAT_SUDO_LOG" ]] || got_sudo=1
   got_msg=""
   while IFS= read -r l; do
-    [[ "$l" == "Usage: "* ]] && continue
     if [[ -z "$got_msg" ]]; then
       got_msg="$l"
       [[ "$l" == "=> --no-polkit-rule is no longer needed:"* ]] || break

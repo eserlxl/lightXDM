@@ -37,8 +37,8 @@ output="$(run_main_with_stubs "$sudo_pw_dir" --de 2>&1)"
 status=$?
 set -e
 log_content="$(cat "$STUB_LOG")"
-if [[ $status -eq 1 && "$output" == *"Usage:"* && -z "$log_content" ]]; then
-  pass "main --de without id prints usage and exits 1"
+if [[ $status -eq 1 && "$output" == "=> Missing argument for --de "*". See $CMD_INSTALL --help" && -z "$log_content" ]]; then
+  pass "main --de without id names the missing id and exits 1"
 else
   fail "main --de missing arg (status=$status, log=$log_content, output=$output)"
 fi

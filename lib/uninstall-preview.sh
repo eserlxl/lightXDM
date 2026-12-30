@@ -202,7 +202,9 @@ preview_shared_uninstall() {
   if [[ $pam_unknown -eq 1 ]]; then
     pam_status="unknown-needs-root"
     DRY_NEEDS_ROOT=true
-    dry_action "PAM ($LOGIN_FILE): unknown (needs root — rerun with sudo --dry-run to inspect)."
+    local root_opts="--dry-run"
+    [[ $keyring_only -eq 0 ]] || root_opts="--keyring-only --dry-run"
+    dry_action "PAM ($LOGIN_FILE): unknown (needs root — inspect with: sudo $(script_cmd uninstall.sh) $root_opts)."
   fi
 
   if [[ $pam_unknown -eq 0 && "$pam_plan" == restore-backup ]]; then

@@ -2593,9 +2593,9 @@ set -e
 if [[ $status -eq 1 &&
   "$output" == *"--wayland requires --init-template --de <custom-id> or --install-session <path>."* &&
   "$output" == *"--wayland"*"--install-session"* &&
-  "$output" == *"Usage:"* &&
+  "$output" == *". See $CMD_INSTALL --help" &&
   ! -s "$STUB_LOG" && ! -e "$reject_wayland_home/.config" ]]; then
-  pass "--wayland without --init-template or --install-session prints updated usage before any changes"
+  pass "--wayland without --init-template or --install-session names what it goes with before any changes"
 else
   fail "--wayland without --init-template or --install-session (status=$status, output=$output)"
 fi
@@ -3210,8 +3210,7 @@ EOF
   printf '%s\n' '[Service]' 'ExecStart=' 'ExecStart=-/usr/bin/agetty --autologin testuser --noclear %I $TERM' >"$dropins/lightxdm-autologin.conf"
 
   run_rp user "$dropins" "$case_dir/login" "$root/run" "$log" --require-password
-  if [[ $rc -ne 1 || -n "$out" || "$err" != *"Invalid username: '--require-password'."* ||
-    "$err" != *"Usage:"* || "$err" == *"Please run as root"* ||
+  if [[ $rc -ne 1 || -n "$out" || "$err" != "=> Give only --disable, or --disable --require-password. See $CMD_AUTOLOGIN --help" ||
     ! -f "$dropins/lightxdm-autologin.conf" || -n "$log_lines" ]]; then
     echo "arg --require-password alone: rc=$rc out=$out err=$err log=$log_lines"
     return 1
@@ -3219,7 +3218,6 @@ EOF
   for bad_combo in \
     "--require-password --disable" \
     "--disable --require-password extra" \
-    "--disable --require-password --require-password" \
     "--disable --unknown" \
     "testuser --require-password" \
     "--status --require-password" \
@@ -3227,7 +3225,7 @@ EOF
     "--disable --require-password --json"; do
     read -r -a bad_argv <<<"$bad_combo"
     run_rp user "$dropins" "$case_dir/login" "$root/run" "$log" "${bad_argv[@]}"
-    if [[ $rc -ne 1 || -n "$out" || "$err" != *"Usage:"* || "$err" == *"Please run as root"* ||
+    if [[ $rc -ne 1 || -n "$out" || "$err" != "=> "*". See $CMD_AUTOLOGIN --help" || "$err" == *$'\n'* ||
       ( "$bad_combo" == *"--json"* && "$err" != *"--json requires --status."* ) ||
       ! -f "$dropins/lightxdm-autologin.conf" || -n "$log_lines" ]]; then
       echo "bad combo '$bad_combo': rc=$rc out=$out err=$err log=$log_lines"
@@ -3238,8 +3236,7 @@ EOF
   # 2. Non-root refusal leaves drop-ins untouched and never calls systemctl.
   if [[ $EUID -ne 0 ]]; then
     run_rp user "$dropins" "$case_dir/login" "$root/run" "$log" --disable --require-password
-    if [[ $rc -ne 1 || "$out" != *"Please run as root (with sudo)."* || "$err" == *"Usage:"* ||
-      "$out" == *"Disabling TTY1 autologin"* || ! -f "$dropins/lightxdm-autologin.conf" || -n "$log_lines" ]]; then
+    if [[ $rc -ne 1 || -n "$out" || "$err" != "Please run as root (with sudo)." || ! -f "$dropins/lightxdm-autologin.conf" || -n "$log_lines" ]]; then
       echo "non-root refusal: rc=$rc out=$out err=$err log=$log_lines"
       return 1
     fi
@@ -3515,7 +3512,7 @@ EOF
       bash "$REPO_ROOT/install.sh" "${argv[@]}" >"$out_f" 2>"$err_f" || rc=$?
     out="$(<"$out_f")"
     err="$(<"$err_f")"
-    if [[ $rc -ne 1 || -n "$out" || "$err" != "=> Use either --dry-run or --list-packages." ||
+    if [[ $rc -ne 1 || -n "$out" || "$err" != "=> Use either --dry-run or --list-packages. See $CMD_INSTALL --help" ||
       -s "$sudo_log" || -s "$STUB_LOG" || "$(<"$home/sentinel")" != unchanged ||
       "$(find "$home" -type f | wc -l)" -ne 1 ]]; then
       echo "$order: rc=$rc out=$out err=$err sudo=$(<"$sudo_log") stub=$(<"$STUB_LOG")"
@@ -3641,7 +3638,7 @@ EOF
 
   # 1. Numeric-UID usernames (even when getent resolves them to the recorded owner or root) are rejected.
   run_ai 1001 alice 1001
-  if [[ $rc -ne 1 || "$out" != "User '1001' does not exist." || -n "$err" || -n "$log_lines" ]] ||
+  if [[ $rc -ne 1 || -n "$out" || "$err" != "User '1001' does not exist." || -n "$log_lines" ]] ||
     [[ "$(sha256sum -- "$dropins/lightxdm-autologin.conf" 2>/dev/null)" != "$dropin_before" ]] ||
     [[ "$(sha256sum -- "$owner_file" 2>/dev/null)" != "$owner_before" ]]; then
     echo "numeric UID 1001 (owner actor): rc=$rc out=$out err=$err log=$log_lines"
@@ -3649,7 +3646,7 @@ EOF
   fi
 
   run_ai "" "" 1001
-  if [[ $rc -ne 1 || "$out" != "User '1001' does not exist." || -n "$err" || -n "$log_lines" ]] ||
+  if [[ $rc -ne 1 || -n "$out" || "$err" != "User '1001' does not exist." || -n "$log_lines" ]] ||
     [[ "$(sha256sum -- "$dropins/lightxdm-autologin.conf" 2>/dev/null)" != "$dropin_before" ]] ||
     [[ "$(sha256sum -- "$owner_file" 2>/dev/null)" != "$owner_before" ]]; then
     echo "numeric UID 1001 (direct root): rc=$rc out=$out err=$err log=$log_lines"
@@ -3657,7 +3654,7 @@ EOF
   fi
 
   run_ai "" "" 0
-  if [[ $rc -ne 1 || "$out" != "User '0' does not exist." || "$out" == *"UID 0"* || -n "$err" || -n "$log_lines" ]] ||
+  if [[ $rc -ne 1 || -n "$out" || "$err" != "User '0' does not exist." || -n "$log_lines" ]] ||
     [[ "$(sha256sum -- "$dropins/lightxdm-autologin.conf" 2>/dev/null)" != "$dropin_before" ]] ||
     [[ "$(sha256sum -- "$owner_file" 2>/dev/null)" != "$owner_before" ]]; then
     echo "numeric UID 0 (direct root): rc=$rc out=$out err=$err log=$log_lines"
@@ -3666,7 +3663,7 @@ EOF
 
   # 2. A non-2 getent failure reports that the account could not be verified rather than missing.
   run_ai 1001 alice nssfail
-  if [[ $rc -ne 1 || "$out" != "Refusing to enable autologin: could not verify autologin account 'nssfail' (getent exited 3)." || -n "$err" || -n "$log_lines" ]] ||
+  if [[ $rc -ne 1 || -n "$out" || "$err" != "Refusing to enable autologin: could not verify autologin account 'nssfail' (getent exited 3)." || -n "$log_lines" ]] ||
     [[ "$(sha256sum -- "$dropins/lightxdm-autologin.conf" 2>/dev/null)" != "$dropin_before" ]] ||
     [[ "$(sha256sum -- "$owner_file" 2>/dev/null)" != "$owner_before" ]]; then
     echo "getent exit 3 (nssfail): rc=$rc out=$out err=$err log=$log_lines"
@@ -4364,11 +4361,11 @@ builtin_de_id_lists_case() (
     case "$msg_case" in
       missing-de)
         msg_args=(--de)
-        want_msg="=> Missing argument for --de ($want_ids)"
+        want_msg="=> Missing argument for --de ($want_ids). See $CMD_INSTALL --help"
         ;;
       list-no-de)
         msg_args=(--list-packages)
-        want_msg="=> --list-packages requires --de <id> ($want_ids)"
+        want_msg="=> --list-packages requires --de <id> ($want_ids). See $CMD_INSTALL --help"
         ;;
       list-bad-de)
         msg_args=(--list-packages --de bogus)
@@ -4384,7 +4381,7 @@ builtin_de_id_lists_case() (
         ;;
       from-session-builtin)
         msg_args=(--init-template --from-session "$msg_home/fake.desktop" --de plasma)
-        want_msg="=> --from-session is only for custom ids; plasma has a built-in template."
+        want_msg="=> --from-session is only for custom ids; plasma has a built-in template. See $CMD_INSTALL --help"
         ;;
     esac
     msg_rc=0

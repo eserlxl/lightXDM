@@ -154,7 +154,7 @@ old_gnome_auth_line() {
 warn_old_gnome_auth_line() {
   local line
   line="$(old_gnome_auth_line "$(read_pam_file "$LOGIN_FILE" 1)")" || return 0
-  log "WARNING: $LOGIN_FILE has a keyring line of an older lightXDM ($line), which accepts a wrong password when no other rule decides. This run does not change that file; the machine login owner replaces the line with: $(script_cmd install.sh) --update"
+  log "WARNING: $LOGIN_FILE has a keyring line of an older lightXDM ($line), which accepts a wrong password when no other rule decides. This run does not change that file; the machine login owner replaces the line with: $(script_cmd install.sh --update)"
 }
 
 # Check the login file (or its readable copy in $2) for authentication independent of the keyring hooks.

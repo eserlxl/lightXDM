@@ -176,7 +176,7 @@ run_install_mode() {
     log "Do not run --session-log as root or with sudo; run it as the user who logs in."
   fi
   if ! only_options_seen --pam-only --de --dry-run; then
-    log "--pam-only changes only $LOGIN_FILE and cannot be combined with --autologin or --install-session."
+    refuse_options "--pam-only changes only $LOGIN_FILE and cannot be combined with --autologin or --install-session."
   fi
   log "--set-owner takes only the account name and optional --dry-run."
   log "--guided takes only optional --dry-run."
@@ -2133,7 +2133,7 @@ lightXDM/
                 self.assertIn(expected, proc.stderr)
 
     def test_wrapped_option_calls_read_like_one_line(self):
-        pam_call = 'only_options_seen --pam-only --de --dry-run; then\n    log "--pam-only changes only $LOGIN_FILE and '
+        pam_call = 'only_options_seen --pam-only --de --dry-run; then\n    refuse_options "--pam-only changes only $LOGIN_FILE and '
         wrapped_pam_call = pam_call.replace(" --dry-run", " \\\n      --dry-run")
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
@@ -2186,10 +2186,10 @@ lightXDM/
                     "only_options_seen --pam-only",
                     "other_options_seen --pam-only",
                 ),
-                'install.sh has no log "--pam-only ..." refusal line after its only_options_seen --pam-only call': (
+                'install.sh has no refuse_options "--pam-only ..." refusal line after its only_options_seen --pam-only call': (
                     "install.sh",
-                    'log "--pam-only changes',
-                    'log "This changes',
+                    'refuse_options "--pam-only changes',
+                    'refuse_options "This changes',
                 ),
                 'install.sh --pam-only refusal message has no "cannot be combined with" clause': (
                     "install.sh",

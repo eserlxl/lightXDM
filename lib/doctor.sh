@@ -2124,7 +2124,7 @@ run_doctor() {
   if command -v lightxdm-update >/dev/null 2>&1; then
     update_cmd="lightxdm-update"
   else
-    update_cmd="$install_cmd --update"
+    update_cmd="$(script_cmd install.sh --update)"
   fi
 
   local real_user
