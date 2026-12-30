@@ -10,9 +10,9 @@ render_xinitrc() {
   local activation_comment="" start_polkit=0
   case "$id" in
     xfce)
+      # xfce4-session starts polkit-gnome itself, through its own autostart entry.
       title=XFCE
       exec_line='exec startxfce4'
-      start_polkit=1
       ;;
     mate)
       title=MATE

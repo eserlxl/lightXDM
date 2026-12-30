@@ -18,7 +18,7 @@ Older releases installed `/etc/polkit-1/rules.d/49-nopasswd.rules`. The last rul
 
 ## • Manual Polkit Agent Startup
 
-The [desktop table](features.md#multi-desktop-environment-support) names each agent. Plasma, GNOME, Budgie, Cinnamon, LXDE, LXQt and MATE start their own. Arch's `polkit-gnome` has no XDG autostart entry, so the XFCE and i3 templates start it in `~/.xinitrc`.
+The [desktop table](features.md#multi-desktop-environment-support) names each agent. Every desktop except i3 starts its own. On XFCE an autostart entry of Arch's `xfce4-session` starts `polkit-gnome`. i3 has no such entry, so its template starts the agent in `~/.xinitrc`.
 
 ```bash
 if [ -x "${POLKIT_GNOME_AGENT:-/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1}" ]; then

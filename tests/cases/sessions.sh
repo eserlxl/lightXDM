@@ -804,7 +804,7 @@ run_xinit_envd() {
 }
 
 xinit_specs=(
-  "xfce|xfce|XFCE|<unset>|gpg-agent-gnome|0|1|startxfce4"
+  "xfce|xfce|XFCE|<unset>|gpg-agent-gnome|0|0|startxfce4"
   "lxqt|lxqt|LXQt|<unset>|gpg-agent-gnome|0|0|startlxqt"
   "lxde|lxde|LXDE|<unset>|gpg-agent-gnome|1|0|startlxde"
   "mate|mate|MATE|<unset>|gpg-agent-gnome|0|0|mate-session"

@@ -23,7 +23,7 @@ Wayland runs `~/.wayland-session`. X11 uses `startx` and `~/.xinitrc`. **X11 set
 | KDE Plasma (`plasma`) | Wayland | `exec /usr/lib/plasma-dbus-run-session-if-needed /usr/bin/startplasma-wayland` | KWallet | `polkit-kde-agent` |
 | GNOME (`gnome`) | Wayland | `exec /usr/bin/gnome-session` | GNOME Keyring | GNOME Shell |
 | Budgie (`budgie`) | Wayland | `exec /usr/bin/startbudgielabwc` | GNOME Keyring | `budgie-polkit-dialog` |
-| XFCE (`xfce`) | X11 | `exec startxfce4` | GNOME Keyring | `polkit-gnome` via `~/.xinitrc` |
+| XFCE (`xfce`) | X11 | `exec startxfce4` | GNOME Keyring | `polkit-gnome` |
 | i3 (`i3`) | X11 | `exec i3` | GNOME Keyring | `polkit-gnome` via `~/.xinitrc` |
 | LXDE (`lxde`) | X11 | `exec startlxde` | GNOME Keyring | `lxpolkit` from `lxsession` |
 | MATE (`mate`) | X11 | `exec mate-session` | GNOME Keyring | `mate-polkit` |
