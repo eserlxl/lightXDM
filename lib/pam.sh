@@ -779,6 +779,8 @@ plan_keyring_pam_edits() {
 configure_pam() {
   local de preview="${2:-0}" keyring="${3:-gnome}" warn_autologin="${4:-1}"
   de=$1
+  # A verified password command takes precedence over an earlier autologin drop-in.
+  [[ "${tty1_reason:-}" != "Note: ExecStart is set in "* ]] || warn_autologin=0
 
   if [[ $preview -eq 1 ]]; then
     printf 'PAM keyring: %s\n' "$LOGIN_FILE"

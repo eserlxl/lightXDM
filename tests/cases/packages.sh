@@ -3821,6 +3821,9 @@ EOF
     fi
   )
 
+  local owner="lightXDM: no account is recorded as the machine login owner,"
+  owner+=" so updates leave the shared login settings as they are."
+  owner+=" Run in a terminal as the account that set lightXDM up, and answer y: lightxdm-update"
   local renewed="lightXDM: renewed the login files of amy."
   local left="stay as they are, for example because they were edited. Run as that account: lightxdm-update"
   local pending="lightXDM: some login files of"
@@ -4035,14 +4038,18 @@ EOF
       printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin amy --noclear %%I $TERM\n' >"$dropin"
       expect_hook autologin "$added"
       ;;
+    legacy)
+      printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin amy --noclear %%I linux\n' >"$etc/getty.d/override.conf"
+      rm -- "$etc/lightxdm/owner-uid"
+      expect_hook unassigned "$owner"
+      echo 2101 >"$etc/lightxdm/owner-uid"
+      expect_hook autologin "lightXDM: added $etc/getty.d/10-lightxdm-prompt.conf, so TTY1 no longer waits for other services."
+      ;;
     notices)
       rm -- "$etc/lightxdm/owner-uid"
       expect_hook clean
       package_home amy 2104
       echo gnome >"$etc/lightxdm/pam-keyring"
-      local owner="lightXDM: no account is recorded as the machine login owner,"
-      owner+=" so updates leave the shared login settings as they are."
-      owner+=" Run in a terminal as the account that set lightXDM up, and answer y: lightxdm-update"
       expect_hook owner "$renewed" "$owner"
       echo 'auth       optional   pam_gnome_keyring.so' >>"$etc/login"
       echo '# another release' >>"$templates/.bash_profile"
@@ -4065,6 +4072,7 @@ for update_row in \
   "failed|reports a failed write, a broken template and a failed setpriv without claiming renewal" \
   "output|keeps account output off the terminal" \
   "tty|renews only an older TTY1 script, keeps the picture and reports a failure last" \
+  "legacy|adds the prompt beside override.conf only with a recorded owner" \
   "notices|stays quiet on a clean machine and puts owner or keyring advice last"; do
   set +e
   update_report="$(package_update_case "${update_row%%|*}" 2>&1)"

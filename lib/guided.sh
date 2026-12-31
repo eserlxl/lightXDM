@@ -175,17 +175,20 @@ run_guided_wizard() {
     printf '\nNote: %s.\n' "$lock_note"
   fi
 
-  local chosen_uwsm=0
+  local chosen_uwsm=0 custom_tmpl="" custom_keyring=""
+  if [[ "$chosen_kind" == custom ]]; then
+    local custom_id
+    custom_id="$(suggest_custom_session_id "$chosen_entry")"
+    custom_tmpl="$HOME/.config/lightxdm/.xinitrc-$custom_id"
+    [[ "$chosen_type" != wayland ]] || custom_tmpl="$HOME/.config/lightxdm/.wayland-session-$custom_id"
+  fi
   if [[ "$chosen_kind" == custom && "$chosen_type" == wayland ]] && session_command_exists uwsm; then
-    local custom_id="" custom_tmpl=""
     # shellcheck disable=SC2034  # scoped for parse_desktop_session_entry in lib/sessions.sh
     local SESSION_ENTRY_NAME="" SESSION_ENTRY_EXEC_LINE="" SESSION_ENTRY_EXEC_CMD=""
     # shellcheck disable=SC2034  # scoped for parse_desktop_session_entry in lib/sessions.sh
     local SESSION_ENTRY_DESKTOP="" SESSION_ENTRY_TRY_EXEC=""
     # shellcheck disable=SC2034  # scoped for parse_desktop_session_entry in lib/sessions.sh
     local SESSION_ENTRY_HIDDEN=0 SESSION_ENTRY_NO_DISPLAY=0 SESSION_ENTRY_ERROR=""
-    custom_id="$(suggest_custom_session_id "$chosen_entry")"
-    custom_tmpl="$HOME/.config/lightxdm/.wayland-session-$custom_id"
     if [[ ! -e "$custom_tmpl" && ! -L "$custom_tmpl" ]] &&
       parse_desktop_session_entry "$chosen_entry" &&
       [[ "$SESSION_ENTRY_EXEC_CMD" != "uwsm" && "$SESSION_ENTRY_EXEC_CMD" != */uwsm ]]; then
@@ -207,12 +210,16 @@ run_guided_wizard() {
       done
     fi
   fi
+  if [[ "$chosen_kind" == custom ]]; then
+    [[ -f "$custom_tmpl" ]] || custom_tmpl="$chosen_entry"
+    custom_keyring="$(session_file_keyring "$custom_tmpl")" || custom_keyring=gnome
+  fi
 
   # shellcheck disable=SC2034  # scoped for plan_install_owner in lib/owner.sh
   local shared_login=0 claim_owner=0 claim_pending=0 install_uid="" OWNER_NOTE=""
   plan_install_owner 1 1 || return 1
 
-  local chosen_keyring="" chosen_no_keyring="" chosen_login="" chosen_picture=""
+  local chosen_keyring="" chosen_no_keyring="" chosen_login="" chosen_picture="" unlock_label="GNOME Keyring"
   local dm_autologin_dm="" dm_autologin_suffix=""
   if [[ -n "$_PREFLIGHT_DM_AUTOLOGIN_DM" && -n "$DESKTOP_USER" && "$_PREFLIGHT_DM_AUTOLOGIN_USER" == "$DESKTOP_USER" ]]; then
     dm_autologin_dm="$_PREFLIGHT_DM_AUTOLOGIN_DM"
@@ -222,16 +229,20 @@ run_guided_wizard() {
     printf '\n%s\nSkipping login and keyring settings (home files only).\n' "$OWNER_NOTE"
   elif [[ "$chosen_kind" == custom ]]; then
     chosen_login=--password-login
+    local other_keyring=kwallet other_label=KWallet
+    if [[ "$custom_keyring" == kwallet ]]; then
+      unlock_label=KWallet other_keyring=gnome other_label="GNOME Keyring"
+    fi
     while true; do
       printf '\nStep 2 — Login and keyring unlock for %s:\n' "$chosen_entry"
       if [[ -n "$dm_autologin_dm" ]]; then
         printf 'Note: %s currently logs %s in without a password; pick 6 to keep that on TTY1 (the keyring will not unlock by itself), or keep 1 for password login.\n' \
           "$dm_autologin_dm" "$DESKTOP_USER"
       fi
-      printf '  1) TTY1 shows the Arch Linux logo and asks only for your password + GNOME Keyring auto-unlock (default)\n'
+      printf '  1) TTY1 shows the Arch Linux logo and asks only for your password + %s auto-unlock (default)\n' "$unlock_label"
       printf '  2) As 1, but with a picture of Tux (--picture tux)\n'
-      printf '  3) TTY1 asks for user name and password + GNOME Keyring auto-unlock\n'
-      printf '  4) As 3, but with KWallet auto-unlock (--keyring kwallet)\n'
+      printf '  3) TTY1 asks for user name and password + %s auto-unlock\n' "$unlock_label"
+      printf '  4) As 3, but with %s auto-unlock (--keyring %s)\n' "$other_label" "$other_keyring"
       printf '  5) As 3, but without keyring PAM setup (--no-keyring)\n'
       printf '  6) Passwordless TTY1 autologin (--no-keyring --autologin; keyring cannot auto-unlock)%s\n' "$dm_autologin_suffix"
       printf 'Choice [1-6, default 1, q to quit]: '
@@ -243,7 +254,7 @@ run_guided_wizard() {
         "" | 1) chosen_picture=arch; break ;;
         2) chosen_picture=tux; break ;;
         3) break ;;
-        4) chosen_keyring="kwallet"; break ;;
+        4) chosen_keyring="$other_keyring"; break ;;
         5) chosen_no_keyring=1; break ;;
         6) chosen_no_keyring=1; chosen_login=--autologin; break ;;
         q | Q | quit | QUIT)
@@ -255,7 +266,6 @@ run_guided_wizard() {
     done
   else
     chosen_login=--password-login
-    local unlock_label="GNOME Keyring"
     [[ "$chosen_de" == plasma ]] && unlock_label="KWallet"
     while true; do
       printf '\nStep 2 — Login and keyring unlock for %s:\n' "$chosen_de"
@@ -291,15 +301,21 @@ run_guided_wizard() {
   local chosen_disk_password=""
   if [[ $shared_login -eq 1 && -n "$chosen_picture" ]] &&
     disk_password_problem "$DESKTOP_USER" --will-be-preset >/dev/null 2>&1; then
+    local disk_prompt="(--disk-password on; requires both passwords to match)? [y/N]"
+    if disk_password_is_on 1; then
+      chosen_disk_password=on
+      disk_prompt="(already on)? [Y/n]"
+    fi
     while true; do
-      printf 'Reuse the disk passphrase to open the desktop on TTY1 (--disk-password on; requires both passwords to match)? [y/N]: '
+      printf 'Reuse the disk passphrase to open the desktop on TTY1 %s: ' "$disk_prompt"
       if ! IFS= read -r reply; then
         log "Input closed (EOF) during guided setup; no changes were made."
         return 1
       fi
       case "$reply" in
         y | Y | yes | YES) chosen_disk_password="on"; break ;;
-        "" | n | N | no | NO) chosen_disk_password=""; break ;;
+        "") break ;;
+        n | N | no | NO) chosen_disk_password="${chosen_disk_password:+off}"; break ;;
         q | Q | quit | QUIT)
           log "Cancelled by user; no changes were made."
           return 0
@@ -370,7 +386,7 @@ run_guided_wizard() {
     elif [[ "$chosen_kind" == builtin ]] && gpg_backend="$(builtin_de_keyring_backend "$chosen_de" 2>/dev/null)"; then
       :
     else
-      gpg_backend="gnome"
+      gpg_backend="${custom_keyring:-gnome}"
     fi
     if [[ "$chosen_no_keyring" == 1 ]]; then
       gpg_arg="$gpg_backend"

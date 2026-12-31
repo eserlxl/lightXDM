@@ -1836,7 +1836,13 @@ dp_first_install_case() (
   out="$(env "${base_env[@]}" bash "$root/sim_inst/install.sh" --de xfce --no-packages --disk-password on --dry-run 2>&1)" || rc=$?
   [[ $rc -eq 1 && "$out" == *"--disk-password needs the preset-user mode for "* && "$out" != *"would turn on"* ]] ||
     { echo "finished setup: rc=$rc out=$out"; return 1; }
-  rm -- "$root/etc/lightxdm/owner-uid"
+  # After reinstalling with the old home, the first install stopped after it recorded the owner.
+  printf 'de=xfce\nno_packages=1\n' >"$root/state/lightxdm/install-choices"
+  printf 'de=xfce\nupdate=0\nfirst=1\n' >"$root/state/lightxdm/install-pending"
+  out="$(env "${base_env[@]}" bash "$root/sim_inst/install.sh" --de xfce --no-packages --disk-password on --dry-run 2>&1)" ||
+    { echo "stopped with old choices: $out"; return 1; }
+  [[ "$out" == *"picture arch"*"Disk password: would turn on"* ]] || { echo "retry: $out"; return 1; }
+  rm -- "$root/state/lightxdm/install-choices" "$root/state/lightxdm/install-pending" "$root/etc/lightxdm/owner-uid"
   for way in --dry-run --non-interactive; do
     rc=0
     out="$(env "${base_env[@]}" bash "$root/sim_inst/install.sh" --de xfce --no-packages --disk-password on "$way" 2>&1)" || rc=$?
@@ -1850,7 +1856,7 @@ dp_first_install_case() (
   done
 )
 if dp_first_out="$(dp_first_install_case 2>&1)"; then
-  pass "a first install.sh --disk-password on works without a login option, because that install shows the picture, and a later one does not"
+  pass "a first install accepts --disk-password on even on a retry with old choices, and a later install does not"
 else
   fail "a first install.sh --disk-password on: $dp_first_out"
 fi
@@ -2247,7 +2253,7 @@ fi
 rm -rf "$TMP_DIR/dp_stat_doc"
 
 # ===========================================================================
-# 14. --guided (preset-user question, default No) and --update (refresh_initcpio_hook)
+# 14. --guided (preset-user question, default to the current setting) and --update (refresh_initcpio_hook)
 # ===========================================================================
 dp_guided_update_case() (
   local root="$TMP_DIR/dp_guided_upd"
@@ -2256,23 +2262,38 @@ dp_guided_update_case() (
 
   dp_build_env "$root" systemd
   mapfile -d '' -t base_env < <(dp_env_args "$root" 123456)
-  # Ensure preflight passes cleanly for --guided (xfce detected via startxfce4 in stub bin, locale.conf empty).
+  # Make xfce the first detected desktop.
   : >"$root/locale.conf"
-  base_env+=("LOCALE_CONF=$root/locale.conf" "NVIDIA_DRM_MODESET=/nonexistent")
+  base_env+=("LOCALE_CONF=$root/locale.conf" "NVIDIA_DRM_MODESET=/nonexistent" "STUB_PACMAN_MISSING=plasma-desktop gnome-shell")
 
-  # (a) Eligible machine + preset-user (the default in Step 2): default No (empty reply) omits --disk-password on.
-  out="$(printf '1\n\n\n' | env "${base_env[@]}" bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || { echo "guided default-no failed: $out"; return 1; }
-  if [[ "$out" != *"Reuse the disk passphrase"* || "$out" == *"Disk password: would turn on"* ]] ||
-    grep -F -- "Equivalent command:" <<<"$out" | grep -Fq -- "--disk-password on"; then
-    echo "guided default-no mismatch: out=$out"
-    return 1
-  fi
+  # (a) While off, Enter and n omit the option.
+  local reply
+  for reply in "" n; do
+    out="$(printf '1\n\n%s\n' "$reply" | env "${base_env[@]}" bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || { echo "$out"; return 1; }
+    [[ "$out" == *"Reuse the disk passphrase"*"[y/N]:"*"Equivalent command: $CMD_INSTALL --de xfce --password-login --picture arch"$'\n'* ]] ||
+      { echo "guided off ($reply): $out"; return 1; }
+  done
 
   # (b) Eligible machine + preset-user + 'y' adds --disk-password on and previews it.
   out="$(printf '1\n1\ny\n' | env "${base_env[@]}" bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || { echo "guided yes failed: $out"; return 1; }
   if [[ "$out" != *"Reuse the disk passphrase"* || "$out" != *"Disk password: would turn on"* ]] ||
     ! grep -F -- "Equivalent command:" <<<"$out" | grep -Fq -- "--disk-password on"; then
     echo "guided yes mismatch: out=$out"
+    return 1
+  fi
+
+  # While on, Enter and y keep it. A confirmed no removes both PAM lines.
+  dp_pam_cmd "$root/etc/pam.d/login" edit_disk_password_pam_lines add || return 1
+  for reply in "" y; do
+    out="$(printf '1\n1\n%s\n' "$reply" | env "${base_env[@]}" bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || { echo "$out"; return 1; }
+    [[ "$out" == *"Reuse the disk passphrase"*"already on"*" [Y/n]:"*"--picture arch --disk-password on"$'\n'*"Disk password: already on"* ]] ||
+      { echo "guided on ($reply): $out"; return 1; }
+  done
+  dp_sim_install "$root/sim_inst"
+  out="$(printf '1\n1\nn\ny\n' | env "${base_env[@]}" bash "$root/sim_inst/install.sh" --guided 2>&1)" || { echo "$out"; return 1; }
+  if [[ "$out" != *"Equivalent command:"*"--picture arch --disk-password off"$'\n'*"Disk password: would turn off"*"Running:"*"--picture arch --disk-password off"$'\n'* ]] ||
+    dp_pam_cmd "$root/etc/pam.d/login" disk_password_pam_present 1; then
+    echo "guided no while on: $out"
     return 1
   fi
 
@@ -2342,7 +2363,7 @@ dp_guided_update_case() (
   fi
 )
 if dp_gu_out="$(dp_guided_update_case 2>&1)"; then
-  pass "--guided offers --disk-password on (default No) only when eligible in preset-user mode, and --update renews older initramfs hook files with update_note"
+  pass "--guided defaults to current disk password reuse and turns it off on n, and --update renews older initramfs hook files"
 else
   fail "--guided/--update disk-password: $dp_gu_out"
 fi

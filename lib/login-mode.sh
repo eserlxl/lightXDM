@@ -606,16 +606,28 @@ ask_tty1_picture() {
 }
 
 # Print why TTY1 does not ask for a user name and a password with systemd's usual command, or nothing if it does. A file
-# that systemd has not read yet counts as well, because the next reload brings it in.
+# that systemd has not read yet counts as well, because the next reload brings it in. So does a file of the user's own
+# that sets the usual command, perhaps with other options.
 unusual_tty1_login() {
   # shellcheck disable=SC2016  # Expand the argument in the child shell.
   env OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" LOGIN_FILE="$LOGIN_FILE" bash -c '
     source "$1/enable-autologin.sh"
-    verify_tty1_login || exit
-    # Without a running systemd it has read the files on the disk already.
-    system_is_offline ||
-      [[ "$(systemctl show --property=NeedDaemonReload getty@tty1.service 2>/dev/null)" != NeedDaemonReload=yes ]] ||
-      SYSTEMD_RUN_DIR=/nonexistent verify_tty1_login
+    reason="$({
+      verify_tty1_login || exit
+      # Without a running systemd it has read the files on the disk already.
+      system_is_offline ||
+        [[ "$(systemctl show --property=NeedDaemonReload getty@tty1.service 2>/dev/null)" != NeedDaemonReload=yes ]] ||
+        SYSTEMD_RUN_DIR=/nonexistent verify_tty1_login
+    } 2>&1)" || :
+    if [[ -z "$reason" ]]; then
+      # Look below /run, too, when systemd runs. The last folder is the one of the packages.
+      system_is_offline || SYSTEMD_RUN_DIR=/nonexistent
+      # A file that only root can read stays out of this.
+      file="$(show_tty1_unit_on_disk --source 2>/dev/null)" || :
+      packaged="${SYSTEMD_UNIT_DIRS:-/usr/lib/systemd/system}"
+      [[ -z "$file" || "$file" == "${packaged##*:}"/* ]] || reason="Note: ExecStart is set in $file"
+    fi
+    echo "$reason"
   ' bash "$SCRIPT_DIR" 2>&1 || true
 }
 

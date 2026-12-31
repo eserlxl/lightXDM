@@ -45,7 +45,7 @@ Wayland runs `~/.wayland-session`. X11 uses `startx` and `~/.xinitrc`. **X11 set
 
 ### Custom X11 & Wayland Sessions
 
-[Custom installs](installation.md#custom-sessions), including [imports](cli-reference.md#custom-sessions-and-templates), skip package installation. Install the session programs, a [Polkit agent](polkit-support.md#-manual-polkit-agent-startup) and `gnome-keyring` (default) or [`kwallet-pam` with session initialization](kwallet-autounlock.md) yourself. Use `--no-keyring` to skip keyring setup.
+[Custom installs](installation.md#custom-sessions), including [imports](cli-reference.md#custom-sessions-and-templates), skip package installation. Install the session programs, a [Polkit agent](polkit-support.md#-manual-polkit-agent-startup) and `gnome-keyring` or [`kwallet-pam` with session initialization](kwallet-autounlock.md) yourself. A custom session that starts Plasma defaults to KWallet. The others default to GNOME Keyring. Use `--no-keyring` to skip keyring setup.
 
 ### Display Manager Independence & Login Shells
 

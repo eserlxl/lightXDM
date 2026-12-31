@@ -90,6 +90,7 @@ warn_keyring_unlock() {
 
 # Before the first boot no unit is loaded. Say what systemctl show would say about TTY1, from the units on the disk:
 # a file in /etc hides one with the same name below /usr, and the drop-ins count in the order of their names.
+# With --source only name the file that sets the command.
 show_tty1_unit_on_disk() {
   local unit dir file
   local -a unit_dirs=() dropins=("$OVERRIDE_DIR"/*.conf)
@@ -110,25 +111,26 @@ show_tty1_unit_on_disk() {
       [[ ! -e "$file" ]] || printf '%s\t%s\n' "${file##*/}" "$file"
     done | LC_ALL=C sort -t $'\t' -k1,1 -u | cut -f2-
   )
-  printf 'LoadState=loaded\nFragmentPath=%s\nDropInPaths=%s\n' "$unit" "${dropins[*]}"
+  [[ "${1:-}" == --source ]] || printf 'LoadState=loaded\nFragmentPath=%s\nDropInPaths=%s\n' "$unit" "${dropins[*]}"
   # A backslash continues a line, a comment line inside it notwithstanding.
-  awk '
+  awk -v mode="${1:-}" '
     function take() {
       sub(/^[[:space:]]+/, "", text)
       if (text ~ /^\[/) service = (text ~ /^\[Service\][[:space:]]*$/)
       else if (service && sub(/^ExecStart[[:space:]]*=[[:space:]]*/, "", text)) {
         if (text == "") count = 0
-        else start[++count] = text
+        else { start[++count] = text; source = file }
       }
       text = ""
     }
-    FNR == 1 { take(); service = 0 }
+    FNR == 1 { take(); service = 0; file = FILENAME }
     /^[[:space:]]*[#;]/ { next }
     { text = text $0 }
     /(^|[^\\])(\\\\)*\\$/ { sub(/\\$/, " ", text); next }
     { take() }
     END {
       take()
+      if (mode == "--source") { print source; exit }
       for (i = 1; i <= count; i++) {
         $0 = start[i]
         sub(/^-/, ""); gsub(/["\047]/, ""); gsub(/\\\\/, "\\"); gsub(/%[iI]/, "tty1"); $1 = $1
@@ -498,8 +500,12 @@ refresh_tty1_login() (
         fi
       fi
     fi
-  elif dropin_enables_autologin "$OVERRIDE_FILE" || is_legacy_autologin_override "$LEGACY_OVERRIDE_FILE"; then
+  elif dropin_enables_autologin "$OVERRIDE_FILE"; then
     has_mode=1
+  elif is_legacy_autologin_override "$LEGACY_OVERRIDE_FILE"; then
+    # A hand-written override.conf can look exactly like the old one.
+    inspect_machine_owner --uid-only
+    machine_owner_matches && has_mode=1
   fi
   if [[ $has_mode -eq 1 ]]; then
     if [[ ! -e "$PROMPT_OVERRIDE_FILE" && ! -L "$PROMPT_OVERRIDE_FILE" ]]; then

@@ -40,11 +40,13 @@ read_install_pending() {
     esac
   done <"$file"
 }
-# Whether the install that was to set this computer up stopped before its end. Its record says so, and no choices are saved.
+# Older choices can come from a previous system. Newer ones mean the install finished but left its marker behind.
 first_install_stopped() {
-  local file
+  local file choices
   file="$(install_pending_file)"
-  install_choices_readable "$file" && grep -qx first=1 -- "$file" && ! (read_install_choices)
+  install_choices_readable "$file" && grep -qx first=1 -- "$file" || return 1
+  choices="$(install_choices_file)"
+  ! install_choices_readable "$choices" || [[ ! "$choices" -nt "$file" ]]
 }
 # Print the install command for desktop id ($2) using install command ($1), adding --no-packages for custom ids.
 install_de_command() {

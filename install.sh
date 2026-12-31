@@ -902,16 +902,17 @@ password (again only if the package download outlasts sudo's timeout):
   - appends keyring unlock lines to /etc/pam.d/login (backup at /etc/pam.d/login.lightxdm.bak)
   - for GNOME, adds a TTY1-only PAM line to register the login session as Wayland
   - disables installed display managers (uninstall.sh re-enables them)
-  - on the first run, makes TTY1 show the Arch Linux logo and ask only for your password, whoever sits at this computer;
-    other accounts log in on Ctrl+Alt+F2 (--password-login keeps the user name prompt). A later run asks on a terminal
-    before it changes a TTY1 that asks for a user name, and leaves any other login there as it is
+  - if TTY1 uses systemd's usual password login, the first run shows the Arch Linux logo there and asks only for your
+    password. Other accounts log in on Ctrl+Alt+F2 (--password-login keeps the user name prompt). A later run asks
+    on a terminal before making this change. Both leave a login command of your own in place
 
 Options:
   --set-owner <user> as root, assign the machine login configuration to this account (optional --dry-run).
                     Use it to adopt an older install or transfer ownership before the new owner's install.
   --de <id>         configure this desktop: plasma gnome xfce lxqt lxde mate cinnamon budgie i3, or a custom
                     id with a ~/.config/lightxdm/.xinitrc-<id> or .wayland-session-<id> template
-                    (--no-packages implied; defaults to GNOME Keyring; refuses if both templates exist)
+                    (--no-packages implied, refuses if both templates exist)
+                    custom sessions that start Plasma default to KWallet, all others to GNOME Keyring
   --list-packages   print the packages for --de <id> and exit; changes nothing
   --dry-run         preview the resolved install and exit; no sudo or file changes. Without --de <id> it detects the
                     desktop, and stops with the ids to choose from when it finds none or more than one
@@ -957,7 +958,7 @@ Options:
                     password login before configuring PAM
                     (with --no-keyring, remove lightXDM's keyring PAM setup)
   --picture <tux|arch> with --password-login or --login-mode preset-user, TTY1 shows Tux or the Arch Linux logo and
-                    asks only for your password (a first install without a login option does so with arch)
+                    asks only for your password (arch is the default picture)
   --disk-password <on|off> reuse the LUKS disk passphrase to open the desktop and unlock its keyring on TTY1
                     (requires preset-user mode, matching disk and account passwords, and a booted system;
                     standalone with optional --dry-run and --non-interactive, or combined with install / --install-session)

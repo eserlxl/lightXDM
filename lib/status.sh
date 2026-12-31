@@ -915,7 +915,7 @@ status_reproduce_args() {
       if [[ "$disk_pw_state" == on ]]; then
         reproduce_args+=(--disk-password on)
       fi
-    elif [[ "$MACHINE_OWNER_STATUS_CALLER" == owner && -z "$(unusual_tty1_login)" ]]; then
+    elif [[ "$MACHINE_OWNER_STATUS_CALLER" == owner && "$(unusual_tty1_login)" == ?("Note: ExecStart is set in "*) ]]; then
       # Without it a new computer would get the picture.
       reproduce_args+=(--password-login)
     elif [[ $reproduce_no_keyring -eq 1 ]]; then

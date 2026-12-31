@@ -53,7 +53,7 @@ lightxdm-install   # as your regular user, not root
 
 For zsh or fish, remove conflicting start commands first. The installer adds the start block to your login file unless the file or a parent is a symlink. For links [add the start block manually](startx-autologin.md#zsh-and-fish-users).
 
-For [guided setup](cli-reference.md#install-a-desktop) use `lightxdm-install --guided` instead. **The first install changes TTY1 for everyone who uses this computer**: it [shows your account name](startx-autologin.md#preset-user-type-only-your-password) and asks only for your password. Restart and [check the login](#check-the-login).
+For [guided setup](cli-reference.md#install-a-desktop) use `lightxdm-install --guided` instead. If TTY1 uses systemd's usual password login, **the first install changes TTY1 for everyone who uses this computer**. It [shows your account name](startx-autologin.md#preset-user-type-only-your-password) and asks only for your password. Restart and [check the login](#check-the-login).
 
 The [package](https://aur.archlinux.org/packages/lightxdm) installs scripts and templates in `/usr/share/lightxdm`, the README and license in `/usr/share/doc/lightxdm` and guides in `/usr/share/doc/lightxdm/docs`. Pacman tells you to run `lightxdm-install` as your regular user if lightXDM is not already set up. Its [update hook](#package-updates) can renew existing files.
 
@@ -207,7 +207,7 @@ To downgrade, [uninstall in every account](#uninstall) while the newer version i
 
 The first full install on a clean machine records the desktop account's UID in the root-owned `/etc/lightxdm/owner-uid`. This machine login owner manages PAM, TTY1 login and display managers. The owner's commands use `/etc/lightxdm/lock` to prevent concurrent changes. Only the owner and root can open it. The package hook can renew the preset user script outside this lock. Preview ownership and changes with `lightxdm-install --de <id> --dry-run` or `lightxdm-update --dry-run`.
 
-If you reinstall Arch Linux and keep your home folder, the machine counts as clean when no shared lightXDM settings, records or backups remain. Run the full install again, because `lightxdm-update` does not reinstall missing desktop packages or disable display managers. `lightxdm-install --preflight` names the command with your saved choices. For a custom session, install its packages first.
+If you reinstall Arch Linux and keep your home folder, the machine counts as clean when no shared lightXDM settings, records or backups remain. A leftover `10-lightxdm-prompt.conf` alone does not prevent a first install. Run the full install again, because `lightxdm-update` does not reinstall missing desktop packages or disable display managers. `lightxdm-install --preflight` names the command with your saved choices. For a custom session, install its packages first.
 
 Other accounts can set up installed desktops and update home files. They skip packages and shared settings. Automatic unlock requires matching PAM rules. The summary warns about a pause, an unclear launcher or [GNOME's block](#gnome-session-requirements) serving another account. **Test your locker.** Setup warns about GNOME and [light-locker](#screen-locking-with-light-locker) only.
 
@@ -282,7 +282,7 @@ The installer detects built-in desktops by their installed packages. With one ma
 
 Before choosing GNOME, read its [session requirements](#gnome-session-requirements). **GNOME cannot lock the screen without GDM.** On X11, [light-locker works only under LightDM](#screen-locking-with-light-locker).
 
-For the machine login owner, a full install requests the [desktop packages](#dependencies) unless you pass `--no-packages`. Packages that are installed already stay as they are, and `--dry-run` names the missing ones. It then checks the launcher, copies the [login files](#configuration-lifecycle), adds the [start block](startx-autologin.md#zsh-and-fish-users) for a zsh or fish login shell, configures [PAM](#keyring-unlock) and hands the next boot to TTY1. The first install on a computer also makes TTY1 [show the Arch Linux logo and ask only for the password](startx-autologin.md#preset-user-type-only-your-password) of this account. Other accounts log in on Ctrl+Alt+F2.
+For the machine login owner, a full install requests the [desktop packages](#dependencies) unless you pass `--no-packages`. Packages that are installed already stay as they are, and `--dry-run` names the missing ones. It then checks the launcher, copies the [login files](#configuration-lifecycle), adds the [start block](startx-autologin.md#zsh-and-fish-users) for a zsh or fish login shell, configures [PAM](#keyring-unlock) and hands the next boot to TTY1. If TTY1 uses systemd's usual password login, the first install also makes it [show the Arch Linux logo and ask only for the password](startx-autologin.md#preset-user-type-only-your-password) of this account. Other accounts log in on Ctrl+Alt+F2.
 
 **Changes made without asking.** An install and its preview say when a display manager logs you in without a password today, because TTY1 will ask for it. They also say when the command leaves out an option that your last install of the same desktop saved, and name the option that keeps it. The first install says when it leaves a login of your own on TTY1 as it is.
 
@@ -320,8 +320,8 @@ Follow the printed command to move the file aside or unmask a stock display mana
 
 Install the session programs and dependencies first. Choose the keyring before installing. **Setup warns about a missing PAM module but can finish without working unlock.** With the package substitute `lightxdm-install` for `bash install.sh`.
 
-- For GNOME Keyring, install `gnome-keyring`. This is the default (`--keyring gnome`).
-- For KWallet, install `kwallet-pam` and add `--keyring kwallet` to the install command. **KWallet stays locked until the session runs `/usr/lib/pam_kwallet_init`.** Follow the [Sway or X11 example](kwallet-autounlock.md).
+- For GNOME Keyring, install `gnome-keyring`. Add `--keyring gnome` if your session starts Plasma.
+- For KWallet, install `kwallet-pam`. Add `--keyring kwallet` unless your session starts Plasma. **KWallet stays locked until the session runs `/usr/lib/pam_kwallet_init`.** Follow the [Sway or X11 example](kwallet-autounlock.md).
 - To skip keyring setup, add `--no-keyring`. **[Existing keyring lines can remain active](#keyring-unlock).**
 
 **Install from a session entry.** Run `bash install.sh --list-sessions`. For a ready entry, use its `install:` command, for example `bash install.sh --install-session sway` for an installed `sway.desktop`. It implies `--no-packages`. A compatible existing template takes precedence over the entry. To edit first, use its `init:` command, then install the edited template as below. See [import rules](cli-reference.md#custom-sessions-and-templates) for naming conflicts and `--uwsm`.
@@ -338,7 +338,7 @@ bash install.sh --de sway
 
 For X11, run `bash install.sh --init-template --de dwm`, edit the template, then run `bash install.sh --de dwm`. Both imply `--no-packages`. All nine built-in IDs already have a session type and refuse `--init-template --wayland`. See [launcher checks](#what-the-installer-does) before installing.
 
-**Repeat `--de <id> --keyring kwallet` on every full reinstall of a custom session with KWallet.** Omitting the backend selects GNOME Keyring unless the session starts Plasma. Repeat `--no-keyring` if you chose it. For routine upgrades use [`--update`](cli-reference.md#update).
+**Repeat a non-default `--keyring` choice on every full reinstall.** Custom sessions that start Plasma default to KWallet. Other custom sessions default to GNOME Keyring. Repeat `--no-keyring` if you chose it. For routine upgrades use [`--update`](cli-reference.md#update).
 
 A new custom Wayland template has mode `755`. It sets `DESKTOP_SESSION` and `XDG_CURRENT_DESKTOP` to the ID, sets `XDG_SESSION_TYPE=wayland` and sources `~/.gpg-agent-gnome` if present. The default command is `exec <id>`. Edit it if needed, for example `exec Hyprland` for `hyprland`. Imports use `Exec` with its arguments and any `DesktopNames` from the entry.
 
@@ -436,11 +436,11 @@ Before removing an edited regular settings file, the full uninstall saves it as 
 
 ### Login Modes
 
-The first install sets up a preset user with the Arch Linux logo. The owner can choose another login with `--guided`, `--password-login` or `--no-keyring --autologin`. Read [login modes and switching commands](startx-autologin.md#keyring-unlock-trade-off) first. **Without a password PAM cannot unlock the keyring or an encrypted `systemd-homed` home.**
+The first install sets up a preset user with the Arch Linux logo if TTY1 uses systemd's usual password login. The owner can choose another login with `--guided`, `--password-login` or `--no-keyring --autologin`. Read [login modes and switching commands](startx-autologin.md#keyring-unlock-trade-off) first. **Without a password PAM cannot unlock the keyring or an encrypted `systemd-homed` home.**
 
 ### Keyring unlock
 
-Before editing `/etc/pam.d/login`, lightXDM saves a one-time backup at `/etc/pam.d/login.lightxdm.bak`. It appends the missing `auth` and `session` lines for `pam_kwallet5.so` on Plasma, for a [custom session that starts Plasma](cli-reference.md#login-and-keyring) and custom sessions with `--keyring kwallet`, or `pam_gnome_keyring.so` elsewhere. The `auth` line uses `[default=ignore]` so the keyring cannot decide whether the login succeeds.
+Before editing `/etc/pam.d/login`, lightXDM saves a one-time backup at `/etc/pam.d/login.lightxdm.bak`. It appends the missing `auth` and `session` lines for `pam_kwallet5.so` on Plasma, for a [custom session that starts Plasma](cli-reference.md#login-and-keyring) unless you choose `--keyring gnome`, and for custom sessions with `--keyring kwallet`, or `pam_gnome_keyring.so` elsewhere. The `auth` line uses `[default=ignore]` so the keyring cannot decide whether the login succeeds.
 
 `--no-keyring` adds no keyring lines. [GNOME's session-type block](#gnome-session-requirements) still applies. Switching backends replaces only exact lines the backup shows lightXDM added. [Updates](cli-reference.md#update) refresh old lines of the selected backend only.
 

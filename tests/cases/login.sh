@@ -136,6 +136,8 @@ guided_custom_rc=$?
 if [[ $guided_custom_rc -ne 0 ||
   "$guided_custom_out" == *"Start the compositor through uwsm"* ||
   "$guided_custom_out" == *"--uwsm"* ||
+  "$guided_custom_out" != *"only for your password + GNOME Keyring auto-unlock (default)"* ||
+  "$guided_custom_out" != *"4) As 3, but with KWallet auto-unlock (--keyring kwallet)"* ||
   "$guided_custom_out" != *"Equivalent command:"*"--install-session "*"hyprland.desktop --wayland --keyring kwallet --password-login --setup-shell zsh"* ||
   "$guided_custom_out" != *"Session entry: $guided_case/sess/usr/share/wayland-sessions/hyprland.desktop (de=hyprland, mode=wayland"* ||
   "$guided_custom_out" != *"Shell hook (zsh): would create $guided_case/home/.zprofile"* ||
@@ -143,6 +145,37 @@ if [[ $guided_custom_rc -ne 0 ||
   -s "$guided_case/sudo.log" || -e "$guided_case/home/.config/lightxdm/.wayland-session-hyprland" ]]; then
   guided_ok=0
   guided_report+=" [custom wayland+kwallet+zsh (no uwsm) rc=$guided_custom_rc out=$guided_custom_out]"
+fi
+
+# A custom session can start Plasma from the entry or from the template the install reuses.
+guided_keyring_case() (
+  local root="$guided_case/keyring" entry="$guided_case/keyring/usr/share/wayland-sessions/local.desktop"
+  local template="$root/home/.config/lightxdm/.wayland-session-local" out choice keyring args
+  mkdir -p "${entry%/*}" "$root/usr/bin" "${template%/*}"
+  cp "$guided_case/sess/usr/bin/fake-hyprland" "$root/usr/bin/startplasma-wayland"
+  printf '[Desktop Entry]\nName=Local\nExec=/usr/bin/startplasma-wayland\n' >"$entry"
+  for choice in 1 4; do
+    if [[ $choice == 1 ]]; then
+      keyring=kwallet args="--password-login --picture arch"
+    else
+      keyring=gnome args="--keyring gnome --password-login"
+      printf 'exec /usr/bin/startplasma-wayland\n' >"$template"
+      cp "$guided_case/sess/usr/bin/fake-hyprland" "$root/usr/bin/"
+      cp "$guided_case/sess/usr/share/wayland-sessions/hyprland.desktop" "$entry"
+    fi
+    out="$(printf '1\n%s\n' "$choice" | env HOME="$root/home" USER=testuser PATH="$guided_case/bin" \
+      SESSION_ROOT="$root" bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || { echo "$out"; return 1; }
+    [[ "$out" == *"only for your password + KWallet auto-unlock (default)"* &&
+      "$out" == *"3) TTY1 asks for user name and password + KWallet auto-unlock"* &&
+      "$out" == *"4) As 3, but with GNOME Keyring auto-unlock (--keyring gnome)"* &&
+      "$out" == *"Equivalent command: $CMD_INSTALL --install-session $entry --wayland $args"$'\n'* &&
+      "$out" == *"record: $PAM_KEYRING_STATE ($keyring)"* ]] || { echo "choice $choice: $out"; return 1; }
+  done
+)
+if output="$(guided_keyring_case 2>&1)"; then
+  pass "--guided offers KWallet first and GNOME Keyring fourth for a custom Plasma session"
+else
+  fail "--guided custom Plasma keyring: $output"
 fi
 
 printf '#!/bin/bash\nexit 0\n' >"$guided_case/bin/uwsm"
@@ -1203,6 +1236,26 @@ EOF
     echo "row 3e (custom --no-keyring) failed (rc=$rc): $out"
     return 1
   fi
+  # The session of guided_keyring_case with a template that starts Plasma.
+  mkdir -p "$root/home_nokr/.config/lightxdm"
+  printf 'exec /usr/bin/startplasma-wayland\n' >"$root/home_nokr/.config/lightxdm/.wayland-session-local"
+  printf '%s\n' "$((EUID + 4321))" >"$root/etc/lightxdm/other-owner-uid"
+  chmod 644 "$root/etc/lightxdm/other-owner-uid"
+  local owner="" args=""
+  for owner in owner-uid other-owner-uid; do
+    # Another account than the owner gets no question about the login.
+    steps='1\n5\nY\nn\n' args=" --wayland --no-keyring --password-login --setup-gpg kwallet"
+    [[ $owner == owner-uid ]] || steps='1\nY\nn\n' args=" --wayland --setup-gpg auto"
+    rc=0
+    out="$(run_guided_gpg "$steps" "$root/home_nokr" keyring 1 env MACHINE_OWNER_FILE="$root/etc/lightxdm/$owner" \
+      bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+    if [[ $rc -ne 0 || "$out" != *"Configure kwallet pinentry in "* || "$out" != *"$args"$'\n'* ||
+      "$out" != *"GPG configuration (kwallet): would create $root/home_nokr/.gnupg/gpg-agent.conf ($root/bin_tools/pinentry-qt)"* ]]; then
+      echo "row 3e (custom Plasma, $owner) failed (rc=$rc): $out"
+      return 1
+    fi
+  done
+  rm -r "$root/home_nokr/.config"
 
   # 3f. A program that lacks a library is not offered while no keyring brings it (--no-keyring, a custom session, or a
   # second account that sets up its home files only); with a keyring Step 4 stays, and the preview warns.
@@ -1215,8 +1268,6 @@ case "$*" in
 esac
 EOF
   chmod +x "$root/bin_lib/ldd"
-  printf '%s\n' "$((EUID + 4321))" >"$root/etc/lightxdm/other-owner-uid"
-  chmod 644 "$root/etc/lightxdm/other-owner-uid"
   local lib_path="$root/bin_lib:$root/bin_gpg:$root/bin_tools:$guided_case/bin"
   rc=0
   out="$(run_guided_gpg '4\n4\n' "$root/home_nokr" empty_sess 1 env PATH="$lib_path" bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
@@ -4386,9 +4437,16 @@ default_login_case() (
       { [[ $rc -eq 0 && "$out" != *"$shown"* ]] && untouched; } || broken "--password-login"
       installer --status
       [[ "$out" == *$'\n'"Reproduce with: bash install.sh --de xfce --no-packages --password-login"$'\n'* ]] || broken "status with a user name prompt"
+      # Only root can read this drop-in. It sets no command.
+      new_machine first-private first
+      printf '[Service]\nLimitNOFILE=1024\n' >"$dropins/limits.conf"
+      chmod 000 "$dropins/limits.conf"
+      installer "${install[@]}" --non-interactive
+      { [[ $rc -eq 0 && "$out" != *"$stays"* ]] && has_picture; } || broken "a drop-in that only root can read"
       ;;
     stopped)
       new_machine stopped first
+      printf 'de=xfce\nno_packages=1\n' >"$saved/install-choices"
       stops first
       stops again
       installer "${install[@]}" --non-interactive
@@ -4423,12 +4481,42 @@ default_login_case() (
         [[ "$out" == *$'\n'"Reproduce with: bash install.sh --de xfce --no-packages"$'\n'* ]] || broken "status, $item"
         unset "${item%%=*}" LM_GETTY_CAT
       done
-      # An autologin that a later file takes back is none.
-      new_machine own-over first
-      printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin otheruser --noclear %%I linux\n' >"$dropins/autologin.conf"
-      printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --noreset --noclear - linux\n' >"$dropins/b.conf"
-      installer "${install[@]}" --non-interactive
-      { [[ $rc -eq 0 && "$out" == *$'\n'"$shown"$'\n'* && "$out" != *"TTY1 autologin cannot unlock"* ]] && has_picture; } || broken "autologin taken back"
+      ;;
+    instance | reload | unit)
+      new_machine "own-$part" first
+      local file cmd="/usr/bin/agetty --noissue --noclear --noreset - linux"
+      case "$part" in
+        instance)
+          # The later password command takes back the autologin. The last drop-in sets no command.
+          file="$dropins/b.conf"
+          printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin otheruser --noclear %%I linux\n' >"$dropins/autologin.conf"
+          printf '[Service]\nEnvironment=LANG=C \\\n  ExecStart=example\n' >"$dropins/c.conf"
+          printf '[Service]\nExecStart=\nExecStart=-%s\n' "$cmd" >"$file"
+          export LM_GETTY_EXEC="$cmd" LM_GETTY_DROPINS="$dropins/autologin.conf $file $dropins/c.conf"
+          ;;
+        reload)
+          export LM_GETTY_NEED_RELOAD=yes SYSTEMD_UNIT_DIRS="$lm_case/systemd_run:$SYSTEMD_UNIT_DIRS"
+          file="$lm_case/systemd_run/getty@.service.d/local.conf"
+          mkdir -p "${file%/*}"
+          printf '[Service]\nExecStart=\nExecStart=-%s\n' "$cmd" >"$file"
+          ;;
+        unit)
+          rmdir "$lm_case/systemd_run"
+          export SYSTEMD_UNIT_DIRS="$lm_case/etc:$SYSTEMD_UNIT_DIRS"
+          file="$lm_case/etc/getty@.service"
+          printf '[Service]\nExecStart=-%s\n' "$cmd" >"$file"
+          ;;
+      esac
+      for args in --dry-run --non-interactive; do
+        installer "${install[@]}" "$args"
+        [[ $rc -eq 0 && "$out" == *"${stays}ExecStart is set in $file). "* && "$out" != *"picture arch"* &&
+          "$out" != *"TTY1 autologin cannot unlock"* && ! -e "$dropins/lightxdm-autologin.conf" && ! -e "$state/tty1-login" ]] ||
+          broken "$part $args"
+      done
+      installer --status
+      [[ "$out" == *$'\n'"Reproduce with: bash install.sh --de xfce --no-packages --password-login"$'\n'* ]] || broken "status, $part"
+      on_terminal $'y\n' "${install[@]}"
+      [[ $rc -eq 0 && "$out" != *"$question"* && "$out" != *"$stays"* && ! -e "$state/tty1-login" ]] || broken "again, $part"
       ;;
     again)
       new_machine yes finished
@@ -4451,6 +4539,7 @@ default_login_case() (
       { [[ $rc -eq 0 && "$out" != *"$question"* && "$out" != *"$shown"* ]] && untouched; } || broken "no terminal"
       # A record that the first install could not remove does not make this another first one.
       printf 'de=xfce\nupdate=0\nstarted=1\nfirst=1\n' >"$saved/install-pending"
+      touch -d @1 "$saved/install-pending"
       installer "${install[@]}"
       { [[ $rc -eq 0 && "$out" != *"$shown"* ]] && untouched; } || broken "a record left behind"
       for args in "${install[*]} --non-interactive" --update "--pam-only --de xfce"; do
@@ -4537,8 +4626,11 @@ EOF
 )
 for lm_default_spec in \
   "first|a first install shows the Arch picture without a question, with and without a keyring, unless --password-login is given" \
-  "stopped|a first install that is repeated after it stopped shows the Arch picture" \
+  "stopped|a first install still shows the Arch picture after two stops with an old home" \
   "own|a first install leaves an unusual TTY1 login as it is and says why, in the preview too" \
+  "instance|a loaded local password command on TTY1 stays and its drop-in is named" \
+  "reload|a password command waiting for reload stays and its runtime getty drop-in is named" \
+  "unit|before first boot a local password command stays and its unit file is named" \
   "again|a repeated install changes the TTY1 login only after a yes on a terminal, and --update and --pam-only never do" \
   "other|the install of another account asks nothing about TTY1 and leaves it alone" \
   "failed|a first install goes on with the user name prompt when the picture cannot be set up" \
@@ -4757,8 +4849,10 @@ EOF
         uninstall_run "$lm_case/sim/uninstall.sh"
         { [[ $rc -eq 0 && ! -e "$dropin" && ! -s "$busctl_log" ]] && check_kept; } || broken "full uninstall ($item)"
       done
-      # By contrast, lightXDM's exact 10-lightxdm-prompt.conf alone counts as shared login state.
-      rm -rf -- "${dropins:?}"/*
+      ;;
+    alone)
+      # A leftover prompt does not block a first install. Uninstall still recognizes it.
+      rm -- "$MACHINE_OWNER_FILE"
       tty1_prompt_dropin_text >"$prompt"
       # shellcheck disable=SC2016  # Expand arguments in the child shell.
       out="$(env MACHINE_OWNER_FILE="$MACHINE_OWNER_FILE" AUTOLOGIN_DROPIN_DIR="$dropins" OVERRIDE_DIR="$dropins" \
@@ -4769,7 +4863,7 @@ EOF
           (source "$1/uninstall.sh" && shared_login_state_present); s=$?
           printf "%s:%s\n" "$f" "$s"
         ' _ "$REPO_ROOT" 2>&1)"
-      [[ "$out" == "1:0" ]] || broken "freshness (lightxdm copy): $out"
+      [[ "$out" == "0:0" ]] || broken "freshness (lightxdm copy): $out"
       ;;
     rollback)
       # Failed switch without an old copy (both missing dir and existing empty dir) leaves no prompt drop-in or temp file.
@@ -4804,6 +4898,7 @@ for lm_prompt_spec in \
   "remove|--disable, --login-mode password and full uninstall remove 10-lightxdm-prompt.conf and restore SetShowStatus silently" \
   "previews|login-mode, install and uninstall previews name 10-lightxdm-prompt.conf and change nothing" \
   "user-owned|a custom or /dev/null 10-lightxdm-prompt.conf stays untouched across modes, removals, previews and freshness checks" \
+  "alone|a lone prompt allows a first install and is still recognized by uninstall" \
   "rollback|a failed switch restores 10-lightxdm-prompt.conf to its prior state with and without an old copy"; do
   if output="$(prompt_dropin_case "${lm_prompt_spec%%|*}" 2>&1)"; then
     pass "${lm_prompt_spec#*|}"
