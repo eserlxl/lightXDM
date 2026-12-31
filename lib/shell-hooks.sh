@@ -711,11 +711,12 @@ refresh_managed_shell_hooks_on_update() {
       continue
     fi
     # A package update asks nobody, so it replaces only a block that nobody edited, in a file with one name: that of
-    # v1.2.0 to v1.6.2 for zsh or fish. Whoever changes a released block adds its checksum here.
+    # v1.2.0 to v1.7.1 for zsh or fish. Whoever changes a released block adds its checksum here.
     # shellcheck disable=SC2034  # both are read by renew_after_package_update in lib/dotfiles.sh
     if [[ -n "${package_update_left:-}" ]]; then
       case "$(stat -c %h -- "$target") $(awk -v first="$SHELL_HOOK_BEGIN" -v last="$SHELL_HOOK_END" '$0 == first { on = 1 } on; $0 == last { exit }' "$target" | sha256sum)" in
-        "1 257293327d65bbd15af73db709ca1805ef9a0ddaa82128bbfac6bdb2a195fb97"* | "1 760cf03758311c16b5c1bfe6be59ebbdb6a2131e7952ef708c9bc8f901da28b1"*)
+        "1 257293327d65bbd15af73db709ca1805ef9a0ddaa82128bbfac6bdb2a195fb97"* | "1 760cf03758311c16b5c1bfe6be59ebbdb6a2131e7952ef708c9bc8f901da28b1"* | \
+          "1 55fff368c6a6981261b0069e799d437541d538cad52ef2fc1e89d31ee53f3a67"* | "1 a8599e08a14d95019ebcb90a3858c3568141590041b95573307228328194da59"*)
           package_update_due=1
           ;;
         *)

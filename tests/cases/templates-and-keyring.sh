@@ -69,6 +69,7 @@ EOF
     "--session-journal on"
     "--disk-password on --dry-run"
     "--disk-password off --dry-run"
+    "--start-locked --dry-run"
     "--setup-shell zsh --dry-run"
     "--setup-gpg auto --dry-run"
     "--pam-only --dry-run --de i3"

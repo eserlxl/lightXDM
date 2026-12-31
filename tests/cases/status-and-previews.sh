@@ -3399,10 +3399,14 @@ done
 write_v110_bash_profile "$js_dir/v110_profile"
 js_v110="$(<"$js_dir/v110_profile")"
 js_current="$(<"$REPO_ROOT/dotfiles/.bash_profile")"
-# The block of v1.2.0 to v1.6.2 is this version's without the wait for a graphics device. Its pinned hash proves this copy, so
-# whoever changes the block again takes that change out here as well.
+# The block of v1.2.0 to v1.6.2 is this version's without the wait for a graphics device or LIGHTXDM_START_LOCKED.
+# Its pinned hash proves this copy, so whoever changes the block again takes that change out here as well.
 v162_block() {
-  sed '/# The graphics driver can load later/,/^$/d' <<<"$1"
+  # shellcheck disable=SC2016  # literal bash variable names in the profile block
+  sed -e '/# The graphics driver can load later/,/^$/d' \
+    -e 's/so a skipped launch leaves no trace\. --start-locked sets$/so a skipped launch leaves no trace./' \
+    -e '/LIGHTXDM_START_LOCKED=1 to skip it/d' \
+    -e 's/if \[\[ -z \${LIGHTXDM_START_LOCKED:-} && ( -e \$delay_file || -L \$delay_file ) \]\]; then/if [[ -e $delay_file || -L $delay_file ]]; then/' <<<"$1"
 }
 js_v162="$(v162_block "$js_current")"
 # shellcheck disable=SC2016  # the login file holds a literal $HOME

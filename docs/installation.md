@@ -264,7 +264,7 @@ The [CLI reference](cli-reference.md) describes each option in full.
 |---|---|
 | install a desktop, preview an install or run it unattended | [`--guided`, `--de`, `--dry-run`, `--list-packages`, `--no-packages`, `--non-interactive`](cli-reference.md#install-a-desktop) |
 | choose who owns the machine login | [`--set-owner`](cli-reference.md#install-a-desktop) |
-| choose keyring unlock, password login (with or without the user name), disk password reuse or autologin | [`--keyring`, `--no-keyring`, `--autologin`, `--password-login`, `--picture`, `--disk-password`, `--login-mode`](cli-reference.md#login-and-keyring) |
+| choose keyring unlock, password login (with or without the user name), disk password reuse, remote locked Plasma start or autologin | [`--keyring`, `--no-keyring`, `--autologin`, `--password-login`, `--picture`, `--disk-password`, `--start-locked`, `--login-mode`](cli-reference.md#login-and-keyring) |
 | put lightXDM's lines back into `/etc/pam.d/login`, or take over its `.pacnew` | [`--pam-only`, `--take-pacnew`](cli-reference.md#login-and-keyring) |
 | set up a desktop that is not built in, or edit a session template | [`--list-sessions`, `--install-session`, `--init-template`, `--from-session`, `--wayland`, `--uwsm`](cli-reference.md#custom-sessions-and-templates) |
 | check the setup, the keyring or the running session | [`--preflight`, `--status`, `--doctor`, `--check-keyring`, `--verify-session`, `--sync-env`, `--session-log`, `--json`](cli-reference.md#check-the-setup) |

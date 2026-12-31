@@ -234,21 +234,24 @@ shell_file_has_trigger() {
         bundled="$begin"$'\n'"${bundled#*$'\n'"$begin"$'\n'}"
         bundled="${bundled%%$'\n'"$end"$'\n'*}"$'\n'"$end"
         old=('if [[ $- == *i* && -z $DISPLAY' 'fi' ff97a88cd03f5f1bebec6628324c443409c289dddf1a43659553997b5045f537
-          "$begin" "$end" fef3da459921cbe4d33b61beb62fc1b06264af9335ddd3cef5b6f33e93c0c467)
+          "$begin" "$end" fef3da459921cbe4d33b61beb62fc1b06264af9335ddd3cef5b6f33e93c0c467
+          "$begin" "$end" 3c1160182ebda6c77b6c359776c98d00ec93ec421cca42882c6ce4be55b482fa)
         parse=(bash -n)
         [[ "$profile" != *extglob* ]] || parse=(bash -O extglob -n)
         ;;
       .zprofile)
         bundled="$(print_shell_snippet zsh 2>/dev/null)" || bundled=""
         old=('if [[ -o interactive && -z $DISPLAY' 'fi' df497c8fd8b98e4b1ffaf35a2e852919ea43dc0fd2281c5cc0cd6399d62c2ec7
-          'if [[ -o interactive && -z ${DISPLAY:-}' 'fi' 16abe14e248556e868d8ef0505181525755865ae14f538b7722f3ebc606b76e6)
+          'if [[ -o interactive && -z ${DISPLAY:-}' 'fi' 16abe14e248556e868d8ef0505181525755865ae14f538b7722f3ebc606b76e6
+          'if [[ -o interactive && -z ${DISPLAY:-}' 'fi' 2cc2486cec42115e8e6bec15715c39cfb57d69620eeb6b5c8c69e899e9517f95)
         parse=(zsh -f -n)
         ;;
       config.fish)
         bundled="$(print_shell_snippet fish 2>/dev/null)" || bundled=""
         begin='if status is-login; and status is-interactive; and test -z'
         old=("$begin" end 9078abc8f617ff50cffb37934228cd5eb56969a6ae0ab31c6b405e9f01a81014
-          "$begin" end 1c7ca525df7d64ef561564d9e9be1f0a2feb27b54adaf93afe7d48be7a3f7b4c)
+          "$begin" end 1c7ca525df7d64ef561564d9e9be1f0a2feb27b54adaf93afe7d48be7a3f7b4c
+          "$begin" end 1ba7ffcb591c2f73041284cf19027fa70831cbd353605a3845595a15410058af)
         parse=(fish --no-config -n)
         ;;
     esac

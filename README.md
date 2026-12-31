@@ -90,6 +90,7 @@ See [desktop IDs, startup commands and Polkit agents](docs/features.md#multi-des
 - **[Password login](docs/startx-autologin.md#keyring-unlock-trade-off)** is the default on first install. Enter your user name and password.
 - **[Preset user](docs/startx-autologin.md#preset-user-type-only-your-password)** shows everyone your account name. Enter only your password.
 - **[One password for the disk and the desktop](docs/startx-autologin.md#one-password-for-the-disk-and-the-desktop)** lets a LUKS disk passphrase open the preset user's desktop and keyring once at boot when both passwords match (`--disk-password on`).
+- **[Start the desktop from another computer](docs/startx-autologin.md#start-the-desktop-from-another-computer)** starts Plasma on Wayland on TTY1 over SSH with KWallet unlocked and the screen locked (`--start-locked`).
 - **[Autologin](docs/startx-autologin.md#keyring-unlock-trade-off)** gives anyone at the keyboard access. PAM gets no password to unlock your keyring or encrypted `systemd-homed` home.
 
 ## Before you install

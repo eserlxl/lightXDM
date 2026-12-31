@@ -232,10 +232,45 @@ disk_password_initramfs_kind() {
   fi
 }
 
+# Shared checks for --disk-password and --start-locked ($1 = option, $2 = user, $3.. = extra "path pkg" pairs).
+pam_key_login_problem() {
+  local opt="$1" user="$2" part="" problem=""
+  shift 2
+  for part in "/usr/bin/keyctl keyutils" "/usr/bin/unix_chkpwd pam" "/usr/lib/security/pam_systemd_loadkey.so systemd" "$@"; do
+    if [[ ! -e "${SESSION_ROOT:-}${part% *}" ]]; then
+      echo "$opt needs ${part% *}; install it with: sudo pacman -S --needed ${part#* }"
+      return 1
+    fi
+  done
+  # unix_chkpwd knows only the passwords in /etc/shadow.
+  if ! getent -s files passwd "$user" >/dev/null 2>&1; then
+    echo "$opt cannot check the password of $user, whose account is not in /etc/passwd (systemd-homed or a directory service)."
+    return 1
+  fi
+
+  if [[ -f "$LOGIN_FILE" && -r "$LOGIN_FILE" ]]; then
+    problem="$(pam_auth_stack_problem <"$LOGIN_FILE" 2>/dev/null)" || true
+    if [[ -n "$problem" ]]; then
+      echo "$LOGIN_FILE is $problem; $opt needs a working login file."
+      return 1
+    fi
+  elif [[ -e "$LOGIN_FILE" && ! -f "$LOGIN_FILE" ]] || [[ -L "$LOGIN_FILE" && ! -e "$LOGIN_FILE" ]]; then
+    echo "$LOGIN_FILE is not a regular file; $opt needs a regular login file (reinstall util-linux with: sudo pacman -S util-linux)."
+    return 1
+  elif ! pam_path_needs_sudo "$LOGIN_FILE" 0; then
+    echo "$LOGIN_FILE is missing; lightXDM will not create it."
+    return 1
+  fi
+  if problem="$(pam_passwordless_auth_before_keyring --appended 2>/dev/null)" && [[ -n "$problem" ]]; then
+    echo "The login has a passwordless rule before the keyring lines ($problem), so it does not ask for the passphrase."
+    return 1
+  fi
+}
+
 # Print one sentence that says why account $1 cannot have the setting, with the command that repairs it where there is
 # one, and return 1. Return 0 when it can. $2 is --will-be-preset while this command sets up the preset-user mode itself.
 disk_password_problem() {
-  local user="$1" problem="" match="" part="" config="" hook="" kind="" install_cmd
+  local user="$1" match="" config="" hook="" kind="" install_cmd
   local tty1_login="${MACHINE_OWNER_FILE%/*}/tty1-login" dropin="$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf"
   local conf_file="${INITCPIO_ROOT:-}/etc/mkinitcpio.conf"
   install_cmd="$(script_cmd install.sh)"
@@ -268,32 +303,7 @@ disk_password_problem() {
     echo "The root file system is not on an encrypted (crypt) device, so there is no disk passphrase to use."
     return 1
   fi
-  for part in "/usr/bin/keyctl keyutils" "/usr/bin/unix_chkpwd pam" "/usr/lib/security/pam_systemd_loadkey.so systemd"; do
-    if [[ ! -e "${SESSION_ROOT:-}${part% *}" ]]; then
-      echo "--disk-password needs ${part% *}; install it with: sudo pacman -S --needed ${part#* }"
-      return 1
-    fi
-  done
-  # unix_chkpwd knows only the passwords in /etc/shadow.
-  if ! getent -s files passwd "$user" >/dev/null 2>&1; then
-    echo "--disk-password cannot check the password of $user, whose account is not in /etc/passwd (systemd-homed or a directory service)."
-    return 1
-  fi
-
-  if [[ -f "$LOGIN_FILE" && -r "$LOGIN_FILE" ]]; then
-    problem="$(pam_auth_stack_problem <"$LOGIN_FILE" 2>/dev/null)" || true
-    if [[ -n "$problem" ]]; then
-      echo "$LOGIN_FILE is $problem; --disk-password needs a working login file."
-      return 1
-    fi
-  elif ! pam_path_needs_sudo "$LOGIN_FILE" 0; then
-    echo "$LOGIN_FILE is missing; lightXDM will not create it."
-    return 1
-  fi
-  if problem="$(pam_passwordless_auth_before_keyring --appended 2>/dev/null)" && [[ -n "$problem" ]]; then
-    echo "The login has a passwordless rule before the keyring lines ($problem), so it does not ask for the passphrase."
-    return 1
-  fi
+  pam_key_login_problem --disk-password "$user" || return 1
 
   if ! kind="$(disk_password_initramfs_kind)"; then
     echo "Cannot tell which initramfs opened the disk (systemctl show -p InitRDTimestampMonotonic failed)."

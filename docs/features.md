@@ -66,6 +66,7 @@ By default, if the previous 30 seconds include three launches, the next login pa
 - **Autologin supplies no password. A fingerprint can also leave the keyring locked.** [GNOME's PAM block](installation.md#gnome-session-requirements) applies even with `--no-keyring`.
 - In preset-user and autologin modes, [`10-lightxdm-prompt.conf`](startx-autologin.md#immediate-tty1-prompt) switches `getty@tty1.service` to `Type=simple` so the prompt or desktop stands at once instead of waiting up to five seconds under `Type=idle`.
 - In preset-user mode on an encrypted root disk, [`--disk-password on`](startx-autologin.md#one-password-for-the-disk-and-the-desktop) reuses the LUKS disk passphrase once at boot to log in and unlock your keyring when both passwords match, while still prompting after a logout and on other TTYs.
+- From another login such as SSH, [`--start-locked`](startx-autologin.md#start-the-desktop-from-another-computer) starts Plasma on Wayland on TTY1 with KWallet unlocked and the screen locked, using temporary runtime files under `/run` without modifying `/etc`.
 - [Polkit](polkit-support.md#-power-actions-use-systemds-defaults) uses system defaults for power actions and USB mounting.
 - The [GPG helper](gpg-agent.md#how-it-works) selects `gpg-agent`'s SSH socket when `gpg-agent.conf` enables SSH support. Otherwise `gpg` starts the agent when it needs it. With the passphrase saved in the keyring, [your login password opens your keys too](gpg-agent.md#let-the-login-password-open-your-keys). [Pinentry setup](gpg-agent.md#automated-setup---setup-gpg) preserves existing `pinentry-program` settings outside its block by default.
 
@@ -73,7 +74,7 @@ By default, if the previous 30 seconds include three launches, the next login pa
 
 | Task | Where to look |
 |---|---|
-| Choose a password login, preset user, one-password disk unlock or autologin | [Login modes](startx-autologin.md#keyring-unlock-trade-off) and [disk password](startx-autologin.md#one-password-for-the-disk-and-the-desktop) |
+| Choose a password login, preset user, one-password disk unlock, remote locked Plasma start or autologin | [Login modes](startx-autologin.md#keyring-unlock-trade-off), [disk password](startx-autologin.md#one-password-for-the-disk-and-the-desktop) and [remote start](startx-autologin.md#start-the-desktop-from-another-computer) |
 | Set session variables with `environment.d` or change the startup command | [Session files and backups](installation.md#session-files-and-backups) |
 | Check a machine before installation or a running session afterwards | [Setup checks](cli-reference.md#check-the-setup) |
 | Review changed files before accepting an update | [Update and dotfile options](cli-reference.md#update) |

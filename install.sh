@@ -525,6 +525,7 @@ GPG_CONF_END="# <<< lightXDM GPG setup <<<"
 . "$SCRIPT_DIR/lib/login-mode.sh"
 . "$SCRIPT_DIR/lib/disk-initramfs.sh"
 . "$SCRIPT_DIR/lib/disk-password.sh"
+. "$SCRIPT_DIR/lib/start-locked.sh"
 
 # Print the trimmed ~/.config/lightxdm/<name> path under HOME.
 lightxdm_config_file_path() {
@@ -948,6 +949,8 @@ Options:
   --disk-password <on|off> reuse the LUKS disk passphrase to open the desktop and unlock its keyring on TTY1
                     (requires preset-user mode, matching disk and account passwords, and a booted system;
                     standalone with optional --dry-run and --non-interactive, or combined with install / --install-session)
+  --start-locked    start Plasma on Wayland on TTY1 from another login (such as SSH) with the screen locked
+                    (machine login owner only; reads your password once on a terminal; optional --dry-run)
   --update          apply a newer lightXDM to the last finished install with its saved choices, changing
                     only what lightXDM installed and you left as it was: edited dotfiles stay (the template
                     goes beside them as *.lightxdm-new), removed packages stay removed, display managers you
@@ -1178,6 +1181,10 @@ EOF
             ;;
         esac
         shift 2
+        ;;
+      --start-locked)
+        start_locked=1
+        shift
         ;;
       --dry-run)
         dry_run=1
@@ -1943,6 +1950,19 @@ run_install_mode() {
     return 0
   fi
 
+  if [[ $start_locked -eq 1 ]]; then
+    if ! only_options_seen --start-locked --dry-run; then
+      refuse_options "--start-locked takes only optional --dry-run."
+    fi
+    if [[ $EUID -eq 0 && $dry_run -eq 0 ]]; then
+      log "Do not run --start-locked as root or with sudo; run it as the user who logs in."
+      exit 1
+    fi
+    check_home_dir_safe || exit 1
+    run_start_locked "$dry_run" || mode_rc=$?
+    return 0
+  fi
+
   if [[ $fix_mode -eq 1 ]]; then
     if ! only_options_seen --fix --dry-run --non-interactive --de; then
       refuse_options "--fix takes only optional --dry-run, --non-interactive, and --de <id>."
@@ -2393,6 +2413,7 @@ install_main() {
   local crash_window=""
   local session_journal=""
   local disk_password=""
+  local start_locked=0
   # shellcheck disable=SC2034  # Filled and read by name in validate_setup_gpg and apply_gpg_setup.
   local -A gpg_edit
   local preflight_only=0
@@ -2416,7 +2437,7 @@ install_main() {
   local login_mode="" picture=""
   local dotfile_updates=""
   local usage
-  usage="Usage: $(packaged_cmd install.sh || printf 'bash %s' "$0") [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|none|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--gpg-replace-pinentry] [--dry-run]] [[--autostart-delay <seconds|off>] [--crash-window <seconds|default>] [--session-journal <on|off>] [--dry-run]] [--disk-password <on|off> [--dry-run] [--non-interactive]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--resume-autostart [--dry-run]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|preset-user|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring] [--picture <tux|arch>]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json] | --verify-session --sync-env [--dry-run]] [--session-log] [--no-keyring] [--autologin|--password-login [--picture <tux|arch>]] [--update [--dry-run] [--non-interactive] [--dotfile-updates <diff|accept|dismiss|interactive>]] [--undo-update [--dry-run]] [--pam-only [--take-pacnew]] [--set-owner <user> [--dry-run]]"
+  usage="Usage: $(packaged_cmd install.sh || printf 'bash %s' "$0") [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|none|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--gpg-replace-pinentry] [--dry-run]] [[--autostart-delay <seconds|off>] [--crash-window <seconds|default>] [--session-journal <on|off>] [--dry-run]] [--disk-password <on|off> [--dry-run] [--non-interactive]] [--start-locked [--dry-run]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--resume-autostart [--dry-run]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|preset-user|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring] [--picture <tux|arch>]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json] | --verify-session --sync-env [--dry-run]] [--session-log] [--no-keyring] [--autologin|--password-login [--picture <tux|arch>]] [--update [--dry-run] [--non-interactive] [--dotfile-updates <diff|accept|dismiss|interactive>]] [--undo-update [--dry-run]] [--pam-only [--take-pacnew]] [--set-owner <user> [--dry-run]]"
   local login_shell="" shell_profile="" shell_hint=""
   local SHELL_HOOK_STATUS_PATH="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
   local mode_rc=0 mode_dispatch=0 saved_args=() update_dotfile_action=""

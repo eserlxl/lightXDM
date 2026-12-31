@@ -2318,3 +2318,905 @@ else
   fail "--guided/--update disk-password: $dp_gu_out"
 fi
 rm -rf "$TMP_DIR/dp_guided_upd"
+
+# ===========================================================================
+# 14. --start-locked: remote locked Plasma start on TTY1
+# ===========================================================================
+sl_build_env() {
+  local root="$1" uid="$((EUID == 0 ? 1000 : EUID))" gid=""
+  gid="$(id -g 2>/dev/null || echo "$uid")"
+  rm -rf -- "$root"
+  mkdir -p "$root/home/.config/lightxdm" "$root/state/lightxdm" "$root/bin" \
+    "$root/etc/pam.d" "$root/etc/lightxdm" "$root/etc/getty@tty1.service.d" \
+    "$root/etc/systemd/system" "$root/run/systemd/system" "$root/run/lightxdm" \
+    "$root/sess/usr/bin" "$root/sess/usr/lib/security" "$root/sess/usr/lib/pam.d" \
+    "$root/sl_state" "$root/snapshot"
+  chmod 755 "$root/etc/lightxdm" "$root/etc/pam.d" "$root/etc/getty@tty1.service.d" \
+    "$root/run/systemd/system" "$root/run/lightxdm"
+
+  printf '%s\n' "$uid" >"$root/etc/lightxdm/owner-uid"
+  chmod 644 "$root/etc/lightxdm/owner-uid"
+  : >"$root/etc/lightxdm/lock"
+  chmod 600 "$root/etc/lightxdm/lock"
+  printf 'de=plasma\nno_packages=1\nno_keyring=0\n' >"$root/state/lightxdm/install-choices"
+  cp "$REPO_ROOT/dotfiles/.wayland-session-plasma" "$root/home/.wayland-session"
+  chmod 755 "$root/home/.wayland-session"
+  cp "$REPO_ROOT/dotfiles/.bash_profile" "$root/home/.bash_profile"
+  : >"$root/cmdline"
+
+  printf '#%%PAM-1.0\nauth       include      system-local-login\nsession    include      system-local-login\nauth       [default=ignore]   pam_kwallet5.so\nsession    optional   pam_kwallet5.so force_run\n' >"$root/etc/pam.d/login"
+  chmod 644 "$root/etc/pam.d/login"
+  printf 'auth required pam_unix.so\n' >"$root/sess/usr/lib/pam.d/system-local-login"
+  touch "$root/sess/usr/lib/security/"{pam_systemd_loadkey.so,pam_kwallet5.so,pam_unix.so}
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$root/sess/usr/bin/startplasma-wayland"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$root/sess/usr/lib/plasma-dbus-run-session-if-needed"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$root/sess/usr/lib/kscreenlocker_greet"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$root/sess/usr/bin/keyctl"
+  chmod +x "$root/sess/usr/bin/startplasma-wayland" "$root/sess/usr/lib/plasma-dbus-run-session-if-needed" \
+    "$root/sess/usr/lib/kscreenlocker_greet" "$root/sess/usr/bin/keyctl"
+
+  printf 's3cr3t!pass' >"$root/sl_state/expect-pw"
+  chmod 600 "$root/sl_state/expect-pw"
+
+  # unix_chkpwd stand-in: verifies <expected_pw>\0 on stdin; records argv+env (never stdin).
+  cat >"$root/sess/usr/bin/unix_chkpwd" <<'EOF'
+#!/usr/bin/env bash
+{
+  printf 'CMD=unix_chkpwd ARGV=%s\n' "$*"
+  env
+} >>"$SL_AUDIT_LOG"
+printf 'unix_chkpwd %s\n' "$*" >>"$SL_STEPS_LOG"
+case "${SL_MODE:-}" in
+  came-in) printf '9 1001 otheruser tty\n' >"$SL_STATE_DIR/tty1-session" ;;
+  new-owner) echo 4242 >"$MACHINE_OWNER_FILE" ;;
+  elsewhere) : >"$SL_STATE_DIR/desktop-elsewhere" ;;
+esac
+PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import os, sys
+got = sys.stdin.buffer.read()
+with open(os.path.join(os.environ["SL_STATE_DIR"], "expect-pw"), "rb") as f:
+    want = f.read() + b"\x00"
+sys.exit(0 if got == want else 7)
+'
+EOF
+  chmod +x "$root/sess/usr/bin/unix_chkpwd"
+
+  cat >"$root/bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+{
+  printf 'CMD=sudo ARGV=%s\n' "$*"
+  env
+} >>"$SL_AUDIT_LOG"
+printf 'sudo %s\n' "$*" >>"$SL_SUDO_LOG"
+printf 'sudo %s\n' "$*" >>"$SL_STEPS_LOG"
+if [[ "${1:-}" == -v ]]; then
+  exit 0
+fi
+# The command gets no other open file.
+exec python3 -B -c 'import os, sys; os.closerange(3, 1024); os.execvp(sys.argv[1], sys.argv[1:])' "$@"
+EOF
+
+  cat >"$root/bin/keyctl" <<'EOF'
+#!/usr/bin/env bash
+{
+  printf 'CMD=keyctl ARGV=%s\n' "$*"
+  env
+} >>"$SL_AUDIT_LOG"
+printf 'keyctl %s\n' "$*" >>"$SL_STEPS_LOG"
+case "${1:-}" in
+  padd)
+    PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import os, sys
+got = sys.stdin.buffer.read()
+with open(os.path.join(os.environ["SL_STATE_DIR"], "expect-pw"), "rb") as f:
+    want = f.read()
+sys.exit(0 if got == want else 1)
+' || exit 1
+    printf '4242\n' >"$SL_STATE_DIR/key-active"
+    printf '4242\n'
+    if [[ "${SL_SIGNAL_PHASE:-}" == key ]]; then
+      : >"$SL_STATE_DIR/phase-ready"
+      sleep 0.5
+    fi
+    ;;
+  session)
+    # sudo keeps the user's session keyring, so root starts with one that does not lead to its own keys.
+    echo "Joined session keyring: 7"
+    SL_SESSION_KEYRING="$(mktemp -- "$SL_STATE_DIR/session.XXXXXX")" exec "${@:3}"
+    ;;
+  link)
+    [[ "$*" == "link @u @s" && -n "${SL_SESSION_KEYRING:-}" ]] || exit 1
+    echo @u >"$SL_SESSION_KEYRING"
+    ;;
+  timeout)
+    [[ -s "${SL_SESSION_KEYRING:-}" ]] || { echo "keyctl_set_timeout: Permission denied" >&2; exit 1; }
+    ;;
+  purge)
+    # Like the real one, this ends with status 0 when it reaches no key.
+    [[ ! -s "${SL_SESSION_KEYRING:-}" ]] || rm -f -- "$SL_STATE_DIR/key-active"
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+EOF
+
+  cat >"$root/bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+{
+  printf 'CMD=systemctl ARGV=%s\n' "$*"
+  env
+} >>"$SL_AUDIT_LOG"
+case "${1:-}" in
+  is-active)
+    if [[ "${2:-}" == getty@tty1.service ]]; then
+      echo "${SL_GETTY_ACTIVE:-active}"
+      [[ "${SL_GETTY_ACTIVE:-active}" == active ]]
+      exit $?
+    fi
+    echo inactive
+    exit 3
+    ;;
+  is-enabled)
+    if [[ "${2:-}" == getty@tty1.service ]]; then
+      echo "${SL_GETTY_ENABLED:-enabled}"
+      [[ "${SL_GETTY_ENABLED:-enabled}" == enabled ]]
+      exit $?
+    fi
+    if [[ "${2:-}" == sddm.service && "${SL_DM_ENABLED:-0}" == 1 ]]; then
+      echo enabled
+      exit 0
+    fi
+    echo disabled
+    exit 1
+    ;;
+  list-unit-files)
+    if [[ "${SL_DM_ENABLED:-0}" == 1 ]]; then
+      printf 'UNIT FILE STATE\nsddm.service enabled\n'
+    else
+      printf 'UNIT FILE STATE\n'
+    fi
+    exit 0
+    ;;
+  daemon-reload)
+    printf 'systemctl daemon-reload\n' >>"$SL_STEPS_LOG"
+    # Until now each command of the unit binds the login copy, and systemd starts none without it.
+    [[ -e "$START_LOCKED_RUN_DIR/login" ]] || printf 'the login copy was gone before the reload\n' >>"$SL_STEPS_LOG"
+    exit 0
+    ;;
+  restart)
+    printf 'systemctl restart %s\n' "${2:-}" >>"$SL_STEPS_LOG"
+    if [[ "${2:-}" == getty@tty1 && ! -e "$SL_STATE_DIR/first-restart-done" ]]; then
+      : >"$SL_STATE_DIR/first-restart-done"
+      ! flock -n -- "${MACHINE_OWNER_FILE%/*}/lock" true || printf 'the owner lock was free\n' >>"$SL_STEPS_LOG"
+      # Snapshot live runtime files and permissions while active.
+      if [[ -d "$START_LOCKED_RUN_DIR" ]]; then
+        cp -a -- "$START_LOCKED_RUN_DIR" "$SL_SNAPSHOT_DIR/start-locked"
+        stat -c '%a' -- "${START_LOCKED_RUN_DIR%/*}" >"$SL_SNAPSHOT_DIR/mode-run-parent"
+        stat -c '%a' -- "$START_LOCKED_RUN_DIR" >"$SL_SNAPSHOT_DIR/mode-run-dir"
+        stat -c '%a' -- "$START_LOCKED_RUN_DIR/kscreenlockerrc" >"$SL_SNAPSHOT_DIR/mode-kscreenlockerrc"
+        stat -c '%a' -- "$START_LOCKED_RUN_DIR/login" >"$SL_SNAPSHOT_DIR/mode-login"
+      fi
+      if [[ -f "$SYSTEMD_RUN_DIR/getty@tty1.service.d/zz-lightxdm-start-locked.conf" ]]; then
+        cp -a -- "$SYSTEMD_RUN_DIR/getty@tty1.service.d/zz-lightxdm-start-locked.conf" "$SL_SNAPSHOT_DIR/dropin.conf"
+        stat -c '%a' -- "$SYSTEMD_RUN_DIR/getty@tty1.service.d" >"$SL_SNAPSHOT_DIR/mode-dropin-dir"
+        stat -c '%a' -- "$SYSTEMD_RUN_DIR/getty@tty1.service.d/zz-lightxdm-start-locked.conf" >"$SL_SNAPSHOT_DIR/mode-dropin"
+      fi
+      if [[ "${SL_SIGNAL_PHASE:-}" == restart ]]; then
+        : >"$SL_STATE_DIR/phase-ready"
+        exec sleep 5
+      fi
+      case "${SL_MODE:-ok}" in
+        ok | no-lock | sig-wait-lock | own-config)
+          printf '42 %s testuser tty\n' "${SL_UID:-1000}" >"$SL_STATE_DIR/tty1-session"
+          ;;
+      esac
+    fi
+    exit 0
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+EOF
+
+  cat >"$root/bin/loginctl" <<'EOF'
+#!/usr/bin/env bash
+{
+  printf 'CMD=loginctl ARGV=%s\n' "$*"
+  env
+} >>"$SL_AUDIT_LOG"
+case "${1:-}" in
+  list-sessions)
+    [[ "${SL_LOGINCTL_FAIL:-0}" != 1 ]] || exit 1
+    if [[ -n "${SL_INITIAL_SESSION:-}" ]]; then
+      printf '%s\n' "$SL_INITIAL_SESSION"
+    elif [[ -f "$SL_STATE_DIR/tty1-session" ]]; then
+      cat -- "$SL_STATE_DIR/tty1-session"
+    fi
+    exit 0
+    ;;
+  show-session)
+    local_sid="${2:-}"
+    line=""
+    if [[ -n "${SL_INITIAL_SESSION:-}" ]]; then
+      line="$SL_INITIAL_SESSION"
+    elif [[ -f "$SL_STATE_DIR/tty1-session" ]]; then
+      line="$(<"$SL_STATE_DIR/tty1-session")"
+    fi
+    if [[ -n "$line" ]]; then
+      read -r s _ u t <<<"$line"
+      if [[ "$s" == "$local_sid" ]]; then
+        printf 'TTY=tty1\nState=active\nType=%s\nName=%s\n' "${t:-tty}" "$u"
+        exit 0
+      fi
+    fi
+    exit 1
+    ;;
+  terminate-session)
+    printf 'loginctl terminate-session %s\n' "${2:-}" >>"$SL_STEPS_LOG"
+    rm -f -- "$SL_STATE_DIR/tty1-session"
+    exit 0
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+EOF
+
+  cat >"$root/bin/busctl" <<'EOF'
+#!/usr/bin/env bash
+{
+  printf 'CMD=busctl ARGV=%s\n' "$*"
+  env
+} >>"$SL_AUDIT_LOG"
+if [[ "$*" == *"StopUnit ss graphical-session.target replace" ]]; then
+  printf 'busctl StopUnit graphical-session.target\n' >>"$SL_STEPS_LOG"
+  exit 0
+elif [[ "$*" == *"NameHasOwner s org.kde.KWin"* ]]; then
+  [[ "${SL_INITIAL_KWIN:-0}" == 1 ]] && echo "b true" || echo "b false"
+  exit 0
+elif [[ "$*" == *"NameHasOwner s org.freedesktop.ScreenSaver"* ]]; then
+  [[ "${SL_INITIAL_LOCKER:-0}" == 1 ]] && echo "b true" || echo "b false"
+  exit 0
+elif [[ "$*" == *"NameHasOwner s org.kde.plasmashell"* ]]; then
+  printf 'busctl NameHasOwner org.kde.plasmashell\n' >>"$SL_STEPS_LOG"
+  if [[ "${SL_INITIAL_PLASMA:-0}" == 1 || -e "$SL_STATE_DIR/desktop-elsewhere" ]]; then
+    echo "b true"
+    exit 0
+  fi
+  # The refusals ask as well, before anything was written.
+  if [[ "${SL_SIGNAL_PHASE:-}" == wait-login && -e "$SYSTEMD_RUN_DIR/getty@tty1.service.d/zz-lightxdm-start-locked.conf" ]]; then
+    : >"$SL_STATE_DIR/phase-ready"
+    echo "b false"
+    exit 0
+  fi
+  if [[ -f "$SL_STATE_DIR/tty1-session" && "${SL_MODE:-ok}" != no-login ]]; then
+    echo "b true"
+    exit 0
+  fi
+  echo "b false"
+  exit 0
+elif [[ "$*" == *"org.freedesktop.ScreenSaver Lock" ]]; then
+  printf 'busctl ScreenSaver Lock\n' >>"$SL_STEPS_LOG"
+  [[ "${SL_MODE:-ok}" != own-config ]] || : >"$SL_STATE_DIR/lock-asked"
+  exit 0
+elif [[ "$*" == *" --auto-start=no "*"org.freedesktop.ScreenSaver GetActive"* ]]; then
+  printf 'busctl ScreenSaver GetActive\n' >>"$SL_STEPS_LOG"
+  if [[ "${SL_SIGNAL_PHASE:-}" == wait-lock ]]; then
+    : >"$SL_STATE_DIR/phase-ready"
+    echo "b false"
+    exit 0
+  fi
+  if [[ "${SL_MODE:-ok}" == ok || -e "$SL_STATE_DIR/lock-asked" ]]; then
+    echo "b true"
+    exit 0
+  fi
+  echo "b false"
+  exit 0
+fi
+exit 1
+EOF
+
+  cat >"$root/bin/stat" <<'EOF'
+#!/usr/bin/env bash
+if [[ $# -eq 4 && "$1 $2 $3" == "-c %u %a --" &&
+  ( "$4" == "${MACHINE_OWNER_FILE:-}" || "$4" == "${MACHINE_OWNER_FILE%/*}" ) ]]; then
+  printf '0 '
+  command -p stat -c %a -- "$4"
+else
+  command -p stat "$@"
+fi
+EOF
+  cat >"$root/bin/findmnt" <<'EOF'
+#!/usr/bin/env bash
+echo "0:30 /"
+EOF
+  cat >"$root/bin/id" <<EOF
+#!/usr/bin/env bash
+case "\${1:-}" in
+  -un) echo testuser ;;
+  -gn) echo users ;;
+  -nG) echo "users wheel" ;;
+  -g) echo "$gid" ;;
+  *) echo "$uid" ;;
+esac
+EOF
+  cat >"$root/bin/getent" <<EOF
+#!/usr/bin/env bash
+if [[ "\${1:-}" == -s ]]; then
+  [[ "\${SL_NO_LOCAL_ACCOUNT:-0}" != 1 ]] || exit 2
+  shift 2
+fi
+if [[ "\${1:-}" == passwd && ( "\${2:-}" == testuser || "\${2:-}" == "$uid" ) ]]; then
+  printf 'testuser:x:%s:%s::%s:%s\n' "$uid" "$gid" "$root/home" "\${SL_SHELL:-/usr/bin/bash}"
+  exit 0
+fi
+exit 2
+EOF
+  chmod +x "$root/bin"/*
+}
+
+sl_env_args() {
+  local root="$1" uid="$((EUID == 0 ? 1000 : EUID))"
+  printf '%s\0' \
+    "PATH=$root/bin:$STUB_BIN:$PATH" \
+    "HOME=$root/home" \
+    "XDG_STATE_HOME=$root/state" \
+    "XDG_CONFIG_HOME=$root/home/.config" \
+    "XDG_RUNTIME_DIR=$root/run/user-$uid" \
+    "USER=testuser" \
+    "SL_UID=$uid" \
+    "SL_AUDIT_LOG=$root/audit.log" \
+    "SL_SUDO_LOG=$root/sudo.log" \
+    "SL_STEPS_LOG=$root/steps.log" \
+    "SL_STATE_DIR=$root/sl_state" \
+    "SL_SNAPSHOT_DIR=$root/snapshot" \
+    "MACHINE_OWNER_FILE=$root/etc/lightxdm/owner-uid" \
+    "LOGIN_FILE=$root/etc/pam.d/login" \
+    "AUTOLOGIN_DROPIN_DIR=$root/etc/getty@tty1.service.d" \
+    "OVERRIDE_DIR=$root/etc/getty@tty1.service.d" \
+    "DISPLAY_MANAGER_LINK=$root/etc/systemd/system/display-manager.service" \
+    "DM_STATE_FILE=$root/etc/lightxdm/disabled-display-managers" \
+    "GNOME_SESSION_TYPE_DEST=$root/etc/lightxdm/gnome-session-type.conf" \
+    "PAM_KEYRING_STATE=$root/etc/lightxdm/pam-keyring" \
+    "PAM_LOGIN_BASE_STATE=$root/etc/lightxdm/pam-login-base" \
+    "SYSTEMD_RUN_DIR=$root/run/systemd/system" \
+    "START_LOCKED_RUN_DIR=$root/run/lightxdm/start-locked" \
+    "SESSION_ROOT=$root/sess" \
+    "PAM_VENDOR_DIR=$root/sess/usr/lib/pam.d" \
+    "KERNEL_CMDLINE_FILE=$root/cmdline" \
+    "START_LOCKED_LOGIN_TIMEOUT=1" \
+    "START_LOCKED_LOCK_TIMEOUT=1" \
+    "START_LOCKED_POLL_INTERVAL=0.05"
+}
+
+# Run a command with stdin attached to a real pty, feed password when prompted, optionally signal on phase-ready.
+sl_run_pty() {
+  local pw="$1" sig_name="${2:-}" phase_file="${3:-}"
+  shift 3
+  PYTHONDONTWRITEBYTECODE=1 python3 -B - "$pw" "$sig_name" "$phase_file" "$@" <<'PY'
+import errno, os, pty, select, signal, subprocess, sys, time
+
+pw, sig_name, phase_file = sys.argv[1], sys.argv[2], sys.argv[3]
+cmd = sys.argv[4:]
+master, slave = pty.openpty()
+def _reset_signals():
+    for s in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        signal.signal(s, signal.SIG_DFL)
+
+proc = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=slave, close_fds=True, preexec_fn=_reset_signals)
+os.close(slave)
+
+buf = bytearray()
+sent_pw = False
+sent_sig = False
+deadline = time.monotonic() + 20.0
+while time.monotonic() < deadline:
+    r, _, _ = select.select([master], [], [], 0.03)
+    if r:
+        try:
+            chunk = os.read(master, 4096)
+        except OSError as exc:
+            if exc.errno == errno.EIO:
+                break
+            raise
+        if not chunk:
+            break
+        buf.extend(chunk)
+        if not sent_pw and b"Password for testuser" in buf:
+            os.write(master, (pw + "\n").encode())
+            sent_pw = True
+    if sig_name and not sent_sig and phase_file and os.path.exists(phase_file):
+        os.kill(proc.pid, getattr(signal, sig_name))
+        sent_sig = True
+    if proc.poll() is not None:
+        # Drain remaining output.
+        while True:
+            r, _, _ = select.select([master], [], [], 0.02)
+            if not r:
+                break
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            buf.extend(chunk)
+        break
+os.close(master)
+rc = proc.wait(timeout=10)
+sys.stdout.buffer.write(buf)
+sys.exit(rc)
+PY
+}
+
+# 14a. Every refusal + --dry-run (including unreadable root-only paths).
+sl_refusals_dryrun_case() (
+  local root="$TMP_DIR/sl_refusals"
+  local -a base_env=()
+  local out="" rc=0 orig_login="" part=""
+
+  sl_build_env "$root"
+  mapfile -d '' -t base_env < <(sl_env_args "$root")
+  orig_login="$(cat -- "$root/etc/pam.d/login")"
+
+  run_refusal() {
+    local label="$1" expect="$2"
+    shift 2
+    : >"$root/sudo.log"
+    : >"$root/steps.log"
+    rc=0
+    out="$(env "${base_env[@]}" "$@" </dev/null 2>&1)" || rc=$?
+    if [[ $rc -ne 1 || "$out" != *"$expect"* || -s "$root/sudo.log" ||
+      -e "$root/run/systemd/system/getty@tty1.service.d/zz-lightxdm-start-locked.conf" ||
+      -e "$root/run/lightxdm/start-locked" ]]; then
+      echo "$label failed: rc=$rc expect=[$expect] sudo=[$(cat "$root/sudo.log")] out=[$out]"
+      return 1
+    fi
+  }
+
+  # Invalid option combinations.
+  run_refusal extra-de "takes only optional --dry-run" bash "$REPO_ROOT/install.sh" --start-locked --de plasma || return 1
+  run_refusal extra-ni "takes only optional --dry-run" bash "$REPO_ROOT/install.sh" --start-locked --non-interactive || return 1
+
+  # Non-owner and unassigned owner.
+  printf '%s\n' "$((EUID + 2000))" >"$root/etc/lightxdm/owner-uid"
+  run_refusal non-owner "requires the machine login owner" bash "$REPO_ROOT/install.sh" --start-locked --dry-run || return 1
+  rm -f -- "$root/etc/lightxdm/owner-uid"
+  run_refusal unassigned "--set-owner <user>" bash "$REPO_ROOT/install.sh" --start-locked --dry-run || return 1
+  printf '%s\n' "$((EUID == 0 ? 1000 : EUID))" >"$root/etc/lightxdm/owner-uid"
+
+  # Start file missing (non-plasma vs plasma saved), non-Plasma Wayland (GNOME), fails checks (not exec, syntax, missing binary).
+  rm -f -- "$root/home/.wayland-session"
+  printf 'de=xfce\n' >"$root/state/lightxdm/install-choices"
+  run_refusal missing-nonplasma "only supports Plasma on Wayland" bash "$REPO_ROOT/install.sh" --start-locked --dry-run || return 1
+  printf 'de=plasma\n' >"$root/state/lightxdm/install-choices"
+  run_refusal missing-plasma "--recover" bash "$REPO_ROOT/install.sh" --start-locked --dry-run || return 1
+  cp "$REPO_ROOT/dotfiles/.wayland-session-gnome" "$root/home/.wayland-session"
+  chmod 755 "$root/home/.wayland-session"
+  run_refusal gnome-launcher "only supports Plasma on Wayland" bash "$REPO_ROOT/install.sh" --start-locked --dry-run || return 1
+  cp "$REPO_ROOT/dotfiles/.wayland-session-plasma" "$root/home/.wayland-session"
+  chmod 644 "$root/home/.wayland-session"
+  run_refusal non-exec-launcher "--recover" bash "$REPO_ROOT/install.sh" --start-locked --dry-run || return 1
+  chmod 755 "$root/home/.wayland-session"
+  printf '#!/bin/bash\nif then\n' >"$root/home/.wayland-session"
+  run_refusal bad-syntax-launcher "--recover" bash "$REPO_ROOT/install.sh" --start-locked --dry-run || return 1
+  cp "$REPO_ROOT/dotfiles/.wayland-session-plasma" "$root/home/.wayland-session"
+  chmod 755 "$root/home/.wayland-session"
+  mv "$root/sess/usr/bin/startplasma-wayland" "$root/saved-spw"
+  run_refusal missing-spw "--recover" bash "$REPO_ROOT/install.sh" --start-locked --dry-run || return 1
+  mv "$root/saved-spw" "$root/sess/usr/bin/startplasma-wayland"
+
+  # A login file without a start block would leave a shell on TTY1, and one that only calls the start file a shell behind it.
+  echo '# mine' >"$root/home/.bash_profile"
+  run_refusal no-start-block "cannot see that the login shell of testuser starts the desktop on TTY1" \
+    bash "$REPO_ROOT/install.sh" --start-locked --dry-run || return 1
+  # shellcheck disable=SC2016,SC2088  # the text of a login file
+  for part in '~/.wayland-session' 'exec startx' '~/.wayland-session # no exec ~/.wayland-session'; do
+    printf 'if [[ $(tty) == /dev/tty1 ]]; then\n  %s\nfi\n' "$part" >"$root/home/.bash_profile"
+    run_refusal "block: $part" "Your start block in ~/.bash_profile does not run 'exec ~/.wayland-session'" \
+      bash "$REPO_ROOT/install.sh" --start-locked --dry-run || return 1
+  done
+  # shellcheck disable=SC2016  # the text of a login file
+  printf 'if [[ $(tty) == /dev/tty1 ]]; then\n  exec ~/.wayland-session\nfi\n' >"$root/home/.bash_profile"
+  out="$(env "${base_env[@]}" bash "$REPO_ROOT/install.sh" --start-locked --dry-run </dev/null 2>&1)" ||
+    { echo "a start block of the user's own with exec: $out"; return 1; }
+  # shellcheck disable=SC2016  # the text of a login file
+  echo 'ZDOTDIR=$HOME/.config/zsh' >"$root/home/.zshenv"
+  run_refusal zdotdir "sets ZDOTDIR, so zsh reads another .zprofile" \
+    env SL_SHELL=/usr/bin/zsh ZSHENV_FILE="$root/etc/zshenv" bash "$REPO_ROOT/install.sh" --start-locked --dry-run || return 1
+  rm -f -- "$root/home/.zshenv"
+  cp "$REPO_ROOT/dotfiles/.bash_profile" "$root/home/.bash_profile"
+
+  # Paused autostart, kernel cmdline, return-to-shell.
+  : >"$root/home/.config/lightxdm/no-autostart"
+  run_refusal paused "--resume-autostart" bash "$REPO_ROOT/install.sh" --start-locked --dry-run || return 1
+  rm -f -- "$root/home/.config/lightxdm/no-autostart"
+
+  printf 'root=/dev/sda2 lightxdm.autostart=0 quiet\n' >"$root/cmdline"
+  run_refusal cmdline "lightxdm.autostart=0" bash "$REPO_ROOT/install.sh" --start-locked --dry-run || return 1
+  : >"$root/cmdline"
+
+  : >"$root/home/.config/lightxdm/return-to-shell"
+  run_refusal return-to-shell "return-to-shell" bash "$REPO_ROOT/install.sh" --start-locked --dry-run || return 1
+  rm -f -- "$root/home/.config/lightxdm/return-to-shell"
+
+  # Autologin enabled, display manager enabled, offline, getty@tty1 inactive.
+  # shellcheck disable=SC2016
+  printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I $TERM\n' \
+    >"$root/etc/getty@tty1.service.d/lightxdm-autologin.conf"
+  run_refusal autologin "--login-mode password" bash "$REPO_ROOT/install.sh" --start-locked --dry-run || return 1
+  rm -f -- "$root/etc/getty@tty1.service.d/lightxdm-autologin.conf"
+
+  run_refusal dm-enabled "Display manager enabled (sddm)" env SL_DM_ENABLED=1 bash "$REPO_ROOT/install.sh" --start-locked --dry-run || return 1
+  run_refusal offline "booted system" env SYSTEMD_RUN_DIR="$root/no-systemd" bash "$REPO_ROOT/install.sh" --start-locked --dry-run || return 1
+  run_refusal getty-inactive "getty@tty1.service is not running" env SL_GETTY_ACTIVE=inactive bash "$REPO_ROOT/install.sh" --start-locked --dry-run || return 1
+  run_refusal getty-masked "unmask" env SL_GETTY_ACTIVE=inactive SL_GETTY_ENABLED=masked bash "$REPO_ROOT/install.sh" --start-locked --dry-run || return 1
+
+  # Somebody logged in on TTY1: other user, owner text shell, owner's desktop ("already runs").
+  run_refusal other-on-tty1 "otheruser is already logged in on TTY1" \
+    env SL_INITIAL_SESSION="9 1001 otheruser tty" bash "$REPO_ROOT/install.sh" --start-locked --dry-run || return 1
+  run_refusal owner-shell-tty1 "testuser is already logged in on TTY1" \
+    env SL_INITIAL_SESSION="9 1000 testuser tty" bash "$REPO_ROOT/install.sh" --start-locked --dry-run || return 1
+  run_refusal owner-desktop-tty1 "already runs" \
+    env SL_INITIAL_SESSION="9 1000 testuser tty" SL_INITIAL_PLASMA=1 bash "$REPO_ROOT/install.sh" --start-locked --dry-run || return 1
+  # Nobody there, but the panel or the compositor of a crashed desktop still answers on the user's bus.
+  for part in SL_INITIAL_PLASMA SL_INITIAL_KWIN SL_INITIAL_LOCKER; do
+    run_refusal "left-$part" "systemctl --user stop graphical-session.target" \
+      env "$part=1" bash "$REPO_ROOT/install.sh" --start-locked --dry-run || return 1
+  done
+
+  # Missing keyctl, unix_chkpwd, pam_systemd_loadkey.so, kscreenlocker_greet.
+  mv "$root/sess/usr/bin/keyctl" "$root/saved-bin"
+  run_refusal miss-keyctl "keyutils" bash "$REPO_ROOT/install.sh" --start-locked --dry-run || return 1
+  mv "$root/saved-bin" "$root/sess/usr/bin/keyctl"
+
+  mv "$root/sess/usr/bin/unix_chkpwd" "$root/saved-bin"
+  run_refusal miss-chkpwd "unix_chkpwd" bash "$REPO_ROOT/install.sh" --start-locked --dry-run || return 1
+  mv "$root/saved-bin" "$root/sess/usr/bin/unix_chkpwd"
+
+  mv "$root/sess/usr/lib/security/pam_systemd_loadkey.so" "$root/saved-bin"
+  run_refusal miss-loadkey "pam_systemd_loadkey.so" bash "$REPO_ROOT/install.sh" --start-locked --dry-run || return 1
+  mv "$root/saved-bin" "$root/sess/usr/lib/security/pam_systemd_loadkey.so"
+
+  mv "$root/sess/usr/lib/kscreenlocker_greet" "$root/saved-bin"
+  run_refusal miss-locker "kscreenlocker" bash "$REPO_ROOT/install.sh" --start-locked --dry-run || return 1
+  mv "$root/saved-bin" "$root/sess/usr/lib/kscreenlocker_greet"
+
+  # Account not in /etc/passwd.
+  run_refusal not-local "systemd-homed" env SL_NO_LOCAL_ACCOUNT=1 bash "$REPO_ROOT/install.sh" --start-locked --dry-run || return 1
+
+  # Login file problems: empty, passwordless rule before keyring, symlink, directory.
+  : >"$root/etc/pam.d/login"
+  run_refusal empty-login "is empty" bash "$REPO_ROOT/install.sh" --start-locked --dry-run || return 1
+  printf '%s\n' "$orig_login" >"$root/etc/pam.d/login"
+
+  printf 'auth sufficient pam_fprintd.so\nauth required pam_unix.so\n' >"$root/sess/usr/lib/pam.d/system-local-login"
+  run_refusal pwless-login "passwordless rule" bash "$REPO_ROOT/install.sh" --start-locked --dry-run || return 1
+  printf 'auth required pam_unix.so\n' >"$root/sess/usr/lib/pam.d/system-local-login"
+
+  mv "$root/etc/pam.d/login" "$root/saved-login"
+  ln -s "$root/saved-login" "$root/etc/pam.d/login"
+  run_refusal symlink-login "not a regular file" bash "$REPO_ROOT/install.sh" --start-locked --dry-run || return 1
+  rm -f -- "$root/etc/pam.d/login"
+  mkdir "$root/etc/pam.d/login"
+  run_refusal dir-login "not a regular file" bash "$REPO_ROOT/install.sh" --start-locked --dry-run || return 1
+  rmdir "$root/etc/pam.d/login"
+  mv "$root/saved-login" "$root/etc/pam.d/login"
+
+  # Live run without a terminal is refused without calling sudo.
+  run_refusal no-tty "interactive terminal" bash "$REPO_ROOT/install.sh" --start-locked || return 1
+
+  # --dry-run succeeds without password or sudo, and reports unreadable root-only paths as unknown.
+  : >"$root/sudo.log"
+  out="$(env "${base_env[@]}" bash "$REPO_ROOT/install.sh" --start-locked --dry-run </dev/null 2>&1)" || { echo "dry-run failed: $out"; return 1; }
+  if [[ -s "$root/sudo.log" || "$out" != *"Start locked (dry run"* ||
+    "$out" != *"LockOnStart[\$i]=true"* || "$out" != *"LIGHTXDM_START_LOCKED=1"* ||
+    -e "$root/run/lightxdm/start-locked" || -e "$root/run/systemd/system/getty@tty1.service.d/zz-lightxdm-start-locked.conf" ]]; then
+    echo "dry-run mismatch: sudo=[$(cat "$root/sudo.log")] out=[$out]"
+    return 1
+  fi
+  if [[ $EUID -ne 0 ]]; then
+    chmod 000 "$root/etc/pam.d/login" "$root/etc/getty@tty1.service.d"
+    : >"$root/sudo.log"
+    rc=0
+    out="$(env "${base_env[@]}" bash "$REPO_ROOT/install.sh" --start-locked --dry-run </dev/null 2>&1)" || rc=$?
+    chmod 644 "$root/etc/pam.d/login"
+    chmod 755 "$root/etc/getty@tty1.service.d"
+    if [[ $rc -ne 0 || -s "$root/sudo.log" ||
+      "$out" != *"PAM login ($root/etc/pam.d/login): unknown (needs root"* ||
+      "$out" != *"TTY1 autologin overrides: unknown (needs root"* ]]; then
+      echo "dry-run unreadable failed: rc=$rc sudo=[$(cat "$root/sudo.log")] out=[$out]"
+      return 1
+    fi
+  fi
+)
+if sl_ref_out="$(sl_refusals_dryrun_case 2>&1)"; then
+  pass "install.sh --start-locked refuses every unmet prerequisite without sudo and previews cleanly with --dry-run (including unknown root-only paths)"
+else
+  fail "install.sh --start-locked refusals/dry-run: $sl_ref_out"
+fi
+rm -rf "$TMP_DIR/sl_refusals"
+
+# 14b. Wrong password, full happy path (files, modes, step order, password only on stdin), login timeout, lock timeout.
+sl_lifecycle_case() (
+  local root="$TMP_DIR/sl_lifecycle"
+  local -a base_env=()
+  local out="" rc=0 secret="s3cr3t!pass"
+
+  # (a) Wrong password: says so, changes nothing, exits 1, secret never appears in logs or pty output.
+  sl_build_env "$root"
+  mapfile -d '' -t base_env < <(sl_env_args "$root")
+  : >"$root/audit.log"
+  : >"$root/steps.log"
+  rc=0
+  out="$(sl_run_pty "wrong-pw-999" "" "" env "${base_env[@]}" bash "$REPO_ROOT/install.sh" --start-locked 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"Wrong password for testuser"* || "$out" == *"wrong-pw-999"* ||
+    -e "$root/run/lightxdm/start-locked" || -e "$root/run/systemd/system/getty@tty1.service.d/zz-lightxdm-start-locked.conf" ]] ||
+    grep -Fq "wrong-pw-999" "$root/audit.log" || grep -Eq '^(keyctl|systemctl restart)' "$root/steps.log"; then
+    echo "wrong password failed: rc=$rc steps=[$(cat "$root/steps.log")] out=[$out]"
+    return 1
+  fi
+
+  # Somebody logs in on TTY1 while the password prompt stands: that session stays.
+  sl_build_env "$root"
+  mapfile -d '' -t base_env < <(sl_env_args "$root")
+  : >"$root/steps.log"
+  rc=0
+  out="$(sl_run_pty "$secret" "" "" env "${base_env[@]}" SL_MODE=came-in bash "$REPO_ROOT/install.sh" --start-locked 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"otheruser has logged in on TTY1 in the meantime"* || -e "$root/run/lightxdm/start-locked" ||
+    -e "$root/run/systemd/system/getty@tty1.service.d/zz-lightxdm-start-locked.conf" ]] ||
+    grep -Eq '^(keyctl|systemctl|loginctl terminate)' "$root/steps.log"; then
+    echo "login in the meantime failed: rc=$rc steps=[$(cat "$root/steps.log")] out=[$out]"
+    return 1
+  fi
+
+  # In that time the login gets another owner, or the desktop starts on another console.
+  local change="" expect=""
+  for change in "new-owner|Machine login owner: UID 4242. Nothing was changed." \
+    "elsewhere|The desktop of testuser has started on another console in the meantime; nothing was changed."; do
+    expect="${change#*|}" change="${change%%|*}"
+    sl_build_env "$root"
+    mapfile -d '' -t base_env < <(sl_env_args "$root")
+    : >"$root/steps.log"
+    rc=0
+    out="$(sl_run_pty "$secret" "" "" env "${base_env[@]}" SL_MODE="$change" bash "$REPO_ROOT/install.sh" --start-locked 2>&1)" || rc=$?
+    if [[ $rc -ne 1 || "$out" != *"$expect"* || -e "$root/run/lightxdm/start-locked" ]] ||
+      grep -Eq '^(keyctl|systemctl|loginctl terminate)' "$root/steps.log"; then
+      echo "$change in the meantime failed: rc=$rc steps=[$(cat "$root/steps.log")] out=[$out]"
+      return 1
+    fi
+  done
+
+  # (b) Full happy path: exact file contents, permissions, step order, password only on stdin, clean removal.
+  sl_build_env "$root"
+  mapfile -d '' -t base_env < <(sl_env_args "$root")
+  cp "$root/etc/pam.d/login" "$root/orig-login"
+  : >"$root/audit.log"
+  : >"$root/steps.log"
+  rc=0
+  out="$(sl_run_pty "$secret" "" "" env "${base_env[@]}" SL_MODE=ok bash "$REPO_ROOT/install.sh" --start-locked 2>&1)" || rc=$?
+  if [[ $rc -ne 0 ]]; then
+    echo "happy path failed: rc=$rc out=[$out] steps=[$(cat "$root/steps.log")]"
+    return 1
+  fi
+  if [[ "$out" != *"The desktop of testuser runs on TTY1 and is locked."* ||
+    "$out" != *"Unlock it at the screen or with a remote desktop program."* ||
+    "$out" == *"$secret"* ]]; then
+    echo "happy path output mismatch or secret leaked: out=[$out]"
+    return 1
+  fi
+  if grep -Fq "$secret" "$root/audit.log" || grep -Fq "$secret" "$root/steps.log"; then
+    echo "secret appeared in stand-in argv or environment!"
+    return 1
+  fi
+  # Runtime files and key must be gone; /etc/pam.d/login unchanged.
+  if [[ -e "$root/run/lightxdm/start-locked" ||
+    -e "$root/run/systemd/system/getty@tty1.service.d/zz-lightxdm-start-locked.conf" ||
+    -e "$root/sl_state/key-active" ]] || ! cmp -s "$root/orig-login" "$root/etc/pam.d/login"; then
+    echo "happy path left runtime files or changed login file"
+    return 1
+  fi
+  # Verify exact contents and permissions captured while active.
+  local exp_ksl=$'[Daemon]\nLockOnStart[$i]=true'
+  local exp_login
+  exp_login="$(printf '%s\n' \
+    '-auth      [default=ignore] pam_systemd_loadkey.so keyname=lightxdm-start' \
+    '-auth      [default=ignore] pam_exec.so quiet type=auth /usr/bin/keyctl purge -s user lightxdm-start' \
+    'session    required    pam_exec.so quiet type=open_session /usr/bin/kbd_mode -f -d -C /dev/tty1'; cat "$root/orig-login")"
+  local exp_dropin
+  exp_dropin="$(cat <<EOF
+[Service]
+KeyringMode=shared
+BindReadOnlyPaths=-$root/run/lightxdm/start-locked/login:$root/etc/pam.d/login
+Environment=XDG_CONFIG_DIRS=$root/run/lightxdm/start-locked:/etc/xdg
+Environment=LIGHTXDM_START_LOCKED=1
+ExecStart=
+ExecStart=-/usr/bin/agetty --skip-login --noclear --noissue -o '-p -- testuser' %I \$TERM
+EOF
+)"
+  if [[ "$(cat "$root/snapshot/start-locked/kscreenlockerrc")" != "$exp_ksl" ||
+    "$(cat "$root/snapshot/start-locked/login")" != "$exp_login" ||
+    "$(cat "$root/snapshot/dropin.conf")" != "$exp_dropin" ||
+    "$(cat "$root/snapshot/mode-run-parent")" != 755 ||
+    "$(cat "$root/snapshot/mode-run-dir")" != 755 ||
+    "$(cat "$root/snapshot/mode-dropin-dir")" != 755 ||
+    "$(cat "$root/snapshot/mode-kscreenlockerrc")" != 644 ||
+    "$(cat "$root/snapshot/mode-login")" != 644 ||
+    "$(cat "$root/snapshot/mode-dropin")" != 644 ]]; then
+    echo "snapshot mismatch: modes=$(cat "$root/snapshot"/mode-*) dropin=[$(cat "$root/snapshot/dropin.conf")]"
+    return 1
+  fi
+  # Verify exact order of steps and no session termination or second getty restart.
+  local steps=""
+  steps="$(cat "$root/steps.log")"
+  if [[ "$steps" != *"sudo -v"*"unix_chkpwd testuser nonull"*"keyctl padd user lightxdm-start @u"*"keyctl timeout 4242 20"*"systemctl daemon-reload"*"systemctl restart getty@tty1"*"busctl NameHasOwner org.kde.plasmashell"*"busctl ScreenSaver GetActive"*"keyctl purge -s user lightxdm-start"*"systemctl daemon-reload"* ]] ||
+    [[ "$(grep -Fxc 'systemctl restart getty@tty1' "$root/steps.log")" -ne 1 ]] ||
+    grep -Fq -e 'loginctl terminate-session' -e 'login copy was gone' -e 'owner lock was free' "$root/steps.log"; then
+    echo "happy path step order mismatch: steps=[$steps]"
+    return 1
+  fi
+
+  # (c) No login within timeout: cleans up, purges key, reloads systemd, restarts getty@tty1, says nothing runs.
+  sl_build_env "$root"
+  mapfile -d '' -t base_env < <(sl_env_args "$root")
+  : >"$root/steps.log"
+  rc=0
+  out="$(sl_run_pty "$secret" "" "" env "${base_env[@]}" SL_MODE=no-login bash "$REPO_ROOT/install.sh" --start-locked 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"nothing runs"* ||
+    -e "$root/run/lightxdm/start-locked" || -e "$root/run/systemd/system/getty@tty1.service.d/zz-lightxdm-start-locked.conf" ||
+    -e "$root/sl_state/key-active" ||
+    "$(grep -Fxc 'systemctl restart getty@tty1' "$root/steps.log")" -ne 2 ||
+    "$(grep -Fxc 'systemctl daemon-reload' "$root/steps.log")" -ne 2 ]]; then
+    echo "no-login timeout failed: rc=$rc steps=[$(cat "$root/steps.log")] out=[$out]"
+    return 1
+  fi
+
+  # A desktop that did not see LockOnStart gets locked on request, before its panel is looked for.
+  sl_build_env "$root"
+  mapfile -d '' -t base_env < <(sl_env_args "$root")
+  : >"$root/steps.log"
+  rc=0
+  out="$(sl_run_pty "$secret" "" "" env "${base_env[@]}" SL_MODE=own-config bash "$REPO_ROOT/install.sh" --start-locked 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"runs on TTY1 and is locked."* ||
+    "$(cat "$root/steps.log")" != *"restart getty@tty1"*"ScreenSaver Lock"*"NameHasOwner org.kde.plasmashell"* ||
+    "$(grep -Fxc 'busctl ScreenSaver Lock' "$root/steps.log")" -ne 1 ]] ||
+    grep -Fq 'loginctl terminate-session' "$root/steps.log"; then
+    echo "lock on request failed: rc=$rc steps=[$(cat "$root/steps.log")] out=[$out]"
+    return 1
+  fi
+
+  # (d) Desktop runs but does not report lock within timeout: terminates session, cleans up, restarts getty@tty1.
+  sl_build_env "$root"
+  mapfile -d '' -t base_env < <(sl_env_args "$root")
+  : >"$root/steps.log"
+  rc=0
+  out="$(sl_run_pty "$secret" "" "" env "${base_env[@]}" SL_MODE=no-lock bash "$REPO_ROOT/install.sh" --start-locked 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"did not say within"*"that it is locked"* ||
+    -e "$root/run/lightxdm/start-locked" || -e "$root/run/systemd/system/getty@tty1.service.d/zz-lightxdm-start-locked.conf" ||
+    -e "$root/sl_state/key-active" ||
+    "$(grep -Fxc 'loginctl terminate-session 42' "$root/steps.log")" -ne 1 ||
+    "$(grep -Fxc 'busctl StopUnit graphical-session.target' "$root/steps.log")" -ne 1 ||
+    "$(grep -Fxc 'systemctl restart getty@tty1' "$root/steps.log")" -ne 2 ]]; then
+    echo "no-lock timeout failed: rc=$rc steps=[$(cat "$root/steps.log")] out=[$out]"
+    return 1
+  fi
+)
+if sl_lc_out="$(sl_lifecycle_case 2>&1)"; then
+  pass "install.sh --start-locked verifies wrong password, exact files/modes/step order/stdin-only secret on success, and cleans up on login/lock timeouts"
+else
+  fail "install.sh --start-locked lifecycle: $sl_lc_out"
+fi
+rm -rf "$TMP_DIR/sl_lifecycle"
+
+# 14c. SIGHUP and SIGTERM in every phase + recovery after a killed run + --doctor leftover warning.
+sl_signals_and_recovery_case() (
+  local root="$TMP_DIR/sl_signals"
+  local -a base_env=()
+  local out="" rc=0 sig="" phase="" mode="" secret="s3cr3t!pass"
+
+  for sig in SIGHUP SIGTERM; do
+    for phase in restart wait-login wait-lock; do
+      sl_build_env "$root"
+      mapfile -d '' -t base_env < <(sl_env_args "$root")
+      : >"$root/steps.log"
+      mode="no-login"
+      [[ "$phase" != wait-lock ]] || mode="sig-wait-lock"
+      rc=0
+      out="$(sl_run_pty "$secret" "$sig" "$root/sl_state/phase-ready" env "${base_env[@]}" SL_MODE="$mode" SL_SIGNAL_PHASE="$phase" \
+        START_LOCKED_LOGIN_TIMEOUT=10 START_LOCKED_LOCK_TIMEOUT=10 \
+        bash "$REPO_ROOT/install.sh" --start-locked 2>&1)" || rc=$?
+      if [[ $rc -eq 0 ||
+        -e "$root/run/lightxdm/start-locked" ||
+        -e "$root/run/systemd/system/getty@tty1.service.d/zz-lightxdm-start-locked.conf" ||
+        -e "$root/sl_state/key-active" ||
+        "$(grep -Fxc 'systemctl daemon-reload' "$root/steps.log")" -lt 2 ||
+        "$(grep -Fxc 'systemctl restart getty@tty1' "$root/steps.log")" -lt 2 ]]; then
+        echo "$sig/$phase cleanup failed: rc=$rc steps=[$(cat "$root/steps.log")] out=[$out]"
+        return 1
+      fi
+      if [[ "$phase" == wait-lock ]] && ! grep -Fxq 'loginctl terminate-session 42' "$root/steps.log"; then
+        echo "$sig/$phase did not terminate unlocked session 42: steps=[$(cat "$root/steps.log")]"
+        return 1
+      fi
+    done
+  done
+
+  # A signal while the password goes into the keyring: it does not stay there, and TTY1 was not touched.
+  sl_build_env "$root"
+  mapfile -d '' -t base_env < <(sl_env_args "$root")
+  : >"$root/steps.log"
+  rc=0
+  out="$(sl_run_pty "$secret" SIGHUP "$root/sl_state/phase-ready" env "${base_env[@]}" SL_SIGNAL_PHASE=key \
+    bash "$REPO_ROOT/install.sh" --start-locked 2>&1)" || rc=$?
+  if [[ $rc -eq 0 || ! -e "$root/sl_state/phase-ready" || -e "$root/sl_state/key-active" ||
+    -e "$root/run/lightxdm/start-locked" ||
+    -e "$root/run/systemd/system/getty@tty1.service.d/zz-lightxdm-start-locked.conf" ]] ||
+    grep -Fq 'systemctl restart' "$root/steps.log"; then
+    echo "SIGHUP/key: rc=$rc steps=[$(cat "$root/steps.log")] out=[$out]"
+    return 1
+  fi
+
+  # The connection is gone, and the message about the failed start brings SIGHUP just as the EXIT trap begins.
+  sl_build_env "$root"
+  mapfile -d '' -t base_env < <(sl_env_args "$root")
+  : >"$root/steps.log"
+  cat >"$root/hup-in-exit-trap" <<'EOF'
+if [[ "${BASH_EXECUTION_STRING:-}" == *start_locked_root* ]]; then
+  set -T
+  trap '[[ "${FUNCNAME[0]:-}" != _sl_finish || -n "${sent:-}" ]] || { sent=1; kill -HUP $$; }' DEBUG
+fi
+EOF
+  rc=0
+  out="$(sl_run_pty "$secret" "" "" env "${base_env[@]}" SL_MODE=no-login START_LOCKED_LOGIN_TIMEOUT=1 BASH_ENV="$root/hup-in-exit-trap" \
+    bash "$REPO_ROOT/install.sh" --start-locked 2>&1)" || rc=$?
+  if [[ $rc -ne 129 || -e "$root/sl_state/key-active" || -e "$root/run/lightxdm/start-locked" ||
+    -e "$root/run/systemd/system/getty@tty1.service.d/zz-lightxdm-start-locked.conf" ||
+    "$(grep -Fxc 'systemctl restart getty@tty1' "$root/steps.log")" -ne 2 ]]; then
+    echo "SIGHUP/exit trap: rc=$rc steps=[$(cat "$root/steps.log")] out=[$out]"
+    return 1
+  fi
+
+  # Stale files from a killed run: --doctor warns only when drop-in exists and is unlocked; second run cleans up.
+  sl_build_env "$root"
+  mapfile -d '' -t base_env < <(sl_env_args "$root")
+  out="$(env "${base_env[@]}" bash "$REPO_ROOT/install.sh" --doctor 2>&1)" || true
+  if [[ "$out" == *"Start locked"* ]]; then
+    echo "doctor emitted Start locked without drop-in: $out"
+    return 1
+  fi
+  mkdir -p "$root/run/lightxdm/start-locked" "$root/run/systemd/system/getty@tty1.service.d"
+  printf '[Service]\n# stale\n' >"$root/run/systemd/system/getty@tty1.service.d/zz-lightxdm-start-locked.conf"
+  printf 'stale\n' >"$root/run/lightxdm/start-locked/kscreenlockerrc"
+  # Unlocked leftover -> doctor warns with one line.
+  out="$(env "${base_env[@]}" bash "$REPO_ROOT/install.sh" --doctor 2>&1)" || true
+  if [[ "$(grep -c 'Start locked' <<<"$out")" -ne 1 || "$out" != *"zz-lightxdm-start-locked.conf"* ||
+    "$out" != *"systemctl daemon-reload"* ]]; then
+    echo "doctor missed leftover drop-in: $out"
+    return 1
+  fi
+  # Held lock (active run) -> doctor stays quiet.
+  (
+    exec {fd}<"$root/run/systemd/system/getty@tty1.service.d/zz-lightxdm-start-locked.conf"
+    flock -xn "$fd"
+    out="$(env "${base_env[@]}" bash "$REPO_ROOT/install.sh" --doctor 2>&1)" || true
+    [[ "$out" != *"Start locked"* ]] || { echo "doctor warned while lock held: $out"; exit 1; }
+  ) || return 1
+  # Second run after a killed run succeeds and removes everything cleanly.
+  : >"$root/steps.log"
+  rc=0
+  out="$(sl_run_pty "$secret" "" "" env "${base_env[@]}" SL_MODE=ok bash "$REPO_ROOT/install.sh" --start-locked 2>&1)" || rc=$?
+  if [[ $rc -ne 0 || "$out" != *"The desktop of testuser runs on TTY1 and is locked."* ||
+    -e "$root/run/lightxdm/start-locked" ||
+    -e "$root/run/systemd/system/getty@tty1.service.d/zz-lightxdm-start-locked.conf" ]]; then
+    echo "second run after killed run failed: rc=$rc out=[$out]"
+    return 1
+  fi
+)
+if sl_sig_out="$(sl_signals_and_recovery_case 2>&1)"; then
+  pass "install.sh --start-locked cleans up on SIGHUP/SIGTERM in every phase, recovers after a killed run, and --doctor warns only on an unlocked leftover drop-in"
+else
+  fail "install.sh --start-locked signals/recovery: $sl_sig_out"
+fi
+rm -rf "$TMP_DIR/sl_signals"

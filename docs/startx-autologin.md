@@ -105,6 +105,22 @@ bash install.sh --disk-password on      # add --dry-run to preview first; packag
 - **Status and diagnostics.** The first TTY1 prompt after boot records one word in `/run/lightxdm-disk-password` (mode `644`): `used`, `other` (a passphrase arrived that did not match your account password) or `none` (no passphrase arrived). Later prompts of the same boot leave the file alone. `--status` shows the setting and that word; `--doctor` warns on `other` (with the `cryptsetup luksAddKey` command), on `none`, when a requirement has gone missing since, and when the initramfs hook files exist without the PAM lines. After you turn the setting on, the file holds `wait` until the next start, and both reports say that it waits for a restart. **With the kernel option `rd.debug` the hook of lightXDM steps aside**, because that log would contain the passphrase: `encrypt` asks as usual and TTY1 asks for your password.
 - **Turning it off:** run `bash install.sh --disk-password off` (or `lightxdm-install --disk-password off`). Switching to plain password login (`--login-mode password`, `--password-login` without `--picture`), autologin (`--login-mode autologin`, `--autologin`), `enable-autologin.sh --disable` or a full uninstall also turns it off. **If the command says that rebuilding the initramfs images failed, do not restart** before `sudo mkinitcpio -P` ends without an error.
 
+## Start the desktop from another computer
+
+After a restart from afar nobody types the password on TTY1, so a program that needs your desktop or your open wallet does not come up. This command, typed in an SSH login, starts Plasma there with KWallet open and the screen locked:
+
+```sh
+bash install.sh --start-locked      # add --dry-run to preview first; package: lightxdm-install
+```
+
+It asks for your account password, `sudo` may ask for it before that, and it ends when the screen is locked: 2 to 4 seconds later in a virtual machine. Whoever sits at the computer sees the prompt, a black screen and then the lock screen. In pictures taken every 50 ms the open desktop never appeared. When the SSH connection breaks after the password, the start goes on to its end or is taken back.
+
+- **What it does not do.** It opens no way into the computer: SSH and a remote desktop server are yours to set up. It knows only Plasma on Wayland, because that desktop can lock itself at its start. Without a connected monitor the remote desktop server of Plasma showed no picture in a trial.
+- **What is needed.** You are the machine login owner, have a terminal (`ssh -t` when you give the command to `ssh`), and TTY1 asks for a password and has nobody logged in. The automatic start is not paused, and [`return-to-shell`](#return-to-the-login-shell) is off, because it would leave an open shell on TTY1 after the desktop. A start block of your own runs the start file with `exec`, as lightXDM's own does: without it an open shell waits behind the locked desktop. The command names whatever else is missing before it asks for the password. When a desktop of yours or parts of a crashed one still run, it names the command that ends them.
+- **Who can read the password.** Whoever controls `root` on that computer, while you type it and for up to 20 seconds in the kernel's keyring of `root`. It never goes to a file or a command line, and to a log only when `sudo` records what it reads (`log_input` or `log_stdin`, off by default).
+- **How the lock is made sure.** Nothing below `/etc` changes. For this one start a file below `/run` tells `getty@tty1` to use a copy of `/etc/pam.d/login` that takes the password from that keyring and removes it there at once, a line in that copy turns the keyboard of TTY1 off until the desktop has taken it over, so that nobody can stop your login files with Ctrl+C and get an open shell, and a setting that no personal one overrides (`LockOnStart[$i]=true`) makes Plasma lock itself. Plasma does not see that setting when your login files set `XDG_CONFIG_DIRS`; the command then asks it for the lock as soon as it answers. The command waits up to 30 seconds for the desktop and up to 20 seconds for its answer that it is locked, then removes these files. The [key-press window](#wait-for-a-key-on-tty1) is skipped.
+- **When something fails.** A desktop that does not say that it is locked is ended, and the normal prompt comes back. The same prompt comes back when there was no login, for example because your account needs a second factor. If the command itself was killed, `--doctor` names the files that it left. The next login on TTY1 asks for your password in that case too, and the next `--start-locked` replaces them. If no desktop came up either, TTY1 takes no key until you restart the computer or, over SSH, `getty@tty1`.
+
 ## zsh and fish users
 
 **zsh and fish do not read `~/.bash_profile`.** Without a start block you get a shell prompt on TTY1. Use `~/.zprofile` (`$ZDOTDIR/.zprofile` if set) or `~/.config/fish/config.fish` (`$XDG_CONFIG_HOME/fish/config.fish` if set). For managed blocks, keep these paths inside `$HOME` without `..` components.
@@ -175,9 +191,10 @@ if [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == 
     fi
 
     # An opt-in keypress window opens the TTY1 shell for this login only. It waits before taking any
-    # lock or recording an attempt, so a skipped launch leaves no trace.
+    # lock or recording an attempt, so a skipped launch leaves no trace. --start-locked sets
+    # LIGHTXDM_START_LOCKED=1 to skip it because nobody sits at the keyboard to press a key.
     local delay_file="$HOME/.config/lightxdm/autostart-delay" delay="" saved=""
-    if [[ -e $delay_file || -L $delay_file ]]; then
+    if [[ -z ${LIGHTXDM_START_LOCKED:-} && ( -e $delay_file || -L $delay_file ) ]]; then
         if [[ ! -L $HOME/.config && ! -L ${delay_file%/*} ]]; then
             if [[ -f $delay_file && ! -L $delay_file ]]; then
                 { IFS= read -r delay <"$delay_file"; } 2>/dev/null || :
@@ -380,9 +397,10 @@ if status is-login; and status is-interactive; and test -z "$DISPLAY"; and test 
     fi
 
     # An opt-in keypress window opens the TTY1 shell for this login only. It waits before taking any
-    # lock or recording an attempt, so a skipped launch leaves no trace.
+    # lock or recording an attempt, so a skipped launch leaves no trace. --start-locked sets
+    # LIGHTXDM_START_LOCKED=1 to skip it because nobody sits at the keyboard to press a key.
     local delay_file="$HOME/.config/lightxdm/autostart-delay" delay="" saved=""
-    if [[ -e $delay_file || -L $delay_file ]]; then
+    if [[ -z ${LIGHTXDM_START_LOCKED:-} && ( -e $delay_file || -L $delay_file ) ]]; then
         if [[ ! -L $HOME/.config && ! -L ${delay_file%/*} ]]; then
             if [[ -f $delay_file && ! -L $delay_file ]]; then
                 { IFS= read -r delay <"$delay_file"; } 2>/dev/null || :

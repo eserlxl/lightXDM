@@ -716,6 +716,15 @@ doctor_check_boot() {
     diag_record_check "$json_mode" "Return to shell" "warn" '~/.config/lightxdm/return-to-shell keeps TTY1 logged in after the desktop exits while TTY1 uses password login: a crashed screen locker or compositor exits to that authenticated shell — remove it unless you accept this: rm ~/.config/lightxdm/return-to-shell'
     warnings=$((warnings + 1))
   fi
+
+  if start_locked_dropin_leftover; then
+    local sl_dropin=""
+    sl_dropin="$(start_locked_dropin_path)"
+    printf -v diag_msg 'leftover runtime drop-in %s from an interrupted --start-locked run — remove it with: sudo rm -rf -- %q %q && sudo systemctl daemon-reload' \
+      "$sl_dropin" "$sl_dropin" "$START_LOCKED_RUN_DIR"
+    diag_record_check "$json_mode" "Start locked" "warn" "$diag_msg"
+    warnings=$((warnings + 1))
+  fi
   return 0
 }
 

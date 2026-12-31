@@ -1585,6 +1585,9 @@ run_tty1_profile() {
   if [[ -n "$state_home" ]]; then
     env_args+=(XDG_STATE_HOME="$state_home")
   fi
+  if [[ -n "${LIGHTXDM_START_LOCKED:-}" ]]; then
+    env_args+=(LIGHTXDM_START_LOCKED="$LIGHTXDM_START_LOCKED")
+  fi
   printf '/dev/tty1\n' >"$profile_home/tty"
   # shellcheck disable=SC2016  # expanded by the isolated child shell
   output="$(env -i "${env_args[@]}" bash -iu -c '
@@ -1990,6 +1993,46 @@ if [[ $profile_delay_sym_absent_ok -eq 1 ]]; then
   pass ".bash_profile, autostart_delay_state and --doctor stay quiet without consuming a waiting key when a symlinked ~/.config or ~/.config/lightxdm has no autostart-delay"
 else
   fail ".bash_profile symlinked parent without autostart-delay:$profile_delay_sym_absent_detail"
+fi
+
+# LIGHTXDM_START_LOCKED=1 skips the autostart-delay keypress window in .bash_profile, zsh and fish snippets;
+# without the variable, the window is shown and a keypress skips desktop launch.
+sl_delay_ok=1
+sl_delay_detail=""
+rm -rf "$profile_attempts" "$profile_home/.config/lightxdm/no-autostart" "$profile_home/capture-stdin" "$profile_home/startx-stdin"
+mkdir -p "$profile_home/.config/lightxdm"
+printf '5\n' >"$profile_home/.config/lightxdm/autostart-delay"
+: >"$profile_home/capture-stdin"
+run_tty1_profile <<<"x"
+if [[ $status -ne 0 || "$actual_log" != "$profile_expected_bashrc" ||
+  "$output" != *"Starting the desktop in 5 s; press any key for a shell."* ||
+  "$(cat "$profile_home/profile.err")" != *"TTY1 auto-start skipped: key pressed."* ]]; then
+  sl_delay_ok=0
+  sl_delay_detail+=" [without var: status=$status log=$actual_log out=$output err=$(cat "$profile_home/profile.err")]"
+fi
+rm -rf "$profile_attempts" "$profile_home/startx-stdin"
+LIGHTXDM_START_LOCKED=1 run_tty1_profile <<<"x"
+sl_delay_stdin=""
+[[ ! -f "$profile_home/startx-stdin" ]] || sl_delay_stdin="$(cat "$profile_home/startx-stdin")"
+if [[ $status -ne 0 || "$actual_log" != "$profile_expected_startx" ||
+  "$output" == *"Starting the desktop"* ||
+  "$(cat "$profile_home/profile.err")" == *"key pressed"* ||
+  "$sl_delay_stdin" != "x" ]]; then
+  sl_delay_ok=0
+  sl_delay_detail+=" [with LIGHTXDM_START_LOCKED=1: status=$status log=$actual_log out=$output err=$(cat "$profile_home/profile.err") stdin=$sl_delay_stdin]"
+fi
+for sl_shell in zsh fish; do
+  sl_snip="$(bash "$REPO_ROOT/install.sh" --shell-snippet "$sl_shell")"
+  if [[ "$sl_snip" != *'LIGHTXDM_START_LOCKED'* ]]; then
+    sl_delay_ok=0
+    sl_delay_detail+=" [$sl_shell snippet missing LIGHTXDM_START_LOCKED]"
+  fi
+done
+rm -rf "$profile_home/.config/lightxdm/autostart-delay" "$profile_home/capture-stdin" "$profile_home/startx-stdin" "$profile_attempts"
+if [[ $sl_delay_ok -eq 1 ]]; then
+  pass "LIGHTXDM_START_LOCKED=1 skips the autostart-delay keypress window in .bash_profile (and zsh/fish snippets) while unset still prompts"
+else
+  fail "LIGHTXDM_START_LOCKED autostart-delay skip:$sl_delay_detail"
 fi
 
 # One input table drives the login guard, crash_window_state and crash_window_seconds on the same file:

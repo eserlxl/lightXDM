@@ -3757,7 +3757,9 @@ package_update_case() (
   local desktop=lightxdm-gpg-agent-tty.desktop
   # The start blocks of v1.2.0 to v1.6.2 are this version's without the wait for a graphics device. Their checksums in
   # lib/shell-hooks.sh prove these copies, so whoever changes the blocks again takes that change out here as well.
-  local no_wait='/# The graphics driver can load later/,/^$/d'
+  # These turn the start block back into the one of v1.7.1 and of v1.6.2.
+  local block_171='s/ --start-locked sets$//; /# LIGHTXDM_START_LOCKED=1 to skip it/d; s/-z .{LIGHTXDM_START_LOCKED:-} && ( \(.*\) ) /\1 /'
+  local block_162="$block_171; /# The graphics driver can load later/,/^\$/d"
   mkdir -p "$bin" "$REPO_ROOT" "$etc/lightxdm" "$etc/getty.d" "$files"/{home,runtime}
   chmod 700 "$files/runtime"
   cp -R "$source_tree"/{install.sh,enable-autologin.sh,lib,dotfiles} "$REPO_ROOT/"
@@ -3884,10 +3886,10 @@ EOF
       package_home root 0
       package_home guest 2103
       cp "$amy/.bash_profile" "$files/guest/"
-      { echo '# keep'; print_managed_shell_hook zsh | sed "$no_wait"; } >"$amy/.zprofile"
+      { echo '# keep'; print_managed_shell_hook zsh | sed "$block_162"; } >"$amy/.zprofile"
       chmod 640 "$amy/.zprofile"
       mkdir "$amy/.config/fish"
-      print_managed_shell_hook fish | sed "$no_wait" >"$amy/.config/fish/config.fish"
+      print_managed_shell_hook fish | sed "$block_171" >"$amy/.config/fish/config.fish"
       echo '# next helper' >>"$templates/.gpg-agent-gnome"
       echo '# next launcher' >>"$templates/.xinitrc-xfce"
       SCRIPT_DIR="$REPO_ROOT" package_home bob 2102
@@ -3907,7 +3909,7 @@ EOF
       cmp "$dir/want-again/bob/.bash_profile" "$bob/.bash_profile"
       cmp "$templates/.bash_profile" "$bob/.bash_profile.lightxdm-new"
       expect_hook offered
-      { echo '# keep'; print_managed_shell_hook zsh | sed "$no_wait"; } >"$amy/.zprofile"
+      { echo '# keep'; print_managed_shell_hook zsh | sed "$block_162"; } >"$amy/.zprofile"
       expect_hook zsh "$renewed"
       # A dismissed text is not offered again, a newer one is.
       rm -- "$bob/.bash_profile.lightxdm-new"
@@ -3935,12 +3937,12 @@ EOF
       for account in block desktop emptied hook; do
         SCRIPT_DIR="$REPO_ROOT" package_home "$account" $((++uid))
       done
-      print_managed_shell_hook zsh | sed "$no_wait; 3i# mine" >"$files/block/.zprofile"
+      print_managed_shell_hook zsh | sed "$block_162; 3i# mine" >"$files/block/.zprofile"
       cat "$templates/.xinitrc-lxqt" >"$files/desktop/.xinitrc"
       HOME="$files/desktop" XDG_STATE_HOME="$files/desktop/.local/state" record_dotfile "$files/desktop/.xinitrc"
       mkdir "$files/emptied/.config/fish"
       printf '%s\n' "$SHELL_HOOK_BEGIN" "$SHELL_HOOK_END" >"$files/emptied/.config/fish/config.fish"
-      print_managed_shell_hook zsh | sed "$no_wait" >"$files/hook/.zprofile"
+      print_managed_shell_hook zsh | sed "$block_162" >"$files/hook/.zprofile"
       ln "$files/hook/.zprofile" "$files/hook/second-name"
       expect_hook changed "$pending block, dangling, desktop, emptied, hook, link, locator, mode, record, waiting $left"
       ;;

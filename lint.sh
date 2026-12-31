@@ -39,6 +39,7 @@ scripts=(
   lib/login-check.sh
   lib/disk-initramfs.sh
   lib/disk-password.sh
+  lib/start-locked.sh
   enable-autologin.sh
   uninstall.sh
   bin/lightxdm-install

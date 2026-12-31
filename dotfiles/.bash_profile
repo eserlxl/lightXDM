@@ -26,9 +26,10 @@ _lightxdm_record_attempt() (
     fi
 
     # An opt-in keypress window opens the TTY1 shell for this login only. It waits before taking any
-    # lock or recording an attempt, so a skipped launch leaves no trace.
+    # lock or recording an attempt, so a skipped launch leaves no trace. --start-locked sets
+    # LIGHTXDM_START_LOCKED=1 to skip it because nobody sits at the keyboard to press a key.
     local delay_file="$HOME/.config/lightxdm/autostart-delay" delay="" saved=""
-    if [[ -e $delay_file || -L $delay_file ]]; then
+    if [[ -z ${LIGHTXDM_START_LOCKED:-} && ( -e $delay_file || -L $delay_file ) ]]; then
         if [[ ! -L $HOME/.config && ! -L ${delay_file%/*} ]]; then
             if [[ -f $delay_file && ! -L $delay_file ]]; then
                 { IFS= read -r delay <"$delay_file"; } 2>/dev/null || :
