@@ -703,6 +703,25 @@ bash install.sh --resume-autostart    # add --dry-run for a preview
 rm ~/.config/lightxdm/no-autostart
 ```
 
+### Take the packages back
+
+Use this when the desktop worked, packages changed, and now it does not start or does not work. Log in on another console as the user of the desktop.
+
+```sh
+lightxdm-install --undo-update --dry-run    # in a clone: bash install.sh --undo-update --dry-run
+lightxdm-install --undo-update
+```
+
+lightXDM records each login on TTY1 that becomes a working desktop. The command [compares the packages with that time](cli-reference.md#update) and gives pacman the old versions of all that changed. pacman shows its table and asks before it changes anything. Old versions that are no longer in the package cache need a network connection.
+
+It does not cover:
+
+- packages that are in no repository, such as those from the AUR, unless pacman's package cache still has the old file. They stay as they are, and the output names their old version. Build that one again if the desktop needs it.
+- packages installed since then. They stay.
+- configuration files, your own files and changes that pacman's log does not show.
+
+The next `sudo pacman -Syu` brings the newer versions again. Wait with it until the fault is repaired. To keep one package back and update the rest, use pacman's own setting: `IgnorePkg = <package>` in `/etc/pacman.conf`.
+
 ### Record the session log
 
 Run `bash install.sh --session-log` or `lightxdm-install --session-log` as your regular user. The header names the source and time window, which can include several starts. Existing `~/.config` and `~/.config/lightxdm` must be real, searchable directories. [Exit 1](cli-reference.md#check-the-setup) means no usable source or a read failure.

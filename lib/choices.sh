@@ -201,6 +201,12 @@ login_file_replaced_by_package() {
   grep -Fq -- "$LOGIN_FILE [unmodified]" <<<"$qii"
 }
 
+# Print the path of pacman's log.
+pacman_log_file() {
+  local file="${PACMAN_LOG_FILE:-$(pacman-conf LogFile 2>/dev/null || true)}"
+  printf '%s\n' "${file:-/var/log/pacman.log}"
+}
+
 # Convert the leading [stamp] of every log line in $1 to epoch seconds. GNU date reads an empty stamp as midnight.
 pacman_log_times() (
   set -o pipefail
@@ -227,8 +233,7 @@ pacman_log_times() (
 login_pacnew_logged() {
   local preview="${1:-0}" backup="${LOGIN_FILE}.lightxdm.bak" base="$PAM_LOGIN_BASE_STATE" log_file since
   local base_dir base_time log_time log_times login_time lines owner rc=0 as_root=()
-  log_file="${PACMAN_LOG_FILE:-$(pacman-conf LogFile 2>/dev/null || true)}"
-  [[ -n "$log_file" ]] || log_file=/var/log/pacman.log
+  log_file="$(pacman_log_file)"
   # A FIFO would block --status and --doctor.
   [[ -f "$log_file" && -r "$log_file" ]] || return 2
   # A PAM directory the user cannot search hides the login file's ctime below as well: no answer there.

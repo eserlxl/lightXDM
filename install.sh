@@ -289,6 +289,7 @@ preview_install() {
 }
 
 . "$SCRIPT_DIR/lib/choices.sh"
+. "$SCRIPT_DIR/lib/package-changes.sh"
 
 # Request sudo credentials upfront; sudoers may grant sudo without wheel, so sudo -v decides.
 authenticate_sudo() {
@@ -959,6 +960,9 @@ Options:
                     It ends with any problems --doctor finds (combinable with
                     --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>;
                     interactive cannot combine with --non-interactive)
+  --undo-update     take every package back to its version at the last good login on TTY1, all in one pacman
+                    transaction or none: from the package cache, else from the Arch Linux Archive. Packages
+                    installed since then and packages from no repository stay (optional --dry-run)
   --pam-only        add lightXDM's lines (for --de <id>, or the saved desktop) to /etc/pam.d/login
                     (keyring unlock and GNOME's session-type block). For GNOME, also restore the shipped
                     /etc/lightxdm/gnome-session-type.conf. Remove it for desktops that do not need it.
@@ -1252,6 +1256,10 @@ EOF
         ;;
       --update)
         update=1
+        shift
+        ;;
+      --undo-update)
+        undo_update=1
         shift
         ;;
       --recover)
@@ -1950,6 +1958,20 @@ run_install_mode() {
     return 0
   fi
 
+  if [[ $undo_update -eq 1 ]]; then
+    if ! only_options_seen --undo-update --dry-run; then
+      refuse_options "--undo-update takes only optional --dry-run."
+    fi
+    # The preview too: root has no record of the user's logins.
+    if [[ $EUID -eq 0 ]]; then
+      log "Do not run --undo-update as root or with sudo; run it as the user who logs in."
+      exit 1
+    fi
+    check_home_dir_safe || exit 1
+    run_undo_update "$dry_run" || mode_rc=$?
+    return 0
+  fi
+
   if [[ $update -eq 1 ]]; then
     if ! only_options_seen --update --dry-run --non-interactive --dotfile-updates; then
       refuse_options "--update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run $(script_cmd install.sh) with its options."
@@ -2357,6 +2379,7 @@ install_main() {
   local no_polkit_rule=0
   local install_login=""
   local update=0
+  local undo_update=0
   local status_only=0
   local json_output=0
   local list_sessions=0
@@ -2392,7 +2415,7 @@ install_main() {
   local login_mode="" picture=""
   local dotfile_updates=""
   local usage
-  usage="Usage: $(packaged_cmd install.sh || printf 'bash %s' "$0") [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|none|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--gpg-replace-pinentry] [--dry-run]] [[--autostart-delay <seconds|off>] [--crash-window <seconds|default>] [--session-journal <on|off>] [--dry-run]] [--disk-password <on|off> [--dry-run] [--non-interactive]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--resume-autostart [--dry-run]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|preset-user|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring] [--picture <tux|arch>]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json] | --verify-session --sync-env [--dry-run]] [--session-log] [--no-keyring] [--autologin|--password-login [--picture <tux|arch>]] [--update [--dry-run] [--non-interactive] [--dotfile-updates <diff|accept|dismiss|interactive>]] [--pam-only [--take-pacnew]] [--set-owner <user> [--dry-run]]"
+  usage="Usage: $(packaged_cmd install.sh || printf 'bash %s' "$0") [-h|--help] [--guided [--dry-run]] [--status [--json]] [--list-sessions [--json]] [--shell-snippet <zsh|fish>] [--setup-shell <zsh|fish|auto|none|remove> [--dry-run]] [--setup-gpg <gnome|kwallet|auto|remove> [--gpg-ssh] [--gpg-replace-pinentry] [--dry-run]] [[--autostart-delay <seconds|off>] [--crash-window <seconds|default>] [--session-journal <on|off>] [--dry-run]] [--disk-password <on|off> [--dry-run] [--non-interactive]] [--preflight [--json]] [--doctor [--json]] [--recover [--dry-run] [--de <id>] [--setup-shell <zsh|fish|auto>]] [--resume-autostart [--dry-run]] [--fix [--dry-run] [--non-interactive] [--de <id>]] [--login-mode <password|preset-user|autologin> [--dry-run] [--non-interactive] [--de <id>] [--keyring <gnome|kwallet>] [--no-keyring] [--picture <tux|arch>]] [--dotfile-updates <diff|accept|dismiss|interactive> [--dry-run]] [--install-session <path> [--de <custom-id>] [--wayland] [--uwsm]] [--de <id>] [--list-packages] [--dry-run] [--non-interactive] [--init-template [--wayland] [--uwsm] [--from-session <path>]] [--no-packages] [--keyring <gnome|kwallet>] [--check-keyring <gnome|kwallet|auto> [--json]] [--verify-session [--json] | --verify-session --sync-env [--dry-run]] [--session-log] [--no-keyring] [--autologin|--password-login [--picture <tux|arch>]] [--update [--dry-run] [--non-interactive] [--dotfile-updates <diff|accept|dismiss|interactive>]] [--undo-update [--dry-run]] [--pam-only [--take-pacnew]] [--set-owner <user> [--dry-run]]"
   local login_shell="" shell_profile="" shell_hint=""
   local SHELL_HOOK_STATUS_PATH="" SHELL_HOOK_STATUS_STATE="" SHELL_HOOK_STATUS_TEXT=""
   local mode_rc=0 mode_dispatch=0 saved_args=() update_dotfile_action=""

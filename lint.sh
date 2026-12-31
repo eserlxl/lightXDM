@@ -27,6 +27,7 @@ scripts=(
   lib/verify-session.sh
   lib/pam.sh
   lib/choices.sh
+  lib/package-changes.sh
   lib/dotfiles.sh
   lib/uninstall-home.sh
   lib/uninstall-pam.sh

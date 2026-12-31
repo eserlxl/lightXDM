@@ -613,6 +613,261 @@ if [[ -z "$plog_batch_report" ]]; then
 else
   fail "pacman history batch conversion:$plog_batch_report"
 fi
+
+# --undo-update with stand-ins for pacman, pacman-conf and sudo. pacman answers from the files installed, listed and
+# architectures, and a successful -U writes the new versions into installed. The good login is at 09:12 UTC.
+undo_update_case() (
+  local row="$1" dir="$TMP_DIR/undo-update-$1" out rc want good calls name line sim
+  local bin="$dir/bin" logins="$dir/home/.local/state/lightxdm/logins" log="$dir/pacman.log"
+  local archive=https://archive.archlinux.org/packages
+  mkdir -p "$bin" "${logins%/*}" "$dir/cache one" "$dir/cache-two"
+  cat >"$bin/pacman" <<'EOF'
+#!/usr/bin/env bash
+dir="${0%/bin/*}"
+[[ ! -e "$dir/fail$1" ]] || exit 1
+case "$1" in
+  -Q) cat "$dir/installed" ;;
+  -Sl) cat "$dir/listed" ;;
+  -Qi | -Si)
+    for name in "${@:3}"; do
+      if [[ "$1" == -Qi ]]; then grep -q "^$name " "$dir/installed"; else grep -q " $name " "$dir/listed"; fi || continue
+      arch="$(sed -n "s/^$name //p" "$dir/architectures")"
+      printf 'Name            : %s\nDescription     : Name of\nArchitecture    : %s\n\n' "$name" "${arch:-x86_64}"
+    done
+    ;;
+  -Qql) [[ " $* " != *" linux "* ]] || printf '/usr/lib/modules/6.17.1-arch1-1/%s\n' '' vmlinuz kernel/ ;;
+  -U)
+    [[ ! -e "$dir/stops" ]] || sed -i 's/^linux .*/linux 6.17.1.arch1-1/' "$dir/installed"
+    [[ ! -e "$dir/stops" && ! -e "$dir/refused" ]] || exit 1
+    for file in "${@:3}"; do
+      file="${file##*/}" file="${file%.pkg.tar.*}" file="${file%-*}" name="${file%-*-*}"
+      sed -i "/^$name /d" "$dir/installed"
+      echo "$name ${file#"$name"-}" >>"$dir/installed"
+    done
+    ;;
+  *) exit 1 ;;
+esac
+EOF
+  cat >"$bin/pacman-conf" <<'EOF'
+#!/usr/bin/env bash
+dir="${0%/bin/*}"
+case "$1" in
+  LogFile) echo "$dir/pacman.log" ;;
+  CacheDir) printf '%s\n' "$dir/cache one/" "$dir/cache-two/" ;;
+esac
+EOF
+  cat >"$bin/sudo" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >>"${0%/bin/*}/sudo.calls"
+[[ "$1" == -v ]] || exec "$@"
+EOF
+  chmod +x "$bin"/*
+  unset PACMAN_LOG_FILE
+  export HOME="$dir/home" TZ=UTC PATH="$bin:$PATH"
+  undo() {
+    rc=0
+    : >"$dir/sudo.calls"
+    out="$(env -u SHELLOPTS bash "$REPO_ROOT/install.sh" --undo-update "$@" 2>&1)" || rc=$?
+    calls="$(<"$dir/sudo.calls")"
+  }
+  # expect <label> <exit status> <output> [<arguments of sudo, one per line>]
+  expect() {
+    [[ $rc -eq $2 && "$out" == "$3" && "$calls" == "${4:-}" ]] || {
+      printf '%s: rc=%s\n[%s]\nwanted rc=%s\n[%s]\nsudo: [%s]\n' "$1" "$rc" "$out" "$2" "$3" "$calls"
+      exit 1
+    }
+  }
+  good="$(date -d '2026-12-30 09:12' +%s)"
+  printf 'good %s 0f7c0b3e-8a57-4d0e-9a55-0d6b3f2f0c11 plasmashell\nstart 1 x\n' "$good" >"$logins"
+  # The second line has no real date, but it is too old to matter. The next two are at and before 09:12 UTC, the two
+  # after them later, although one names an earlier hour and the other the day before.
+  cat >"$log" <<'EOF'
+[2020-01-02 10:11] [ALPM] upgraded linux (5.4-1 -> 5.5-1)
+[2020-02-30 10:11] [ALPM] upgraded linux (5.5-1 -> 5.6-1)
+[2026-12-30T12:12:00+0300] [ALPM] upgraded qt6-base (6.10.0-1 -> 6.11.1-1)
+[2026-12-30T10:00:00+0100] [ALPM] upgraded zlib (1.3-1 -> 1.4-1)
+[2026-12-30T05:00:00-0500] [ALPM] upgraded qt6-base (6.11.1-1 -> 6.11.2-1)
+[2026-12-29T22:00:00-1200] [ALPM] upgraded mesa (1:24.1-1 -> 1:24.2-1)
+[2026-12-30T13:14:05+0300] [ALPM] transaction started
+[2026-12-30T13:14:05+0300] [ALPM] upgraded linux (6.17.1.arch1-1 -> 6.17.2.arch1-1)
+[2026-12-30T13:14:05+0300] [ALPM] upgraded qt6-base (6.11.2-1 -> 6.12.0-1)
+[2026-12-30T13:14:05+0300] [ALPM] upgraded nano (8.0-1 -> 8.1-1)
+[2026-12-30T13:14:05+0300] [ALPM] removed foo (1.4-2)
+[2026-12-30T13:14:05+0300] [ALPM] installed bar (2.0-1)
+[2026-12-30T13:14:05+0300] [ALPM] installed baz (3.0-1)
+[2026-12-30T13:14:05+0300] [ALPM] upgraded yay (12.5.1-1 -> 12.5.2-1)
+[2026-12-30T13:14:05+0300] [ALPM] removed paru (2.0-1)
+[2026-12-30T13:14:05+0300] [ALPM] reinstalled tar (1.35-2)
+[2026-12-30T13:14:05+0300] [ALPM] reinstalled sed (4.9-3)
+[2026-12-30T13:14:05+0300] [ALPM] upgraded ../evil (1-1 -> 2-1)
+[2026-12-30T13:14:05+0300] [ALPM] upgraded -rf (1-1 -> 2-1)
+[2026-12-30T13:14:05+0300] [ALPM] upgraded .odd (1-1 -> 2-1)
+[2026-12-30T13:14:05+0300] [ALPM] upgraded zlib (1$(id)-1 -> 1.4-1)
+[2026-12-30T13:14:05+0300] [ALPM-SCRIPTLET] upgraded zlib (1.2-1 -> 1.4-1)
+[2026-12-30T14:00:00+0300] [ALPM] upgraded tar (1.35-2 -> 1.35-3)
+[2026-12-30T14:00:00+0300] [ALPM] downgraded nano (8.1-1 -> 8.0-1)
+[2026-12-30T14:00:00+0300] [ALPM] removed baz (3.0-1)
+EOF
+  printf '%s\n' 'bar 2.0-1' 'linux 6.17.2.arch1-1' 'mesa 1:24.2-1' 'nano 8.0-1' 'qt6-base 6.12.0-1' 'sed 4.9-3' \
+    'tar 1.35-3' 'yay 12.5.2-1' 'zlib 1.4-1' '-rf 2-1' '.odd 2-1' >"$dir/installed"
+  printf '%s x [installed]\n' 'core linux' 'core nano' 'core sed' 'core tar' 'core zlib' 'extra bar' 'extra baz' 'extra foo' \
+    'extra mesa' 'extra qt6-base' 'other foo' 'other tar' >"$dir/listed"
+  printf '%s any\n' foo tar >"$dir/architectures"
+  # Of qt6-base only a signature and a stopped download are there.
+  : >"$dir/cache-two/linux-6.17.1.arch1-1-x86_64.pkg.tar.zst"
+  : >"$dir/cache-two/linux-6.17.1.arch1-1-x86_64.pkg.tar.zst.sig"
+  : >"$dir/cache one/foo-1.4-2-any.pkg.tar.xz"
+  : >"$dir/cache one/qt6-base-6.11.1-1-x86_64.pkg.tar.zst.sig"
+  : >"$dir/cache-two/qt6-base-6.11.1-1-x86_64.pkg.tar.zst.part"
+
+  local list="Last good login on TTY1: 2026-12-30 09:12
+Packages that changed since then and would go back: 5
+  linux 6.17.2.arch1-1 -> 6.17.1.arch1-1
+  mesa 1:24.2-1 -> 1:24.1-1
+  qt6-base 6.12.0-1 -> 6.11.1-1
+  tar 1.35-3 -> 1.35-2
+  foo (removed) -> 1.4-2"
+  local stay="Installed since then, stay: bar 2.0-1
+Not from a repository, stay as they are: paru removed (was 2.0-1), yay 12.5.2-1 (was 12.5.1-1)"
+  local preview="$list
+From the package cache: 2, from the Arch Linux Archive (archive.archlinux.org): 3
+$stay
+The next full update (pacman -Syu) brings the newer versions again."
+  local asks="$preview"$'\n''=> Requesting sudo credentials upfront (sudo -v)...'
+  local transaction="-v
+pacman
+-U
+--
+$dir/cache-two/linux-6.17.1.arch1-1-x86_64.pkg.tar.zst
+$archive/m/mesa/mesa-1:24.1-1-x86_64.pkg.tar.zst
+$archive/q/qt6-base/qt6-base-6.11.1-1-x86_64.pkg.tar.zst
+$archive/t/tar/tar-1.35-2-any.pkg.tar.zst
+$dir/cache one/foo-1.4-2-any.pkg.tar.xz"
+  local no_record="=> No good login is recorded yet, so there is no state to go back to; lightXDM records one at each login on TTY1 that becomes a working desktop."
+
+  case "$row" in
+    changes)
+      calls="" rc=0
+      out="$(package_changes_since "$good" 2>&1)" || rc=$?
+      printf -v want '%s\t%s\t%s\t%s\n' bar - 2.0-1 repo foo 1.4-2 - repo linux 6.17.1.arch1-1 6.17.2.arch1-1 repo \
+        mesa 1:24.1-1 1:24.2-1 repo paru 2.0-1 - foreign qt6-base 6.11.1-1 6.12.0-1 repo tar 1.35-2 1.35-3 repo \
+        yay 12.5.1-1 12.5.2-1 foreign
+      expect changes 0 "${want%$'\n'}"
+      # Old stamps have no offset and no seconds. A long log in front of the lines that count.
+      { awk 'BEGIN { for (i = 0; i < 100000; i++) print "[2020-01-02 09:00] [ALPM] upgraded linux (5.4-" i " -> 5.5-1)" }'
+        printf '[2020-01-0%s [ALPM] upgraded %s -> 9-1)\n' '2 10:11]' 'zlib (1.2-1' '2 10:13]' 'zlib (1.3-1'; } >"$log"
+      out="$(package_changes_since "$(date -d '2020-01-02 10:12' +%s)" 2>&1)" || rc=$?
+      expect old-stamps 0 $'zlib\t1.3-1\t1.4-1\trepo'
+      ;;
+    transaction)
+      undo --dry-run
+      expect preview 0 "$preview"
+      # pacman refuses, or stops after one package.
+      cp "$dir/installed" "$dir/installed.before"
+      : >"$dir/refused"
+      undo
+      expect refused 1 "$asks"$'\n''=> pacman did not finish, and nothing was changed.' "$transaction"
+      rm "$dir/refused"
+      : >"$dir/stops"
+      undo
+      expect stopped 1 "$asks"$'\n'"=> pacman stopped before the end, and some packages changed; see what is left with: $CMD_INSTALL --undo-update --dry-run" "$transaction"
+      rm "$dir/stops"
+      cp "$dir/installed.before" "$dir/installed"
+      undo
+      expect live 0 "$asks"$'\n''Restart the computer: the kernel changed.' "$transaction"
+      undo
+      expect repeated 0 "Last good login on TTY1: 2026-12-30 09:12
+Packages that changed since then and would go back: 0
+$stay"
+      # Without a kernel in the transaction nobody has to restart.
+      sed -i 's/^mesa .*/mesa 1:24.2-1/' "$dir/installed"
+      undo
+      [[ $rc -eq 0 && "$out" != *Restart* && "$calls" == $'-v\npacman\n-U\n--\n'"$archive/m/mesa/mesa-1:24.1-1-x86_64.pkg.tar.zst" ]] ||
+        { printf 'no kernel: rc=%s [%s] [%s]\n' "$rc" "$out" "$calls"; exit 1; }
+      # A package that has left the repositories goes back from the cache, and so does one that had another architecture.
+      sed -i 's/^mesa .*/mesa 1:24.2-1/' "$dir/installed"
+      : >"$dir/cache-two/paru-2.0-1-x86_64.pkg.tar.zst"
+      : >"$dir/cache one/mesa-1:24.1-1-any.pkg.tar.zst"
+      undo
+      [[ $rc -eq 0 && "$out" == *"stay as they are: yay 12.5.2-1 (was 12.5.1-1)"* && "$calls" == $'-v\npacman\n-U\n--\n'"$dir/cache one/mesa-1:24.1-1-any.pkg.tar.zst
+$dir/cache-two/paru-2.0-1-x86_64.pkg.tar.zst" ]] ||
+        { printf 'only in the cache: rc=%s [%s] [%s]\n' "$rc" "$out" "$calls"; exit 1; }
+      ;;
+    refusals)
+      # The first repository of qt6-base is not one of Arch, foo has lost its file and its description.
+      sed -i '1i other qt6-base x' "$dir/listed"
+      rm "$dir/cache one/foo-1.4-2-any.pkg.tar.xz"
+      : >"$dir/fail-Si"
+      want="$list"$'\n'"=> Nothing was changed, because these old versions are neither in the package cache nor in the Arch Linux Archive: qt6-base 6.11.1-1, foo 1.4-2. Put their package files into $dir/cache one/ and try again."
+      for name in --dry-run ""; do
+        undo ${name:+"$name"}
+        expect "missing $name" 1 "$want"
+      done
+      for name in -Q -Sl; do
+        : >"$dir/fail$name"
+        undo
+        expect "pacman $name" 1 "=> Cannot tell what changed since the last good login: a time in $log or an answer of pacman cannot be read; see what these print: pacman -Q, pacman -Sl"
+        rm "$dir/fail$name"
+      done
+      # A log that was rotated after the login does not tell what changed.
+      want="=> Cannot tell what changed since the last good login on TTY1 (2026-12-30 09:12): $log begins later. Its older lines may be in another file beside it."
+      sed -i '/^\[2026-12-30T13/,$!d' "$log"
+      undo
+      expect "log begins later" 1 "$want"
+      : >"$log"
+      undo
+      expect "empty log" 1 "$want"
+      want="=> Cannot read pacman's log $log, which tells what changed; if the file is there, make it readable and try again: sudo chmod a+r -- $log"
+      chmod 000 "$log"
+      undo
+      # Root reads every file.
+      [[ $EUID -eq 0 ]] || expect "unreadable log" 1 "$want"
+      rm "$log"
+      mkfifo "$log"
+      out="$(timeout 20 bash "$REPO_ROOT/install.sh" --undo-update 2>&1)" || rc=$?
+      expect "log is a pipe" 1 "$want"
+      rm "$log"
+      printf '[2026-12-30T12:11:59+0300] [ALPM] upgraded linux (1-1 -> 6.17.2.arch1-1)\n' >"$log"
+      undo
+      expect nothing 0 "Nothing to take back: every package has its version of the last good login on TTY1 (2026-12-30 09:12)."
+      mv "$logins" "$dir/record"
+      undo
+      expect "no record" 1 "$no_record"
+      ln -s "$dir/record" "$logins"
+      undo
+      expect "linked record" 1 "$no_record"
+      rm "$logins"
+      for line in "good 17671x x" "good -5 x" "good 176716152000 x" "good" "start $good x" ""; do
+        printf '%s\n' "$line" >"$logins"
+        undo
+        expect "record $line" 1 "$no_record"
+      done
+      # As root, with a record that would do.
+      sim="$dir/sim"
+      mkdir "$sim"
+      ln -s "$REPO_ROOT/lib" "$REPO_ROOT/dotfiles" "$sim/"
+      # shellcheck disable=SC2016  # the text of the script
+      sed 's/\$EUID -eq 0/0 -eq 0/' "$REPO_ROOT/install.sh" >"$sim/install.sh"
+      cp "$dir/record" "$logins"
+      for name in --dry-run ""; do
+        rc=0
+        out="$(bash "$sim/install.sh" --undo-update ${name:+"$name"} 2>&1)" || rc=$?
+        expect "root $name" 1 "=> Do not run --undo-update as root or with sudo; run it as the user who logs in."
+      done
+      ;;
+  esac
+)
+for undo_row in \
+  "changes|finds the first change of each package after the good login, whatever the offset, style and length of the log" \
+  "transaction|takes all packages back in one pacman -U from the cache or the archive, and says what pacman left when it fails" \
+  "refusals|refuses without a record, a log, an old version or as root, and asks for no password then or when nothing changed"; do
+  if undo_report="$(undo_update_case "${undo_row%%|*}" 2>&1)"; then
+    pass "--undo-update ${undo_row#*|}"
+  else
+    fail "--undo-update ${undo_row%%|*}: $undo_report"
+  fi
+done
+unset -f undo_update_case
 # A repeat update only writes a genuinely newer template. Track inode and ctime to catch same-text rewrites.
 repeat_update_case() (
   local dir="$TMP_DIR/repeat-update" step out preview record before snapshot template_sum

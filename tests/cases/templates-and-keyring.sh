@@ -73,6 +73,8 @@ EOF
     "--setup-gpg auto --dry-run"
     "--pam-only --dry-run --de i3"
     "--update --dry-run"
+    "--undo-update"
+    "--undo-update --dry-run"
     "--verify-session --sync-env"
     "--verify-session --sync-env --dry-run"
     "--session-log"

@@ -29,6 +29,7 @@
 --list-packages	--password-login	1	0	=> --list-packages cannot be combined with --setup-shell, --setup-gpg, --autologin or --password-login. See <CMD_INSTALL> --help
 --list-packages	--picture tux	1	0	=> --picture goes with --login-mode preset-user or --password-login. See <CMD_INSTALL> --help
 --list-packages	--update	1	0	=> --update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run <CMD_INSTALL> with its options. See <CMD_INSTALL> --help
+--list-packages	--undo-update	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
 --list-packages	--recover	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>. See <CMD_INSTALL> --help
 --list-packages	--fix	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>. See <CMD_INSTALL> --help
 --list-packages	--login-mode password	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, (except with autologin) --de <id> / --keyring <gnome|kwallet> / --no-keyring, and (with preset-user) --picture <tux|arch>. See <CMD_INSTALL> --help
@@ -73,6 +74,7 @@
 --set-owner testuser	--password-login	1	0	=> --set-owner takes only the account name and optional --dry-run. See <CMD_INSTALL> --help
 --set-owner testuser	--picture tux	1	0	=> --set-owner takes only the account name and optional --dry-run. See <CMD_INSTALL> --help
 --set-owner testuser	--update	1	0	=> --set-owner takes only the account name and optional --dry-run. See <CMD_INSTALL> --help
+--set-owner testuser	--undo-update	1	0	=> --set-owner takes only the account name and optional --dry-run. See <CMD_INSTALL> --help
 --set-owner testuser	--recover	1	0	=> --set-owner takes only the account name and optional --dry-run. See <CMD_INSTALL> --help
 --set-owner testuser	--fix	1	0	=> --set-owner takes only the account name and optional --dry-run. See <CMD_INSTALL> --help
 --set-owner testuser	--login-mode password	1	0	=> --set-owner takes only the account name and optional --dry-run. See <CMD_INSTALL> --help
@@ -117,6 +119,7 @@
 --list-sessions	--password-login	1	0	=> --list-sessions cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --list-sessions	--picture tux	1	0	=> --list-sessions cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --list-sessions	--update	1	0	=> --list-sessions cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
+--list-sessions	--undo-update	1	0	=> --list-sessions cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --list-sessions	--recover	1	0	=> --list-sessions cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --list-sessions	--fix	1	0	=> --list-sessions cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --list-sessions	--login-mode password	1	0	=> --list-sessions cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
@@ -161,6 +164,7 @@
 --preflight	--password-login	1	0	=> --preflight cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --preflight	--picture tux	1	0	=> --preflight cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --preflight	--update	1	0	=> --preflight cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
+--preflight	--undo-update	1	0	=> --preflight cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --preflight	--recover	1	0	=> --preflight cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --preflight	--fix	1	0	=> --preflight cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --preflight	--login-mode password	1	0	=> --preflight cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
@@ -205,6 +209,7 @@
 --guided	--password-login	1	0	=> --guided takes only optional --dry-run. See <CMD_INSTALL> --help
 --guided	--picture tux	1	0	=> --guided takes only optional --dry-run. See <CMD_INSTALL> --help
 --guided	--update	1	0	=> --update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run <CMD_INSTALL> with its options. See <CMD_INSTALL> --help
+--guided	--undo-update	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
 --guided	--recover	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>. See <CMD_INSTALL> --help
 --guided	--fix	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>. See <CMD_INSTALL> --help
 --guided	--login-mode password	1	0	=> --guided takes only optional --dry-run. See <CMD_INSTALL> --help
@@ -249,6 +254,7 @@
 --doctor	--password-login	1	0	=> --doctor cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --doctor	--picture tux	1	0	=> --doctor cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --doctor	--update	1	0	=> --doctor cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
+--doctor	--undo-update	1	0	=> --doctor cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --doctor	--recover	1	0	=> --doctor cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --doctor	--fix	1	0	=> --doctor cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
 --doctor	--login-mode password	1	0	=> --doctor cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
@@ -293,6 +299,7 @@
 --shell-snippet zsh	--password-login	1	0	=> --shell-snippet cannot be combined with any other option. See <CMD_INSTALL> --help
 --shell-snippet zsh	--picture tux	1	0	=> --shell-snippet cannot be combined with any other option. See <CMD_INSTALL> --help
 --shell-snippet zsh	--update	1	0	=> --shell-snippet cannot be combined with any other option. See <CMD_INSTALL> --help
+--shell-snippet zsh	--undo-update	1	0	=> --shell-snippet cannot be combined with any other option. See <CMD_INSTALL> --help
 --shell-snippet zsh	--recover	1	0	=> --shell-snippet cannot be combined with any other option. See <CMD_INSTALL> --help
 --shell-snippet zsh	--fix	1	0	=> --shell-snippet cannot be combined with any other option. See <CMD_INSTALL> --help
 --shell-snippet zsh	--login-mode password	1	0	=> --shell-snippet cannot be combined with any other option. See <CMD_INSTALL> --help
@@ -337,6 +344,7 @@
 --setup-shell zsh	--password-login	1	0	=> Standalone --setup-shell takes only optional --dry-run (or combine zsh/fish/auto with --recover or --de <id>). See <CMD_INSTALL> --help
 --setup-shell zsh	--picture tux	1	0	=> --picture goes with --login-mode preset-user or --password-login. See <CMD_INSTALL> --help
 --setup-shell zsh	--update	1	0	=> --update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run <CMD_INSTALL> with its options. See <CMD_INSTALL> --help
+--setup-shell zsh	--undo-update	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
 --setup-shell zsh	--recover	1	0	=> No saved install choices in <TMP>/state/lightxdm/install-choices; run <CMD_INSTALL> with your options first.
 --setup-shell zsh	--fix	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>. See <CMD_INSTALL> --help
 --setup-shell zsh	--login-mode password	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, (except with autologin) --de <id> / --keyring <gnome|kwallet> / --no-keyring, and (with preset-user) --picture <tux|arch>. See <CMD_INSTALL> --help
@@ -381,6 +389,7 @@
 --setup-gpg gnome	--password-login	1	0	=> Standalone --setup-gpg takes only optional --gpg-ssh, --gpg-replace-pinentry and --dry-run (or combine with --de <id> / --install-session). See <CMD_INSTALL> --help
 --setup-gpg gnome	--picture tux	1	0	=> --picture goes with --login-mode preset-user or --password-login. See <CMD_INSTALL> --help
 --setup-gpg gnome	--update	1	0	=> --update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run <CMD_INSTALL> with its options. See <CMD_INSTALL> --help
+--setup-gpg gnome	--undo-update	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
 --setup-gpg gnome	--recover	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>. See <CMD_INSTALL> --help
 --setup-gpg gnome	--fix	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>. See <CMD_INSTALL> --help
 --setup-gpg gnome	--login-mode password	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, (except with autologin) --de <id> / --keyring <gnome|kwallet> / --no-keyring, and (with preset-user) --picture <tux|arch>. See <CMD_INSTALL> --help
@@ -425,6 +434,7 @@
 --autostart-delay off	--password-login	1	0	=> Standalone --autostart-delay, --crash-window and --session-journal take only each other and optional --dry-run (or combine with --de <id> / --install-session). See <CMD_INSTALL> --help
 --autostart-delay off	--picture tux	1	0	=> --picture goes with --login-mode preset-user or --password-login. See <CMD_INSTALL> --help
 --autostart-delay off	--update	1	0	=> --update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run <CMD_INSTALL> with its options. See <CMD_INSTALL> --help
+--autostart-delay off	--undo-update	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
 --autostart-delay off	--recover	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>. See <CMD_INSTALL> --help
 --autostart-delay off	--fix	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>. See <CMD_INSTALL> --help
 --autostart-delay off	--login-mode password	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, (except with autologin) --de <id> / --keyring <gnome|kwallet> / --no-keyring, and (with preset-user) --picture <tux|arch>. See <CMD_INSTALL> --help
@@ -469,6 +479,7 @@
 --session-journal on	--password-login	1	0	=> Standalone --autostart-delay, --crash-window and --session-journal take only each other and optional --dry-run (or combine with --de <id> / --install-session). See <CMD_INSTALL> --help
 --session-journal on	--picture tux	1	0	=> --picture goes with --login-mode preset-user or --password-login. See <CMD_INSTALL> --help
 --session-journal on	--update	1	0	=> --update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run <CMD_INSTALL> with its options. See <CMD_INSTALL> --help
+--session-journal on	--undo-update	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
 --session-journal on	--recover	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>. See <CMD_INSTALL> --help
 --session-journal on	--fix	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>. See <CMD_INSTALL> --help
 --session-journal on	--login-mode password	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, (except with autologin) --de <id> / --keyring <gnome|kwallet> / --no-keyring, and (with preset-user) --picture <tux|arch>. See <CMD_INSTALL> --help
@@ -513,6 +524,7 @@
 --check-keyring gnome	--password-login	1	0	=> --check-keyring cannot be combined with any other option. See <CMD_INSTALL> --help
 --check-keyring gnome	--picture tux	1	0	=> --check-keyring cannot be combined with any other option. See <CMD_INSTALL> --help
 --check-keyring gnome	--update	1	0	=> --update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run <CMD_INSTALL> with its options. See <CMD_INSTALL> --help
+--check-keyring gnome	--undo-update	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
 --check-keyring gnome	--recover	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>. See <CMD_INSTALL> --help
 --check-keyring gnome	--fix	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>. See <CMD_INSTALL> --help
 --check-keyring gnome	--login-mode password	1	0	=> --check-keyring cannot be combined with any other option. See <CMD_INSTALL> --help
@@ -557,6 +569,7 @@
 --verify-session	--password-login	1	0	=> --verify-session cannot be combined with any other option. See <CMD_INSTALL> --help
 --verify-session	--picture tux	1	0	=> --verify-session cannot be combined with any other option. See <CMD_INSTALL> --help
 --verify-session	--update	1	0	=> --update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run <CMD_INSTALL> with its options. See <CMD_INSTALL> --help
+--verify-session	--undo-update	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
 --verify-session	--recover	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>. See <CMD_INSTALL> --help
 --verify-session	--fix	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>. See <CMD_INSTALL> --help
 --verify-session	--login-mode password	1	0	=> --verify-session cannot be combined with any other option. See <CMD_INSTALL> --help
@@ -601,6 +614,7 @@
 --update	--password-login	1	0	=> --update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run <CMD_INSTALL> with its options. See <CMD_INSTALL> --update --help
 --update	--picture tux	1	0	=> --update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run <CMD_INSTALL> with its options. See <CMD_INSTALL> --update --help
 --update	--update	1	0	=> No saved install choices in <TMP>/state/lightxdm/install-choices; run <CMD_INSTALL> with your options first.
+--update	--undo-update	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --update --help
 --update	--recover	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>. See <CMD_INSTALL> --update --help
 --update	--fix	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>. See <CMD_INSTALL> --update --help
 --update	--login-mode password	1	0	=> --update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run <CMD_INSTALL> with its options. See <CMD_INSTALL> --update --help
@@ -645,6 +659,7 @@
 --recover	--password-login	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>. See <CMD_INSTALL> --help
 --recover	--picture tux	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>. See <CMD_INSTALL> --help
 --recover	--update	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>. See <CMD_INSTALL> --help
+--recover	--undo-update	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>. See <CMD_INSTALL> --help
 --recover	--recover	1	0	=> No saved install choices in <TMP>/state/lightxdm/install-choices; run <CMD_INSTALL> with your options first.
 --recover	--fix	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>. See <CMD_INSTALL> --help
 --recover	--login-mode password	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>. See <CMD_INSTALL> --help
@@ -689,6 +704,7 @@
 --fix	--password-login	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>. See <CMD_INSTALL> --help
 --fix	--picture tux	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>. See <CMD_INSTALL> --help
 --fix	--update	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>. See <CMD_INSTALL> --help
+--fix	--undo-update	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>. See <CMD_INSTALL> --help
 --fix	--recover	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>. See <CMD_INSTALL> --help
 --fix	--fix	1	0	=> No saved install choices in <TMP>/state/lightxdm/install-choices; run <CMD_INSTALL> with your options first.
 --fix	--login-mode password	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>. See <CMD_INSTALL> --help
@@ -733,6 +749,7 @@
 --status	--password-login	1	0	=> --status cannot be combined with any other option. See <CMD_INSTALL> --help
 --status	--picture tux	1	0	=> --status cannot be combined with any other option. See <CMD_INSTALL> --help
 --status	--update	1	0	=> --status cannot be combined with any other option. See <CMD_INSTALL> --help
+--status	--undo-update	1	0	=> --status cannot be combined with any other option. See <CMD_INSTALL> --help
 --status	--recover	1	0	=> --status cannot be combined with any other option. See <CMD_INSTALL> --help
 --status	--fix	1	0	=> --status cannot be combined with any other option. See <CMD_INSTALL> --help
 --status	--login-mode password	1	0	=> --status cannot be combined with any other option. See <CMD_INSTALL> --help
@@ -777,6 +794,7 @@
 --pam-only	--password-login	1	0	=> --pam-only changes only <LOGIN_FILE> and cannot be combined with --autologin, --password-login, --disk-password, --list-packages, --init-template, --setup-shell, --setup-gpg, --gpg-ssh, --gpg-replace-pinentry, --autostart-delay, --crash-window, --session-journal or --install-session. See <CMD_INSTALL> --help
 --pam-only	--picture tux	1	0	=> --picture goes with --login-mode preset-user or --password-login. See <CMD_INSTALL> --help
 --pam-only	--update	1	0	=> --update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run <CMD_INSTALL> with its options. See <CMD_INSTALL> --help
+--pam-only	--undo-update	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
 --pam-only	--recover	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>. See <CMD_INSTALL> --help
 --pam-only	--fix	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>. See <CMD_INSTALL> --help
 --pam-only	--login-mode password	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, (except with autologin) --de <id> / --keyring <gnome|kwallet> / --no-keyring, and (with preset-user) --picture <tux|arch>. See <CMD_INSTALL> --help
@@ -821,6 +839,7 @@
 --init-template	--password-login	1	0	=> --init-template takes only --de <id> and optional --wayland, --uwsm and --from-session <path> for custom ids; it creates the template and exits without installing. See <CMD_INSTALL> --help
 --init-template	--picture tux	1	0	=> --picture goes with --login-mode preset-user or --password-login. See <CMD_INSTALL> --help
 --init-template	--update	1	0	=> --update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run <CMD_INSTALL> with its options. See <CMD_INSTALL> --help
+--init-template	--undo-update	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
 --init-template	--recover	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>. See <CMD_INSTALL> --help
 --init-template	--fix	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>. See <CMD_INSTALL> --help
 --init-template	--login-mode password	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, (except with autologin) --de <id> / --keyring <gnome|kwallet> / --no-keyring, and (with preset-user) --picture <tux|arch>. See <CMD_INSTALL> --help
@@ -865,6 +884,7 @@
 --install-session placeholder	--password-login	1	0	=> No session entry named placeholder.desktop for --install-session; searched: <TMP>/sess/usr/share/xsessions, <TMP>/sess/usr/share/wayland-sessions. Pass a .desktop path, or run --list-sessions.
 --install-session placeholder	--picture tux	1	0	=> --picture goes with --login-mode preset-user or --password-login. See <CMD_INSTALL> --help
 --install-session placeholder	--update	1	0	=> --update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run <CMD_INSTALL> with its options. See <CMD_INSTALL> --help
+--install-session placeholder	--undo-update	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
 --install-session placeholder	--recover	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>. See <CMD_INSTALL> --help
 --install-session placeholder	--fix	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>. See <CMD_INSTALL> --help
 --install-session placeholder	--login-mode password	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, (except with autologin) --de <id> / --keyring <gnome|kwallet> / --no-keyring, and (with preset-user) --picture <tux|arch>. See <CMD_INSTALL> --help
@@ -909,6 +929,7 @@
 --login-mode password	--password-login	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, (except with autologin) --de <id> / --keyring <gnome|kwallet> / --no-keyring, and (with preset-user) --picture <tux|arch>. See <CMD_INSTALL> --help
 --login-mode password	--picture tux	1	0	=> --picture goes with --login-mode preset-user or --password-login. See <CMD_INSTALL> --help
 --login-mode password	--update	1	0	=> --update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run <CMD_INSTALL> with its options. See <CMD_INSTALL> --help
+--login-mode password	--undo-update	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
 --login-mode password	--recover	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>. See <CMD_INSTALL> --help
 --login-mode password	--fix	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>. See <CMD_INSTALL> --help
 --login-mode password	--login-mode password	1	0	=> Machine login owner: UID <UID> (testuser).
@@ -953,6 +974,7 @@
 --dotfile-updates diff	--password-login	1	0	=> --dotfile-updates takes only optional --dry-run. See <CMD_INSTALL> --help
 --dotfile-updates diff	--picture tux	1	0	=> --picture goes with --login-mode preset-user or --password-login. See <CMD_INSTALL> --help
 --dotfile-updates diff	--update	1	0	=> No saved install choices in <TMP>/state/lightxdm/install-choices; run <CMD_INSTALL> with your options first.
+--dotfile-updates diff	--undo-update	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
 --dotfile-updates diff	--recover	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>. See <CMD_INSTALL> --help
 --dotfile-updates diff	--fix	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>. See <CMD_INSTALL> --help
 --dotfile-updates diff	--login-mode password	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, (except with autologin) --de <id> / --keyring <gnome|kwallet> / --no-keyring, and (with preset-user) --picture <tux|arch>. See <CMD_INSTALL> --help
@@ -997,6 +1019,7 @@
 --crash-window default	--password-login	1	0	=> Standalone --autostart-delay, --crash-window and --session-journal take only each other and optional --dry-run (or combine with --de <id> / --install-session). See <CMD_INSTALL> --help
 --crash-window default	--picture tux	1	0	=> --picture goes with --login-mode preset-user or --password-login. See <CMD_INSTALL> --help
 --crash-window default	--update	1	0	=> --update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run <CMD_INSTALL> with its options. See <CMD_INSTALL> --help
+--crash-window default	--undo-update	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
 --crash-window default	--recover	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>. See <CMD_INSTALL> --help
 --crash-window default	--fix	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>. See <CMD_INSTALL> --help
 --crash-window default	--login-mode password	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, (except with autologin) --de <id> / --keyring <gnome|kwallet> / --no-keyring, and (with preset-user) --picture <tux|arch>. See <CMD_INSTALL> --help
@@ -1041,6 +1064,7 @@
 --resume-autostart	--password-login	1	0	=> --resume-autostart takes only optional --dry-run. See <CMD_INSTALL> --help
 --resume-autostart	--picture tux	1	0	=> --resume-autostart takes only optional --dry-run. See <CMD_INSTALL> --help
 --resume-autostart	--update	1	0	=> --resume-autostart takes only optional --dry-run. See <CMD_INSTALL> --help
+--resume-autostart	--undo-update	1	0	=> --resume-autostart takes only optional --dry-run. See <CMD_INSTALL> --help
 --resume-autostart	--recover	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>. See <CMD_INSTALL> --help
 --resume-autostart	--fix	1	0	=> --resume-autostart takes only optional --dry-run. See <CMD_INSTALL> --help
 --resume-autostart	--login-mode password	1	0	=> --resume-autostart takes only optional --dry-run. See <CMD_INSTALL> --help
@@ -1085,6 +1109,7 @@
 --disk-password on	--password-login	1	0	=> Standalone --disk-password takes only optional --dry-run and --non-interactive (or combine with --de <id> / --install-session). See <CMD_INSTALL> --help
 --disk-password on	--picture tux	1	0	=> --picture goes with --login-mode preset-user or --password-login. See <CMD_INSTALL> --help
 --disk-password on	--update	1	0	=> --update reuses the saved choices and takes only --dry-run, --non-interactive, and --dotfile-updates <diff|accept|dismiss|interactive>; to change a choice, run <CMD_INSTALL> with its options. See <CMD_INSTALL> --help
+--disk-password on	--undo-update	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
 --disk-password on	--recover	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>. See <CMD_INSTALL> --help
 --disk-password on	--fix	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>. See <CMD_INSTALL> --help
 --disk-password on	--login-mode password	1	0	=> --login-mode takes only optional --dry-run, --non-interactive, (except with autologin) --de <id> / --keyring <gnome|kwallet> / --no-keyring, and (with preset-user) --picture <tux|arch>. See <CMD_INSTALL> --help
@@ -1099,3 +1124,48 @@
 --disk-password on	--from-session placeholder	1	0	=> --from-session requires --init-template --de <custom-id>. See <CMD_INSTALL> --help
 --disk-password on	--install-session placeholder	1	0	=> No session entry named placeholder.desktop for --install-session; searched: <TMP>/sess/usr/share/xsessions, <TMP>/sess/usr/share/wayland-sessions. Pass a .desktop path, or run --list-sessions.
 --disk-password on	--de i3	1	0	=> --disk-password needs the running system; after the first restart run: <CMD_INSTALL> --disk-password on
+--undo-update	--list-packages	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
+--undo-update	--set-owner testuser	1	0	=> --set-owner takes only the account name and optional --dry-run. See <CMD_INSTALL> --help
+--undo-update	--list-sessions	1	0	=> --list-sessions cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
+--undo-update	--preflight	1	0	=> --preflight cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
+--undo-update	--guided	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
+--undo-update	--doctor	1	0	=> --doctor cannot be combined with any other option (except --json). See <CMD_INSTALL> --help
+--undo-update	--shell-snippet zsh	1	0	=> --shell-snippet cannot be combined with any other option. See <CMD_INSTALL> --help
+--undo-update	--setup-shell zsh	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
+--undo-update	--setup-gpg gnome	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
+--undo-update	--gpg-ssh	1	0	=> --gpg-ssh requires --setup-gpg <gnome|kwallet|auto>. See <CMD_INSTALL> --help
+--undo-update	--gpg-replace-pinentry	1	0	=> --gpg-replace-pinentry requires --setup-gpg <gnome|kwallet|auto>. See <CMD_INSTALL> --help
+--undo-update	--autostart-delay off	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
+--undo-update	--crash-window default	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
+--undo-update	--session-journal on	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
+--undo-update	--disk-password on	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
+--undo-update	--dry-run	1	0	=> No good login is recorded yet, so there is no state to go back to; lightXDM records one at each login on TTY1 that becomes a working desktop.
+--undo-update	--non-interactive	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
+--undo-update	--no-packages	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
+--undo-update	--no-keyring	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
+--undo-update	--keyring gnome	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
+--undo-update	--check-keyring gnome	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
+--undo-update	--verify-session	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
+--undo-update	--sync-env	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
+--undo-update	--session-log	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
+--undo-update	--resume-autostart	1	0	=> --resume-autostart takes only optional --dry-run. See <CMD_INSTALL> --help
+--undo-update	--no-polkit-rule	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
+--undo-update	--autologin	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
+--undo-update	--password-login	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
+--undo-update	--picture tux	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
+--undo-update	--update	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
+--undo-update	--undo-update	1	0	=> No good login is recorded yet, so there is no state to go back to; lightXDM records one at each login on TTY1 that becomes a working desktop.
+--undo-update	--recover	1	0	=> --recover takes only optional --dry-run, --de <id>, and --setup-shell <zsh|fish|auto>. See <CMD_INSTALL> --help
+--undo-update	--fix	1	0	=> --fix takes only optional --dry-run, --non-interactive, and --de <id>. See <CMD_INSTALL> --help
+--undo-update	--login-mode password	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
+--undo-update	--dotfile-updates diff	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
+--undo-update	--status	1	0	=> --status cannot be combined with any other option. See <CMD_INSTALL> --help
+--undo-update	--pam-only	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
+--undo-update	--take-pacnew	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
+--undo-update	--init-template	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
+--undo-update	--wayland	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
+--undo-update	--uwsm	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
+--undo-update	--json	1	0	=> --json requires --status, --preflight, --doctor, --list-sessions, --check-keyring, or --verify-session. See <CMD_INSTALL> --help
+--undo-update	--from-session placeholder	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
+--undo-update	--install-session placeholder	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help
+--undo-update	--de i3	1	0	=> --undo-update takes only optional --dry-run. See <CMD_INSTALL> --help

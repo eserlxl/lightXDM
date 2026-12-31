@@ -23,6 +23,7 @@ For the AUR package substitute `lightxdm-install` for `bash install.sh`. Run clo
 | Check password prompts and power actions | [Polkit agents](polkit-support.md#-manual-polkit-agent-startup) and [power policy](polkit-support.md#-power-actions-use-systemds-defaults) |
 | Upgrade an older installation | [Assign the machine login owner and migrate old settings](installation.md#upgrading-an-existing-installation) |
 | Update the installed files | [Package and Git updates](installation.md#package-updates) and [review pending changes](cli-reference.md#update) |
+| Undo a package update that broke the desktop | [Take the packages back](startx-autologin.md#take-the-packages-back) |
 | Handle `/etc/pam.d/login.pacnew` | [Compare, take over or merge the login file](installation.md#updating-the-pam-login-file) |
 | Get a shell when the desktop fails | [Recovery](startx-autologin.md#recovery), [skip the desktop](startx-autologin.md#skip-the-desktop) and [read the log](startx-autologin.md#record-the-session-log) |
 | Repair the setup or clear a pause | [Repair commands](startx-autologin.md#automated-diagnostics-and-repair) and [resume startup](startx-autologin.md#resume-automatic-startup) |

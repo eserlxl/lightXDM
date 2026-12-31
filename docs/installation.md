@@ -110,6 +110,8 @@ sudo mkdir -p /etc/pacman.d/hooks
 sudo ln -s /dev/null /etc/pacman.d/hooks/zzzz-lightxdm-login-check.hook
 ```
 
+**When the desktop no longer works after a package update**, `lightxdm-install --undo-update` takes the packages of the repositories back to the versions of your last good login on TTY1, all in one pacman transaction. Look at the list with `--dry-run` first. [Take the packages back](startx-autologin.md#take-the-packages-back) says when it helps and what it leaves alone. The next `sudo pacman -Syu` brings the newer versions again. To keep a single package back, add it to `IgnorePkg` in `/etc/pacman.conf` instead.
+
 ### Updating the PAM login file
 
 A util-linux update can leave `/etc/pam.d/login.pacnew`. The package hook `/usr/share/libalpm/hooks/lightxdm-login-pacnew.hook` prints a reminder if `/etc/lightxdm/pam-keyring` or `/etc/lightxdm/gnome-session-type.conf` also exists, or if the login file holds the lines of [`--disk-password on`](startx-autologin.md#one-password-for-the-disk-and-the-desktop). It changes nothing.
@@ -252,6 +254,7 @@ The [CLI reference](cli-reference.md) describes each option in full.
 | set up a desktop that is not built in, or edit a session template | [`--list-sessions`, `--install-session`, `--init-template`, `--from-session`, `--wayland`, `--uwsm`](cli-reference.md#custom-sessions-and-templates) |
 | check the setup, the keyring or the running session | [`--preflight`, `--status`, `--doctor`, `--check-keyring`, `--verify-session`, `--sync-env`, `--session-log`, `--json`](cli-reference.md#check-the-setup) |
 | apply a newer lightXDM | [`--update`, `--dotfile-updates`](cli-reference.md#update) |
+| take the packages back after an update that broke the desktop | [`--undo-update`](cli-reference.md#update) |
 | repair broken files or lift a crash-loop pause | [`--fix`, `--recover`, `--resume-autostart`](cli-reference.md#repair) |
 | start the desktop from zsh or fish, or change how TTY1 starts it | [`--setup-shell`, `--shell-snippet`, `--autostart-delay`, `--crash-window`, `--session-journal`](cli-reference.md#tty1-start-block-and-settings) |
 | set up the passphrase prompt of `gpg-agent` | [`--setup-gpg`, `--gpg-ssh`, `--gpg-replace-pinentry`](cli-reference.md#gpg-agent) |
@@ -274,7 +277,7 @@ It reads the last recognizable unindented `exec`, including after literal assign
 
 **Home directory.** The real home must belong to the user. lightXDM follows a symlinked home only when root alone controls the path. Root must own the directory holding each link, each directory reached through `..`, the parent of the real home and all their ancestors. None may be writable by group or others.
 
-This applies to install (including `--dry-run`), `--update`, `--recover`, `--resume-autostart`, `--fix`, `--install-session`, `--init-template`, `--dotfile-updates`, `--setup-shell`, `--setup-gpg`, `--autostart-delay`, `--crash-window`, `--session-journal` and `uninstall.sh`. They work in the real directory. It also maps `ZDOTDIR`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_DATA_HOME` and `GNUPGHOME` paths under the link to that directory.
+This applies to install (including `--dry-run`), `--update`, `--undo-update`, `--recover`, `--resume-autostart`, `--fix`, `--install-session`, `--init-template`, `--dotfile-updates`, `--setup-shell`, `--setup-gpg`, `--autostart-delay`, `--crash-window`, `--session-journal` and `uninstall.sh`. They work in the real directory. It also maps `ZDOTDIR`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_DATA_HOME` and `GNUPGHOME` paths under the link to that directory.
 
 An unsafe link stops setup before `sudo` or any write. The error names the directory or owner at fault. `--preflight` treats it as a blocker and `--doctor` reports `Home directory: FAIL`. To use the real directory directly, log the user out and run `usermod -d <real-home> <user>` as root.
 

@@ -6,7 +6,7 @@
 - [Login and keyring](#login-and-keyring): `--keyring`, `--no-keyring`, `--autologin`, `--password-login`, `--picture`, `--disk-password`, `--login-mode`, `--pam-only`, `--take-pacnew`
 - [Custom sessions and templates](#custom-sessions-and-templates): `--list-sessions`, `--install-session`, `--init-template`, `--from-session`, `--wayland`, `--uwsm`
 - [Check the setup](#check-the-setup): `--preflight`, `--status`, `--doctor`, `--check-keyring`, `--verify-session`, `--sync-env`, `--session-log`, `--json`
-- [Update](#update): `--update`, `--dotfile-updates`
+- [Update](#update): `--update`, `--dotfile-updates`, `--undo-update`
 - [Repair](#repair): `--fix`, `--recover`, `--resume-autostart`
 - [TTY1 start block and settings](#tty1-start-block-and-settings): `--setup-shell`, `--shell-snippet`, `--autostart-delay`, `--crash-window`, `--session-journal`
 - [GPG agent](#gpg-agent): `--setup-gpg`, `--gpg-ssh`, `--gpg-replace-pinentry`
@@ -31,7 +31,7 @@
   - It prints a note if your last install of the same desktop saved `--no-packages`, `--no-keyring` or, for a custom ID, `--keyring kwallet` and this command leaves it out. The saved choice is then dropped, also for [`--update`](#update).
 - `--dry-run` previews the install without `sudo` or configuration changes. **Read the output even on exit `0`.** An invalid autologin account or missing PAM file can produce `installation would stop`. A missing authentication rule found before disabling a display manager causes exit `1`.
   - The plan shows the desktop, template, saved choices file and login files. For packages it gives the number that is installed already and the names that the install would add, with the missing members of a group. If pacman cannot tell, it names the whole list. It lists PAM additions and removals, the GNOME session block, display managers to disable, any change to autologin and the zsh or fish login file that gets a start block. It gives the same notes and login shell warnings as the install. **X11 installation removes an existing Wayland launcher.** A decision that needs an unreadable file shows `unknown (needs root)`.
-  - Without `--de` it previews the one desktop detected. It does not ask: with none or several it exits `1` and names the IDs to choose from (or pair `--dry-run` with `--set-owner`, `--guided`, `--install-session`, `--update`, `--pam-only`, `--recover`, `--resume-autostart`, `--fix`, `--login-mode`, `--disk-password`, `--dotfile-updates`, `--setup-shell`, `--setup-gpg`, `--autostart-delay`, `--crash-window`, `--session-journal`, or `--verify-session --sync-env`).
+  - Without `--de` it previews the one desktop detected. It does not ask: with none or several it exits `1` and names the IDs to choose from (or pair `--dry-run` with `--set-owner`, `--guided`, `--install-session`, `--update`, `--undo-update`, `--pam-only`, `--recover`, `--resume-autostart`, `--fix`, `--login-mode`, `--disk-password`, `--dotfile-updates`, `--setup-shell`, `--setup-gpg`, `--autostart-delay`, `--crash-window`, `--session-journal`, or `--verify-session --sync-env`).
   - The options `--no-packages`, `--keyring`, `--no-keyring`, `--autologin`, `--password-login`, `--picture`, `--disk-password`, `--setup-shell`, `--setup-gpg`, `--gpg-ssh`, `--gpg-replace-pinentry`, `--autostart-delay`, `--crash-window` and `--session-journal` apply as in the install, and a custom session has the same requirements. `--keyring`, `--disk-password`, `--setup-shell`, `--setup-gpg`, `--autostart-delay`, `--crash-window` and `--session-journal` belong to an install only together with `--de <id>` or `--install-session <path>`, in a preview as in the install. `--non-interactive` needs one of the two as well and changes nothing here, because a preview never calls `sudo`. Use `--dry-run` separately from `--list-packages` and `--init-template`.
 - `--list-packages` requires `--de <id>` for a built-in desktop. It prints the [package and group list](installation.md#dependencies) before checking installed providers or expanding groups, one name per line, and exits `0` without `sudo` or changes. `--no-keyring` omits the keyring package. `--no-packages`, `--no-polkit-rule` and `--non-interactive` are ignored. Other install options are refused.
 - `--no-packages` skips package installation. The [launcher checks](installation.md#what-the-installer-does) still run before copying login files or changing PAM and display managers. **An imported template, pending marker or owner record can already exist if a check fails.**
@@ -207,6 +207,13 @@ None of these options changes a file or needs `sudo`. `--sync-env` is the only o
   - lightXDM refuses unsafe parent directories and will not replace symlinks or other non-regular files. For a linked dotfile, `diff` names the link target. Compare and merge the changes by hand, then choose `dismiss` for that file in `--dotfile-updates interactive`.
   - If the link points to the waiting file itself, `dismiss` leaves both in place and returns status 1, even with `--dry-run`. It prints a command to replace the link with the merged file.
   - With `--update` it runs only after the update exits `0`, and `interactive` cannot combine with `--non-interactive`.
+- `--undo-update` (optional `--dry-run`) takes the packages back to their versions at the last good login on TTY1, the last one that became a working desktop. It is [for an update that broke the desktop](startx-autologin.md#take-the-packages-back).
+  - It reads what changed since then from pacman's log. For each package the version before the first change counts. A package that has this version again is left out. A removed one comes back.
+  - A file comes from the package cache, else from the [Arch Linux Archive](https://archive.archlinux.org), which holds only the packages of `core`, `extra`, `multilib` and their `-testing` repositories. pacman downloads and checks it.
+  - **All packages go back in one `sudo pacman -U`, or none.** If an old version is in neither place, the command names the package, changes nothing and exits `1`. It does not look into the archive itself: pacman stops before any change when a file is not there. pacman shows its table and asks. If you say no or pacman fails, the exit status is `1` and a message says whether something changed.
+  - Packages installed since then stay, and so do packages that are in no repository, such as those from the AUR and lightXDM itself, unless the package cache still has their old file. The output names both with their versions.
+  - It exits `0` without a password when nothing has to go back. It exits `1` when no good login is recorded, when pacman's log or package lists cannot be read, or when the log begins after that login.
+  - After a change of the kernel it tells you to restart the computer.
 
 ## Repair
 
@@ -286,7 +293,7 @@ Run these commands as the user whose home and login settings you want to inspect
 The following rules apply to your own account.
 
 - Run `--preflight` as your regular user. Both `--guided` and `--guided --dry-run` stop at the `User/sudo` blocker for root.
-- Run `--check-keyring` and `--verify-session` inside the desktop. Both refuse root, including `--verify-session --sync-env [--dry-run]`. The commands `--session-log` and `--init-template` also refuse root.
+- Run `--check-keyring` and `--verify-session` inside the desktop. Both refuse root, including `--verify-session --sync-env [--dry-run]`. The commands `--session-log`, `--init-template`, `--undo-update` and `--undo-update --dry-run` also refuse root.
 - Live changes with `--update`, `--pam-only`, `--recover`, `--resume-autostart`, `--fix`, `--login-mode`, `--disk-password`, `--dotfile-updates`, `--setup-shell`, `--setup-gpg`, `--autostart-delay`, `--crash-window` and `--session-journal` refuse root.
 
 ## JSON output
