@@ -1334,7 +1334,7 @@ for ss_ty_row in zsh:{missing,own-lines,custom,ambiguous,broken,readonly,link,ou
     0:none) ss_ty_want=" --setup-shell none" ;;
     *) ss_ty_want="" ;;
   esac
-  [[ "$ss_ty_live" == *"Reproduce with: "*" --de i3 --no-packages --no-keyring$ss_ty_want"$'\n'* ]] || ss_ty_report+=" [reproduce: $ss_ty_live]"
+  [[ "$ss_ty_live" == *"Reproduce with: "*" --de i3 --no-packages --no-keyring --password-login$ss_ty_want"$'\n'* ]] || ss_ty_report+=" [reproduce: $ss_ty_live]"
   if [[ "$ss_ty_kind" == none ]]; then
     ss_ty_dry="$(ss_ty_run --recover --dry-run)" || ss_ty_report+=" [recover preview failed]"
     [[ "$ss_ty_dry" == *"Shell hook ($ss_ty_shell): would create $ss_ty_file"* && ! -e "$ss_ty_file" ]] ||

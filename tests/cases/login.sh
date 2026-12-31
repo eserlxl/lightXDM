@@ -128,7 +128,7 @@ if [[ $guided_blk_rc -ne 1 || "$guided_blk_out" != *"getty@tty1.service: FAIL (m
   guided_report+=" [blocker rc=$guided_blk_rc out=$guided_blk_out]"
 fi
 
-guided_custom_out="$(printf '1\n2\n\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin" \
+guided_custom_out="$(printf '1\n4\n\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin" \
   GUIDED_SHELL=/usr/bin/zsh GUIDED_PKGS="" SESSION_ROOT="$guided_case/sess" \
   DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
   bash "$REPO_ROOT/install.sh" --dry-run --guided 2>&1)"
@@ -147,19 +147,19 @@ fi
 
 printf '#!/bin/bash\nexit 0\n' >"$guided_case/bin/uwsm"
 chmod +x "$guided_case/bin/uwsm"
-guided_uwsm_yes_out="$(printf '1\ny\n2\n\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin" \
+guided_uwsm_yes_out="$(printf '1\ny\n4\n\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin" \
   GUIDED_SHELL=/usr/bin/zsh GUIDED_PKGS="" SESSION_ROOT="$guided_case/sess" \
   DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
   bash "$REPO_ROOT/install.sh" --dry-run --guided 2>&1)"
 guided_uwsm_yes_rc=$?
-guided_uwsm_no_out="$(printf '1\nn\n2\n\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin" \
+guided_uwsm_no_out="$(printf '1\nn\n4\n\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin" \
   GUIDED_SHELL=/usr/bin/zsh GUIDED_PKGS="" SESSION_ROOT="$guided_case/sess" \
   DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
   bash "$REPO_ROOT/install.sh" --dry-run --guided 2>&1)"
 guided_uwsm_no_rc=$?
 rm -f "$guided_case/bin/uwsm"
 # The answer no stands in the equivalent command, which would write the block without it.
-guided_hook_no_out="$(printf '1\n2\nn\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin" \
+guided_hook_no_out="$(printf '1\n4\nn\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin" \
   GUIDED_SHELL=/usr/bin/zsh GUIDED_PKGS="" SESSION_ROOT="$guided_case/sess" \
   DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
   bash "$REPO_ROOT/install.sh" --dry-run --guided 2>&1)"
@@ -181,7 +181,7 @@ if [[ $guided_uwsm_yes_rc -ne 0 ||
   guided_report+=" [custom wayland uwsm dry yes=$guided_uwsm_yes_rc:$guided_uwsm_yes_out no=$guided_uwsm_no_rc:$guided_uwsm_no_out]"
 fi
 
-guided_gnome_out="$(printf '1\nn\n2\n4\n3\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin:$PATH" \
+guided_gnome_out="$(printf '1\nn\n2\n4\n5\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin:$PATH" \
   GUIDED_SHELL=/bin/bash GUIDED_PKGS=gnome-shell SESSION_ROOT="$guided_case/empty_sess" \
   DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
   bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)"
@@ -269,7 +269,7 @@ mkdir -p "$guided_case/getty.d"
 guided_override="$guided_case/getty.d/lightxdm-autologin.conf"
 printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser tty1\n' >"$guided_override"
 guided_override_before="$(sha256sum <"$guided_override")"
-guided_decline_out="$(printf '4\n1\nn\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin:$PATH" \
+guided_decline_out="$(printf '4\n3\nn\n' | env HOME="$guided_case/home" USER=testuser PATH="$guided_case/bin:$PATH" \
   GUIDED_SHELL=/bin/bash GUIDED_PKGS="" SESSION_ROOT="$guided_case/empty_sess" \
   AUTOLOGIN_DROPIN_DIR="$guided_case/getty.d" DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
   bash "$REPO_ROOT/install.sh" --guided 2>&1)"
@@ -347,7 +347,7 @@ configure_gnome_session_type() { :; }
 save_install_choices() { printf 'save:%s\n' "$1" >>"$GUIDED_LOG"; }
 main --guided
 EOF
-guided_live_out="$(printf '4\n1\ny\ny\n' | env HOME="$guided_case/home" USER=otheruser PATH="$guided_case/bin:$PATH" \
+guided_live_out="$(printf '4\n3\ny\ny\n' | env HOME="$guided_case/home" USER=otheruser PATH="$guided_case/bin:$PATH" \
   GUIDED_SHELL=/usr/bin/fish GUIDED_PKGS="" SESSION_ROOT="$guided_case/empty_sess" \
   DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
   GUIDED_LOG="$guided_live_log" \
@@ -355,7 +355,7 @@ guided_live_out="$(printf '4\n1\ny\ny\n' | env HOME="$guided_case/home" USER=oth
 guided_live_rc=$?
 : >"$guided_live_log.picture"
 mkdir -p "$guided_case/live_picture_home"
-guided_picture_out="$(printf '4\n5\ny\ny\n' | env HOME="$guided_case/live_picture_home" USER=testuser PATH="$guided_case/bin:$PATH" \
+guided_picture_out="$(printf '4\n2\ny\ny\n' | env HOME="$guided_case/live_picture_home" USER=testuser PATH="$guided_case/bin:$PATH" \
   GUIDED_SHELL=/usr/bin/fish GUIDED_PKGS="" SESSION_ROOT="$guided_case/empty_sess" \
   DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
   GUIDED_LOG="$guided_live_log.picture" \
@@ -457,7 +457,7 @@ fi
 
 mkdir -p "$guided_case/edge_ovf" "$guided_case/edge_sym" "$guided_case/edge_inc" "$guided_case/edge_ro"
 set +e
-guided_ovf_out="$(printf '18446744073709551617\n4\n1\nn\n' | env HOME="$guided_case/edge_ovf" USER=testuser PATH="$guided_case/bin:$PATH" \
+guided_ovf_out="$(printf '18446744073709551617\n4\n3\nn\n' | env HOME="$guided_case/edge_ovf" USER=testuser PATH="$guided_case/bin:$PATH" \
   GUIDED_SHELL=/bin/bash GUIDED_PKGS="" SESSION_ROOT="$guided_case/empty_sess" \
   DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
   bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)"
@@ -472,7 +472,7 @@ fi
 : >"$guided_case/edge_sym/ztarget"
 ln -s ztarget "$guided_case/edge_sym/.zprofile"
 set +e
-guided_sym_out="$(printf '1\n1\n' | env HOME="$guided_case/edge_sym" USER=testuser PATH="$guided_case/bin:$PATH" \
+guided_sym_out="$(printf '1\n3\n' | env HOME="$guided_case/edge_sym" USER=testuser PATH="$guided_case/bin:$PATH" \
   GUIDED_SHELL=/usr/bin/zsh GUIDED_PKGS="" SESSION_ROOT="$guided_case/empty_sess" \
   DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
   bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)"
@@ -489,7 +489,7 @@ fi
 
 printf '# >>> lightXDM TTY1 auto-start >>>\n' >"$guided_case/edge_inc/.zprofile"
 set +e
-guided_inc_out="$(printf '1\n1\n' | env HOME="$guided_case/edge_inc" USER=testuser PATH="$guided_case/bin:$PATH" \
+guided_inc_out="$(printf '1\n3\n' | env HOME="$guided_case/edge_inc" USER=testuser PATH="$guided_case/bin:$PATH" \
   GUIDED_SHELL=/usr/bin/zsh GUIDED_PKGS="" SESSION_ROOT="$guided_case/empty_sess" \
   DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
   bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)"
@@ -508,7 +508,7 @@ fi
 chmod 444 "$guided_case/edge_ro/.zprofile"
 guided_ro_log="$guided_case/live_ro.log"
 set +e
-guided_ro_out="$(printf '4\n1\ny\n' | env HOME="$guided_case/edge_ro" USER=testuser PATH="$guided_case/bin:$PATH" \
+guided_ro_out="$(printf '4\n3\ny\n' | env HOME="$guided_case/edge_ro" USER=testuser PATH="$guided_case/bin:$PATH" \
   GUIDED_SHELL=/usr/bin/zsh GUIDED_PKGS="" SESSION_ROOT="$guided_case/empty_sess" \
   DISPLAY_MANAGER_LINK="$guided_case/dm/display-manager.service" \
   GUIDED_LOG="$guided_ro_log" \
@@ -535,7 +535,7 @@ else
 fi
 
 # --guided Step 2 flags the autologin option with a note only when an enabled DM logs DESKTOP_USER in without a password,
-# keeping default choice 1 -> --password-login and leaving secondary-account Step 2 skip untouched.
+# keeping default choice 1 -> --password-login --picture arch and leaving secondary-account Step 2 skip untouched.
 guided_dm_autologin_case() (
   local root="$guided_case/dm_autologin" sddm_dir="$guided_case/dm_autologin/sddm.conf.d"
   local out="" rc=0
@@ -556,34 +556,34 @@ guided_dm_autologin_case() (
 
   printf '[Autologin]\nUser=testuser\n' >"$sddm_dir/autologin.conf"
 
-  # 1. Built-in desktop with matching SDDM autologin: Step 2 carries label and note, default "1" and empty still yield --password-login.
+  # 1. Built-in desktop with matching SDDM autologin: Step 2 carries label and note, default "1" and empty still ask for the password.
   for choice in "1" ""; do
     rc=0
     out="$(run_guided_dm "4\n${choice}\n" empty_sess GUIDED_DM=sddm.service)" || rc=$?
     if [[ $rc -ne 0 ||
       "$out" != *"Display manager autologin: sddm logs testuser in without a password;"* ||
-      "$out" != *"Note: sddm currently logs testuser in without a password; pick 3 to keep that on TTY1"* ||
-      "$out" != *"  3) Passwordless TTY1 autologin (--no-keyring --autologin; keyring cannot auto-unlock) (matches your current sddm autologin)"* ||
-      "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login"$'\n'* ||
+      "$out" != *"Note: sddm currently logs testuser in without a password; pick 5 to keep that on TTY1"* ||
+      "$out" != *"  5) Passwordless TTY1 autologin (--no-keyring --autologin; keyring cannot auto-unlock) (matches your current sddm autologin)"* ||
+      "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login --picture arch"$'\n'* ||
       "$out" == *"--autologin"$'\n'* || -s "$guided_case/sudo.log" ]]; then
       echo "builtin default (${choice:-empty}) failed (rc=$rc): $out"
       return 1
     fi
   done
 
-  # 2. Built-in desktop choosing option 3 selects --no-keyring --autologin.
+  # 2. Built-in desktop choosing option 5 selects --no-keyring --autologin.
   rc=0
-  out="$(run_guided_dm '4\n3\n' empty_sess GUIDED_DM=sddm.service)" || rc=$?
+  out="$(run_guided_dm '4\n5\n' empty_sess GUIDED_DM=sddm.service)" || rc=$?
   if [[ $rc -ne 0 ||
     "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --no-keyring --autologin"$'\n'* ||
     -s "$guided_case/sudo.log" ]]; then
-    echo "builtin option 3 failed (rc=$rc): $out"
+    echo "builtin option 5 failed (rc=$rc): $out"
     return 1
   fi
 
-  # The options after autologin choose a picture for TTY1.
+  # The first two options choose a picture for TTY1, the third asks for the user name.
   local pick=""
-  for pick in "4\n4\n|empty_sess|--de xfce|arch" "4\n5\n|empty_sess|--de xfce|tux" "1\n5\n|sess|hyprland.desktop --wayland|arch" "1\n6\n|sess|hyprland.desktop --wayland|tux"; do
+  for pick in "4\n1\n|empty_sess|--de xfce|arch" "4\n2\n|empty_sess|--de xfce|tux" "1\n1\n|sess|hyprland.desktop --wayland|arch" "1\n2\n|sess|hyprland.desktop --wayland|tux"; do
     IFS='|' read -r -a pick <<<"$pick"
     rc=0
     out="$(run_guided_dm "${pick[0]}" "${pick[1]}")" || rc=$?
@@ -593,14 +593,24 @@ guided_dm_autologin_case() (
       return 1
     fi
   done
+  for pick in "4\n3\n|empty_sess|--de xfce" "1\n3\n|sess|hyprland.desktop --wayland"; do
+    IFS='|' read -r -a pick <<<"$pick"
+    rc=0
+    out="$(run_guided_dm "${pick[0]}" "${pick[1]}")" || rc=$?
+    if [[ $rc -ne 0 || "$out" != *"Equivalent command: $CMD_INSTALL "*"${pick[2]} --password-login"$'\n'* ||
+      "$out" == *"TTY1 login: ask only for the password"* ]]; then
+      echo "user name choice ${pick[*]} failed (rc=$rc): $out"
+      return 1
+    fi
+  done
 
-  # 3. Custom session with matching SDDM autologin: Step 2 option 4 carries label and note, default "1" still yields --password-login.
+  # 3. Custom session with matching SDDM autologin: Step 2 option 6 carries label and note, default "1" still asks for the password.
   rc=0
   out="$(run_guided_dm '1\n1\n' sess GUIDED_DM=sddm.service)" || rc=$?
   if [[ $rc -ne 0 ||
-    "$out" != *"Note: sddm currently logs testuser in without a password; pick 4 to keep that on TTY1"* ||
-    "$out" != *"  4) Passwordless TTY1 autologin (--no-keyring --autologin; keyring cannot auto-unlock) (matches your current sddm autologin)"* ||
-    "$out" != *"Equivalent command:"*"hyprland.desktop --wayland --password-login"$'\n'* ||
+    "$out" != *"Note: sddm currently logs testuser in without a password; pick 6 to keep that on TTY1"* ||
+    "$out" != *"  6) Passwordless TTY1 autologin (--no-keyring --autologin; keyring cannot auto-unlock) (matches your current sddm autologin)"* ||
+    "$out" != *"Equivalent command:"*"hyprland.desktop --wayland --password-login --picture arch"$'\n'* ||
     -s "$guided_case/sudo.log" ]]; then
     echo "custom default 1 failed (rc=$rc): $out"
     return 1
@@ -612,7 +622,7 @@ guided_dm_autologin_case() (
   out="$(run_guided_dm '4\n1\n' empty_sess GUIDED_DM=sddm.service)" || rc=$?
   if [[ $rc -ne 0 || "$out" == *"matches your current"* || "$out" == *"currently logs"* ||
     "$out" == *"Display manager autologin"* ||
-    "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login"$'\n'* ]]; then
+    "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login --picture arch"$'\n'* ]]; then
     echo "other-user case failed (rc=$rc): $out"
     return 1
   fi
@@ -692,7 +702,7 @@ guided_dm_session_case() (
   2) plasma (detected built-in desktop)
   3) Choose another built-in desktop to install packages for"
   rc=0
-  out="$(run_guided_dm_sess '1\n1\n' empty_sess "plasma-desktop i3-wm" sddm.service \
+  out="$(run_guided_dm_sess '1\n3\n' empty_sess "plasma-desktop i3-wm" sddm.service \
     SDDM_CONF_DIRS="$sddm_dir")" || rc=$?
   if [[ $rc -ne 0 || "$out" != *"$want_sddm_menu"* ||
     "$out" != *"Display manager session: sddm starts i3 — suggested --de i3"* ||
@@ -723,7 +733,7 @@ guided_dm_session_case() (
   3) i3 (detected built-in desktop)
   4) Choose another built-in desktop to install packages for"
   rc=0
-  out="$(run_guided_dm_sess '1\n1\n' sess "plasma-desktop i3-wm" sddm.service \
+  out="$(run_guided_dm_sess '1\n3\n' sess "plasma-desktop i3-wm" sddm.service \
     SDDM_CONF_DIRS="$sddm_dir")" || rc=$?
   if [[ $rc -ne 0 || "$out" != *"$want_custom_menu"* ||
     "$out" != *"Equivalent command:"*"--install-session "*"hyprland.desktop --wayland --password-login"$'\n'* ||
@@ -895,7 +905,7 @@ guided_owner_case() (
     return 1
   fi
 
-  # 5. Fresh-machine first install: keeps Step 2, keeps --password-login, and writes no owner record during the wizard.
+  # 5. Fresh-machine first install: keeps Step 2 with the picture as its default, and writes no owner record during the wizard.
   rc=0
   out="$(printf '4\n1\n' | env -u SUDO_USER -u XDG_STATE_HOME -u XDG_CONFIG_HOME -u ZDOTDIR \
     HOME="$fresh/home" USER=testuser PATH="$guided_case/bin:$PATH" \
@@ -912,7 +922,7 @@ guided_owner_case() (
   if [[ $rc -ne 0 ||
     "$out" != *"Step 2 — Login and keyring unlock for xfce:"* ||
     "$out" == *"Skipping login and keyring"* ||
-    "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login"$'\n'* ||
+    "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login --picture arch"$'\n'* ||
     "$out" != *"Machine login owner: this install would assign testuser (UID $EUID)."* ||
     "$out" != *"Guided dry run complete; no changes were made."* ||
     -e "$fresh/etc/lightxdm" || -e "$fresh/etc/lightxdm/owner-uid" || -s "$guided_case/sudo.log" ]]; then
@@ -988,7 +998,7 @@ EOF
 
   # 1. Home with .gnupg/ + stub gpg + PINENTRY_GNOME_BIN, xfce/1/Y/y -> --setup-gpg auto --gpg-ssh and dry-run GPG line.
   rc=0
-  out="$(run_guided_gpg '4\n1\nY\ny\n' "$root/home_dry" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  out="$(run_guided_gpg '4\n3\nY\ny\n' "$root/home_dry" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 ||
     "$out" != *"Step 4 — GPG passphrase prompts:"* ||
     "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login --setup-gpg auto --gpg-ssh"$'\n'* ||
@@ -1001,7 +1011,7 @@ EOF
 
   # 1b. Empty defaults accept --setup-gpg and decline --gpg-ssh; n declines Step 4; q cancels at either prompt.
   rc=0
-  out="$(run_guided_gpg '4\n1\n\n\n' "$root/home_dry" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  out="$(run_guided_gpg '4\n3\n\n\n' "$root/home_dry" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 ||
     "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login --setup-gpg auto"$'\n'* ||
     "$out" == *"enable-ssh-support"* ||
@@ -1010,13 +1020,13 @@ EOF
     return 1
   fi
   rc=0
-  out="$(run_guided_gpg '4\n1\nn\n' "$root/home_dry" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  out="$(run_guided_gpg '4\n3\nn\n' "$root/home_dry" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" == *"--gpg-ssh"* || "$out" == *"GPG configuration"* ||
     "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login"$'\n'* ]]; then
     echo "row 1b (decline) failed (rc=$rc): $out"
     return 1
   fi
-  for q_in in '4\n1\nq\n' '4\n1\nY\nq\n'; do
+  for q_in in '4\n3\nq\n' '4\n3\nY\nq\n'; do
     rc=0
     out="$(run_guided_gpg "$q_in" "$root/home_dry" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
     if [[ $rc -ne 0 || "$out" != *"Cancelled by user; no changes were made."* || "$out" == *"Equivalent command:"* ]]; then
@@ -1032,7 +1042,7 @@ EOF
   sha_before="$(sha256sum <"$conf")"
   want_note="Step 4 skipped: ~/.gnupg/gpg-agent.conf already sets pinentry-program /usr/bin/pinentry-curses; to replace it, run: $CMD_INSTALL --setup-gpg gnome --gpg-replace-pinentry"
   rc=0
-  out="$(run_guided_gpg '4\n1\n' "$root/home_unm" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>"$root/unm.err")" || rc=$?
+  out="$(run_guided_gpg '4\n3\n' "$root/home_unm" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>"$root/unm.err")" || rc=$?
   err="$(cat "$root/unm.err" 2>/dev/null || true)"
   if [[ $rc -ne 0 || "$out" == *"Step 4 —"* || "$out" == *"GPG configuration"* ||
     "$out" != *$'\n'"$want_note"$'\n\n--- Review & Preview ---\n'* ||
@@ -1049,7 +1059,7 @@ EOF
   sha_before="$(sha256sum <"$conf")"
   want_note="Step 4 skipped: ~/.gnupg/gpg-agent.conf already sets pinentry-program /usr/bin/pinentry-curses; to replace it, run: $CMD_INSTALL --setup-gpg kwallet --gpg-ssh --gpg-replace-pinentry"
   rc=0
-  out="$(run_guided_gpg '1\n1\n' "$root/home_unm" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>"$root/unm.err")" || rc=$?
+  out="$(run_guided_gpg '1\n3\n' "$root/home_unm" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>"$root/unm.err")" || rc=$?
   err="$(cat "$root/unm.err" 2>/dev/null || true)"
   if [[ $rc -ne 0 || "$out" == *"Step 4 —"* || "$out" == *"GPG configuration"* ||
     "$out" != *$'\n'"$want_note"$'\n\n--- Review & Preview ---\n'* ||
@@ -1065,7 +1075,7 @@ EOF
 
   # 2b. Fresh home without .gnupg/ (even with gpg on PATH) -> no Step 4 and no skip note.
   rc=0
-  out="$(run_guided_gpg '4\n1\n' "$root/home_no_gnupg" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  out="$(run_guided_gpg '4\n3\n' "$root/home_no_gnupg" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" == *"Step 4"* || "$out" == *"--setup-gpg"* || "$out" == *"--gpg-replace-pinentry"* ||
     "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login"$'\n'* ||
     -e "$root/home_no_gnupg/.gnupg" ]]; then
@@ -1075,7 +1085,7 @@ EOF
 
   # 2c. .gnupg/ present but gpg absent from PATH -> no Step 4 and no skip note.
   rc=0
-  out="$(run_guided_gpg '4\n1\n' "$root/home_no_gpg" empty_sess 0 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  out="$(run_guided_gpg '4\n3\n' "$root/home_no_gpg" empty_sess 0 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" == *"Step 4"* || "$out" == *"--setup-gpg"* || "$out" == *"--gpg-replace-pinentry"* ||
     "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login"$'\n'* ]]; then
     echo "row 2c (no gpg binary) failed (rc=$rc): $out"
@@ -1088,7 +1098,7 @@ EOF
     "$root/bin_tools/pinentry-gnome3" >"$conf"
   sha_before="$(sha256sum <"$conf")"
   rc=0
-  out="$(run_guided_gpg '4\n1\n' "$root/home_same" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  out="$(run_guided_gpg '4\n3\n' "$root/home_same" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" == *"Step 4"* || "$out" == *"--setup-gpg"* || "$out" == *"--gpg-replace-pinentry"* ||
     "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login"$'\n'* ||
     "$(sha256sum <"$conf")" != "$sha_before" ]]; then
@@ -1102,7 +1112,7 @@ EOF
     "$root/bin_tools/pinentry-qt" >"$conf"
   sha_before="$(sha256sum <"$conf")"
   rc=0
-  out="$(run_guided_gpg '4\n1\nY\nn\n' "$root/home_other" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  out="$(run_guided_gpg '4\n3\nY\nn\n' "$root/home_other" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" != *"Step 4 — GPG passphrase prompts:"* ||
     "$out" == *"Step 4 skipped"* || "$out" == *"--gpg-replace-pinentry"* ||
     "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login --setup-gpg auto"$'\n'* ||
@@ -1114,7 +1124,7 @@ EOF
   # A block with SSH support keeps it, so there is nothing to ask.
   sed -i '2a enable-ssh-support' "$conf"
   rc=0
-  out="$(run_guided_gpg '4\n1\nY\n' "$root/home_other" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  out="$(run_guided_gpg '4\n3\nY\n' "$root/home_other" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" == *"Also use gpg-agent as your SSH agent"* ||
     "$out" != *"GPG configuration (gnome): would update managed block in $conf"*"+ enable-ssh-support as before"* ]]; then
     echo "row 2e (managed block with SSH support) failed (rc=$rc): $out"
@@ -1126,7 +1136,7 @@ EOF
   printf 'enable-ssh-support # note\n' >"$conf"
   sha_before="$(sha256sum <"$conf")"
   rc=0
-  out="$(run_guided_gpg '4\n1\n' "$root/home_refused" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  out="$(run_guided_gpg '4\n3\n' "$root/home_refused" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" == *"Step 4"* || "$out" == *"--setup-gpg"* || "$out" == *"--gpg-replace-pinentry"* || "$out" == *"trailing text"* ||
     "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login"$'\n'* ||
     "$(sha256sum <"$conf")" != "$sha_before" ]]; then
@@ -1136,7 +1146,7 @@ EOF
   printf 'pinentry-program /usr/bin/pinentry-curses\nenable-ssh-support # note\n' >"$conf"
   sha_before="$(sha256sum <"$conf")"
   rc=0
-  out="$(run_guided_gpg '4\n1\n' "$root/home_refused" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  out="$(run_guided_gpg '4\n3\n' "$root/home_refused" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" == *"Step 4"* || "$out" == *"--setup-gpg"* || "$out" == *"--gpg-replace-pinentry"* || "$out" == *"trailing text"* ||
     "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login"$'\n'* ||
     "$(sha256sum <"$conf")" != "$sha_before" ]]; then
@@ -1145,7 +1155,7 @@ EOF
   fi
   ln -sf "$root/home_unm/.gnupg/gpg-agent.conf" "$root/home_unsafe/.gnupg/gpg-agent.conf"
   rc=0
-  out="$(run_guided_gpg '4\n1\n' "$root/home_unsafe" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  out="$(run_guided_gpg '4\n3\n' "$root/home_unsafe" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" == *"Step 4"* || "$out" == *"--setup-gpg"* || "$out" == *"--gpg-replace-pinentry"* ||
     "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login"$'\n'* ]]; then
     echo "row 2f (symlinked gpg-agent.conf) failed (rc=$rc): $out"
@@ -1154,7 +1164,7 @@ EOF
 
   # 3. --no-keyring passes explicit backend (gnome for xfce/custom, kwallet for plasma), never auto.
   rc=0
-  out="$(run_guided_gpg '4\n2\nY\nn\n' "$root/home_nokr" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  out="$(run_guided_gpg '4\n4\nY\nn\n' "$root/home_nokr" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" == *"--setup-gpg auto"* ||
     "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --no-keyring --password-login --setup-gpg gnome"$'\n'* ||
     "$out" != *"GPG configuration (gnome): would create $root/home_nokr/.gnupg/gpg-agent.conf ($root/bin_tools/pinentry-gnome3)"* ]]; then
@@ -1162,7 +1172,7 @@ EOF
     return 1
   fi
   rc=0
-  out="$(run_guided_gpg '4\n3\nY\ny\n' "$root/home_nokr" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  out="$(run_guided_gpg '4\n5\nY\ny\n' "$root/home_nokr" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" == *"--setup-gpg auto"* ||
     "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --no-keyring --autologin --setup-gpg gnome --gpg-ssh"$'\n'* ||
     "$out" != *"GPG configuration (gnome): would create $root/home_nokr/.gnupg/gpg-agent.conf ($root/bin_tools/pinentry-gnome3 + enable-ssh-support)"* ]]; then
@@ -1170,7 +1180,7 @@ EOF
     return 1
   fi
   rc=0
-  out="$(run_guided_gpg '1\n2\nY\nn\n' "$root/home_nokr" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  out="$(run_guided_gpg '1\n4\nY\nn\n' "$root/home_nokr" empty_sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" == *"--setup-gpg auto"* ||
     "$out" != *"Equivalent command: $CMD_INSTALL --de plasma --no-keyring --password-login --setup-gpg kwallet"$'\n'* ||
     "$out" != *"GPG configuration (kwallet): would create $root/home_nokr/.gnupg/gpg-agent.conf ($root/bin_tools/pinentry-qt)"* ]]; then
@@ -1178,7 +1188,7 @@ EOF
     return 1
   fi
   rc=0
-  out="$(run_guided_gpg '1\n2\nY\nn\n' "$root/home_nokr" sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  out="$(run_guided_gpg '1\n4\nY\nn\n' "$root/home_nokr" sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 ||
     "$out" != *"Equivalent command: $CMD_INSTALL --install-session $guided_case/sess/usr/share/wayland-sessions/hyprland.desktop --wayland --keyring kwallet --password-login --setup-gpg auto"$'\n'* ||
     "$out" != *"GPG configuration (kwallet): would create $root/home_nokr/.gnupg/gpg-agent.conf ($root/bin_tools/pinentry-qt)"* ]]; then
@@ -1186,7 +1196,7 @@ EOF
     return 1
   fi
   rc=0
-  out="$(run_guided_gpg '1\n3\nY\nn\n' "$root/home_nokr" sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  out="$(run_guided_gpg '1\n5\nY\nn\n' "$root/home_nokr" sess 1 bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" == *"--setup-gpg auto"* ||
     "$out" != *"Equivalent command: $CMD_INSTALL --install-session $guided_case/sess/usr/share/wayland-sessions/hyprland.desktop --wayland --no-keyring --password-login --setup-gpg gnome"$'\n'* ||
     "$out" != *"GPG configuration (gnome): would create $root/home_nokr/.gnupg/gpg-agent.conf ($root/bin_tools/pinentry-gnome3)"* ]]; then
@@ -1209,7 +1219,7 @@ EOF
   chmod 644 "$root/etc/lightxdm/other-owner-uid"
   local lib_path="$root/bin_lib:$root/bin_gpg:$root/bin_tools:$guided_case/bin"
   rc=0
-  out="$(run_guided_gpg '4\n2\n' "$root/home_nokr" empty_sess 1 env PATH="$lib_path" bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  out="$(run_guided_gpg '4\n4\n' "$root/home_nokr" empty_sess 1 env PATH="$lib_path" bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" == *"Step 4"* || "$out" == *"GPG configuration"* ||
     "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --no-keyring --password-login"$'\n'* ]]; then
     echo "row 3f (no library, --no-keyring) failed (rc=$rc): $out"
@@ -1224,14 +1234,14 @@ EOF
     return 1
   fi
   rc=0
-  out="$(run_guided_gpg '1\n1\n' "$root/home_nokr" sess 1 env PATH="$lib_path" bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  out="$(run_guided_gpg '1\n3\n' "$root/home_nokr" sess 1 env PATH="$lib_path" bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" == *"Step 4"* ||
     "$out" != *"Equivalent command: $CMD_INSTALL --install-session $guided_case/sess/usr/share/wayland-sessions/hyprland.desktop --wayland --password-login"$'\n'* ]]; then
     echo "row 3f (no library, custom session) failed (rc=$rc): $out"
     return 1
   fi
   rc=0
-  out="$(run_guided_gpg '4\n1\nY\nn\n' "$root/home_nokr" empty_sess 1 env PATH="$lib_path" bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
+  out="$(run_guided_gpg '4\n3\nY\nn\n' "$root/home_nokr" empty_sess 1 env PATH="$lib_path" bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || rc=$?
   if [[ $rc -ne 0 || "$out" != *"Step 4 — GPG passphrase prompts:"* ||
     "$out" != *"Equivalent command: $CMD_INSTALL --de xfce --password-login --setup-gpg auto"$'\n'* ||
     "$out" != *"WARNING: $root/bin_tools/pinentry-gnome3 cannot start now because a library it needs is missing."* ]]; then
@@ -1275,7 +1285,7 @@ main --guided
 EOF
   conf="$root/home_live/.gnupg/gpg-agent.conf"
   rc=0
-  out="$(run_guided_gpg '4\n1\nY\ny\ny\n' "$root/home_live" empty_sess 1 env GUIDED_LOG="$live_log" bash "$root/run_live_gpg.sh" "$REPO_ROOT" 2>&1)" || rc=$?
+  out="$(run_guided_gpg '4\n3\nY\ny\ny\n' "$root/home_live" empty_sess 1 env GUIDED_LOG="$live_log" bash "$root/run_live_gpg.sh" "$REPO_ROOT" 2>&1)" || rc=$?
   steps="$(cat "$live_log" 2>/dev/null || true)"
   if [[ $rc -ne 0 ||
     "$out" != *"=> Running: $CMD_INSTALL --de xfce --password-login --setup-gpg auto --gpg-ssh"$'\n'* ||
@@ -1985,7 +1995,7 @@ run_lm_sim_cmd() {
     POLKIT_RULE="$lm_case/etc/polkit-1/rules.d/49-nopasswd.rules" \
     SYSTEMD_RUN_DIR="$lm_case/systemd_run" \
     LM_SUDO_LOG="$lm_sudo_log" \
-    bash ${LM_XTRACE:+-x} "$lm_case/sim/install.sh" "$@"
+    bash ${LM_XTRACE:+-x} "$lm_case/sim/${LM_SCRIPT:-install.sh}" "$@"
 }
 
 # A refused home holds a matching record. Trace file paths even inside quiet desktop lookups.
@@ -2339,7 +2349,7 @@ case "$*" in
   is-enabled*) echo not-found && exit 1 ;;
   "disable sddm.service") ;;
   *)
-    [[ "$OFFLINE_CASE" == chroot ]] || exit 1
+    [[ "$OFFLINE_CASE" == chroot ]] || { echo "System has not been booted with systemd as init system (PID 1)." >&2; exit 1; }
     echo "Running in chroot, ignoring command '$1'" >&2
     ;;
 esac
@@ -2361,7 +2371,8 @@ EOF
     bash -c 'source "$1/install.sh"; disable_display_managers; echo "running=$display_manager_disabled"' _ "$REPO_ROOT" 2>&1)" &&
     [[ "$out" == *"Disabled display manager(s): sddm"* && "$out" == *"running=0" ]] || { echo "display manager: $out"; return 1; }
   for mode in autologin preset-user password; do
-    out="$(run_lm_sim_cmd --login-mode "$mode" --non-interactive 2>&1)" || { echo "$mode: $out"; return 1; }
+    out="$(run_lm_sim_cmd --login-mode "$mode" --non-interactive 2>&1)" && [[ "$out" != *"not been booted with systemd"* && "$out" != *"Running in chroot"* ]] ||
+      { echo "$mode: $out"; return 1; }
     want=2
     case "$mode" in
       autologin) want=0 && grep -q -- '--autologin testuser ' "$dropins/lightxdm-autologin.conf" &&
@@ -3699,18 +3710,22 @@ EOF
         fi
       done
       ;;
-    keep-disable|keep-password|keep-autologin|keep-preview|keep-uninstall|missing-uninstall)
+    keep-disable|keep-template|keep-password|keep-autologin|keep-preview|keep-uninstall|missing-uninstall)
       getty --preset-user testuser
       { [[ $rc -eq 0 ]] && is_preset; } || broken "switch on"
       printf 'mine\n' >"$picture"
       mkdir -- "$cache"
       touch -- "$cache/frame"
       local custom="$dropins/override.conf"
+      if [[ "$part" == keep-template ]]; then
+        custom="${dropins%/*}/getty@.service.d/30-local.conf"
+        mkdir -- "${custom%/*}"
+      fi
       # The command goes on in the next line, as systemd allows, before the path and right after it.
       sed "s/-- testuser/-- otheruser/; s| --login-program $start | \\\\\n  --login-program $start\\\\\n  |" "$dropin" >"$custom"
       want="because $custom still uses $start"
       case "$part" in
-        keep-disable) getty --disable ;;
+        keep-disable | keep-template) getty --disable ;;
         keep-password)
           LM_GETTY_EXEC="/usr/bin/agetty --skip-login --login-program $start -o -- otheruser --noclear tty1 linux" \
             LM_GETTY_DROPINS="$custom" getty --disable --require-password
@@ -3751,7 +3766,7 @@ EOF
           ;;
       esac
       case "$part" in
-        keep-disable|keep-password|keep-autologin)
+        keep-disable|keep-template|keep-password|keep-autologin)
           [[ $rc -eq 0 && "$out" == *"$want"* && "$out" != *"asks for the user name again"* &&
             -x "$start" && -f "$picture" && -f "$custom" && -f "$cache/frame" ]] || broken "retained TTY1 files"
           if [[ "$part" == keep-autologin ]]; then
@@ -4264,6 +4279,7 @@ for lm_preset_spec in \
   "dropin-picture|a picture switch saves only an edited TTY1 drop-in" \
   "dropin-password|a switch to password login saves only an edited TTY1 drop-in" \
   "keep-disable|--disable keeps the TTY1 start script and picture used by an administrator's drop-in" \
+  "keep-template|--disable keeps them for a drop-in of every console as well" \
   "keep-password|--disable --require-password keeps the TTY1 start script and picture used by an administrator's drop-in" \
   "keep-autologin|a switch to autologin keeps the TTY1 start script and picture used by an administrator's drop-in" \
   "keep-preview|install and login-mode previews explain why the TTY1 start script and picture stay" \
@@ -4284,6 +4300,255 @@ for lm_preset_spec in \
   fi
 done
 tr_locale_available || skip "smooth framebuffer picture for an interlaced mode under Turkish LANG (tr_TR.UTF-8 locale not installed)"
+
+# A command that names no login. The first install shows the picture, or says why TTY1 stays as it is. A finished setup is
+# asked on a terminal, and nothing else changes TTY1.
+mkdir "$TMP_DIR/default-login"
+cp -a -- "$lm_case/sim" "$TMP_DIR/default-login/sim"
+cp -a -- "$REPO_ROOT/dotfiles/." "$TMP_DIR/default-login/sim/dotfiles/"
+default_login_case() (
+  local original="$lm_case" part="$1" out="" rc=0 item="" args="" want="" argv=() dropins="" state="" login="" saved="" switch=""
+  local install=(--de xfce --no-packages)
+  local question="TTY1 asks for a user name and a password. Show the Arch Linux logo there and ask only for the password of testuser? Other accounts then log in on Ctrl+Alt+F2. [Y/n]: "
+  local would_ask="TTY1 login: the install asks on a terminal whether to show the Arch Linux logo and ask only for the password of testuser"
+  local shown="- TTY1 shows the Arch Linux logo and asks only for the password of testuser; other accounts log in on Ctrl+Alt+F2"
+  local stays="Note: This install leaves the login on TTY1 as it is ("
+  export lm_case lm_sudo_log MACHINE_OWNER_FILE
+  export -f run_lm_sim_cmd
+  # Machine $1 has no record of lightXDM (first), an owner without an install of their own (old) or a finished one (finished).
+  new_machine() {
+    lm_case="$TMP_DIR/default-login/$1" lm_sudo_log="$TMP_DIR/default-login/$1/sudo.log"
+    dropins="$lm_case/getty.d" state="$lm_case/etc/lightxdm" login="$lm_case/etc/pam.d/login"
+    switch="bash $lm_case/sim/enable-autologin.sh"
+    saved="$lm_case/home/.local/state/lightxdm" MACHINE_OWNER_FILE="$lm_case/etc/lightxdm/owner-uid"
+    mkdir -p -- "$dropins" "$state" "${login%/*}" "$saved" "$lm_case/systemd_run"
+    chmod 755 -- "$state"
+    ln -s "$original/bin" "$lm_case/bin"
+    ln -s ../sim "$lm_case/sim"
+    printf '#%%PAM-1.0\nauth include system-local-login\nsession include system-local-login\n' >"$login"
+    [[ "$2" == first ]] || printf '%s\n' "$lm_owner_uid" >"$MACHINE_OWNER_FILE"
+    [[ "$2" != finished ]] || printf 'de=xfce\nno_packages=1\n' >"$saved/install-choices"
+    : >"$lm_sudo_log"
+  }
+  installer() {
+    rc=0
+    out="$(run_lm_sim_cmd "$@" </dev/null 2>&1)" || rc=$?
+  }
+  # Give the answer $1 on a terminal.
+  on_terminal() {
+    rc=0
+    # shellcheck disable=SC2016  # Expand the arguments in the child shell.
+    out="$(answer_on_terminal "$question" "$1" bash -c 'run_lm_sim_cmd "$@"' _ "${@:2}")" || rc=$?
+  }
+  has_picture() {
+    [[ "$(<"$dropins/lightxdm-autologin.conf")" == *" --login-program $state/tty1-login -o '-- testuser' "* ]] &&
+      grep -Fxq picture=arch "$state/tty1-login"
+  }
+  untouched() {
+    [[ -z "$(ls -A -- "$dropins")" && ! -e "$state/tty1-login" ]]
+  }
+  # The packages cannot be installed.
+  stops() {
+    STUB_PACMAN_MISSING=xfce4-session STUB_PACMAN_EXIT=1 installer --de xfce --non-interactive
+    { [[ $rc -ne 0 && "$out" == *"Install stopped during install_packages; already done: none"* && -e "$saved/install-pending" ]] && untouched; } ||
+      broken "stop $1"
+  }
+  broken() {
+    printf '%s: rc=%s out=%s\n' "$1" "$rc" "$out"
+    ls -lA -- "$dropins" "$state"
+    exit 1
+  }
+
+  case "$part" in
+    first)
+      for args in "" --no-keyring; do
+        new_machine "first$args" first
+        read -r -a argv <<<"$args"
+        installer "${install[@]}" "${argv[@]}" --dry-run
+        { [[ $rc -eq 0 && "$out" == *"TTY1 login: ask only for the password of testuser, picture arch ($dropins/lightxdm-autologin.conf)"$'\n'* &&
+          "$out" == *"TTY1 login: other accounts log in on Ctrl+Alt+F2 (--password-login keeps the user name prompt)"* &&
+          "$out" != *"$would_ask"* && ! -s "$lm_sudo_log" ]] && untouched; } || broken "preview $args"
+        on_terminal "" "${install[@]}" "${argv[@]}"
+        { [[ $rc -eq 0 && "$out" != *"$question"* && "$out" == *$'\n'"$shown"$'\n'"- To ask for a user name on TTY1 again: $switch --disable"$'\n'* &&
+          "$out" != *"TTY1 autologin cannot unlock"* && "$out" != *"$stays"* && "$(<"$MACHINE_OWNER_FILE")" == "$lm_owner_uid" ]] &&
+          has_picture; } || broken "install $args"
+        [[ "$(grep -c pam_gnome_keyring "$login")" -eq $([[ -z "$args" ]] && echo 2 || echo 0) ]] || broken "keyring lines $args"
+        installer --status
+        [[ "$out" == *$'\n'"Reproduce with: bash install.sh --de xfce --no-packages${args:+ $args} --password-login --picture arch"$'\n'* ]] ||
+          broken "status $args"
+        # The way back that the summary names leaves the keyring lines and the saved choices alone, too.
+        want="$(cat -- "$login" "$saved/install-choices")"
+        LM_SCRIPT=enable-autologin.sh OVERRIDE_DIR="$dropins" installer --disable
+        { [[ $rc -eq 0 && "$(cat -- "$login" "$saved/install-choices")" == "$want" ]] && untouched; } || broken "the way back $args"
+      done
+      new_machine first-name first
+      installer "${install[@]}" --password-login --non-interactive
+      { [[ $rc -eq 0 && "$out" != *"$shown"* ]] && untouched; } || broken "--password-login"
+      installer --status
+      [[ "$out" == *$'\n'"Reproduce with: bash install.sh --de xfce --no-packages --password-login"$'\n'* ]] || broken "status with a user name prompt"
+      ;;
+    stopped)
+      new_machine stopped first
+      stops first
+      stops again
+      installer "${install[@]}" --non-interactive
+      { [[ $rc -eq 0 && "$out" == *$'\n'"$shown"$'\n'* ]] && has_picture; } || broken install
+      # The next one stops after the picture.
+      rm -- "$saved/install-choices"
+      printf 'de=xfce\nupdate=0\nstarted=1\nfirst=1\n' >"$saved/install-pending"
+      installer "${install[@]}" --non-interactive
+      { [[ $rc -eq 0 && "$out" != *"$stays"* ]] && has_picture; } || broken "install with the picture"
+      ;;
+    own)
+      for item in "LM_GETTY_EXEC=/usr/bin/agetty --autologin otheruser tty1 linux|The effective ExecStart of getty@tty1.service still enables autologin." \
+        "LM_GETTY_SHOW_RC=1|Cannot verify TTY1 password login because systemctl could not inspect getty@tty1.service." \
+        "LM_GETTY_NEED_RELOAD=yes|The effective ExecStart of getty@tty1.service still enables autologin."; do
+        new_machine "own-${item%%=*}" first
+        export "${item%%|*}"
+        # What systemd has loaded is still its own command, but it has not read the file of an autologin yet.
+        if [[ "$item" == LM_GETTY_NEED_RELOAD=* ]]; then
+          printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin otheruser --noclear %%I linux\n' >"$dropins/autologin.conf"
+          { echo "# $SYSTEMD_UNIT_DIRS/getty@.service" && cat -- "$SYSTEMD_UNIT_DIRS/getty@.service"; } >"$lm_case/loaded"
+          export LM_GETTY_CAT="$lm_case/loaded"
+          item+=" Unit file: $SYSTEMD_UNIT_DIRS/getty@.service Applicable drop-ins: $dropins/autologin.conf"
+        fi
+        for args in --dry-run --non-interactive; do
+          installer "${install[@]}" "$args"
+          { [[ $rc -eq 0 && "$out" == *"$stays${item#*|}"*"). For the Arch Linux logo and a login that asks only for your password, run afterwards: $switch --preset-user testuser"* &&
+            "$out" != *"$shown"* && "$out" != *"picture arch"* && "$(grep -cF "$stays" <<<"$out")" -eq 1 &&
+            ! -e "$dropins/lightxdm-autologin.conf" && ! -e "$state/tty1-login" ]]; } || broken "$item $args"
+        done
+        # Another computer would refuse --password-login beside such a login.
+        installer --status
+        [[ "$out" == *$'\n'"Reproduce with: bash install.sh --de xfce --no-packages"$'\n'* ]] || broken "status, $item"
+        unset "${item%%=*}" LM_GETTY_CAT
+      done
+      # An autologin that a later file takes back is none.
+      new_machine own-over first
+      printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin otheruser --noclear %%I linux\n' >"$dropins/autologin.conf"
+      printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --noreset --noclear - linux\n' >"$dropins/b.conf"
+      installer "${install[@]}" --non-interactive
+      { [[ $rc -eq 0 && "$out" == *$'\n'"$shown"$'\n'* && "$out" != *"TTY1 autologin cannot unlock"* ]] && has_picture; } || broken "autologin taken back"
+      ;;
+    again)
+      new_machine yes finished
+      # The keyring lines of the earlier install stay beside --no-keyring.
+      installer "${install[@]}"
+      want="$(<"$login")"
+      [[ $rc -eq 0 && "$want" == *pam_gnome_keyring* ]] || broken "the install before"
+      on_terminal $'y\n' "${install[@]}" --no-keyring
+      { [[ $rc -eq 0 && "$out" == *"$question"* && "$out" == *$'\n'"$shown"$'\n'* && "$(<"$login")" == "$want" ]] && has_picture; } || broken yes
+      new_machine old old
+      stops "a setup without saved choices"
+      installer "${install[@]}"
+      { [[ $rc -eq 0 && "$out" != *"$shown"* ]] && untouched; } || broken "a setup without saved choices"
+      new_machine again finished
+      installer "${install[@]}" --dry-run
+      [[ $rc -eq 0 && "$out" == *"$would_ask"* && "$out" != *"picture arch"* ]] || broken "preview"
+      installer "${install[@]}" --dry-run --non-interactive
+      [[ $rc -eq 0 && "$out" != *"$would_ask"* && "$out" != *"picture arch"* ]] || broken "preview of an unattended run"
+      installer "${install[@]}"
+      { [[ $rc -eq 0 && "$out" != *"$question"* && "$out" != *"$shown"* ]] && untouched; } || broken "no terminal"
+      # A record that the first install could not remove does not make this another first one.
+      printf 'de=xfce\nupdate=0\nstarted=1\nfirst=1\n' >"$saved/install-pending"
+      installer "${install[@]}"
+      { [[ $rc -eq 0 && "$out" != *"$shown"* ]] && untouched; } || broken "a record left behind"
+      for args in "${install[*]} --non-interactive" --update "--pam-only --de xfce"; do
+        read -r -a argv <<<"$args"
+        on_terminal $'y\n' "${argv[@]}"
+        { [[ $rc -eq 0 && "$out" != *"$question"* && "$out" != *"$shown"* ]] && untouched; } || broken "$args"
+      done
+      for item in $'n\n' $'\004' $'maybe\nno\n'; do
+        on_terminal "$item" "${install[@]}"
+        { [[ $rc -eq 0 && "$out" == *"$question"* && "$out" != *"$shown"* ]] && untouched; } || broken "answer $item"
+      done
+      [[ "$out" == *"Please enter y or n."*"$question"* ]] || broken "another answer"
+      # Any other login of a finished setup stays without a word.
+      LM_GETTY_EXEC="/usr/bin/agetty --autologin otheruser tty1 linux" on_terminal $'y\n' "${install[@]}"
+      { [[ $rc -eq 0 && "$out" != *"$question"* && "$out" != *"$shown"* && "$out" != *"$stays"* ]] && untouched; } || broken "another login"
+      # Nobody types the answer, or nobody sees the question.
+      # shellcheck disable=SC2016  # Expand the arguments in the child shell.
+      for item in '<<<y' '2>"$lm_case/stderr"'; do
+        rc=0
+        out="$(answer_on_terminal "$question" "" bash -c 'run_lm_sim_cmd "$@" '"$item" _ "${install[@]}")" || rc=$?
+        { [[ $rc -eq 0 && "$out" != *"$question"* && "$out" != *"$shown"* ]] && untouched; } || broken "half a terminal, $item"
+      done
+      on_terminal $'\n' "${install[@]}"
+      { [[ $rc -eq 0 && "$out" == *"$question"* && "$out" == *$'\n'"$shown"$'\n'* ]] && has_picture; } || broken Enter
+      # The picture is there now, so nothing is left to ask.
+      for args in "${install[*]}" "${install[*]} --non-interactive" --update; do
+        read -r -a argv <<<"$args"
+        on_terminal "" "${argv[@]}"
+        { [[ $rc -eq 0 && "$out" != *"$question"* && "$out" != *"$stays"* ]] && has_picture; } || broken "$args with the picture"
+      done
+      ;;
+    other)
+      new_machine other finished
+      printf '%s\n' $((lm_owner_uid + 1)) >"$MACHINE_OWNER_FILE"
+      for args in --dry-run --no-keyring; do
+        on_terminal $'y\n' "${install[@]}" "$args"
+        { [[ $rc -eq 0 && "$out" != *"$question"* && "$out" != *"$would_ask"* && "$out" != *"$shown"* ]] && untouched; } || broken "install $args"
+      done
+      ;;
+    failed)
+      new_machine failed first
+      LM_GETTY_RELOAD_RC=1 installer "${install[@]}" --non-interactive
+      { [[ $rc -eq 0 && "$out" == *"WARNING: The Arch Linux logo could not be set up on TTY1 (the reason stands above). TTY1 keeps asking for a user name and a password. To try again, run: $switch --preset-user testuser"* &&
+        "$out" == *"lightXDM install complete!"* && "$out" != *"$shown"* && "$(<"$saved/install-choices")" == *de=xfce* ]] && untouched; } || broken install
+      ;;
+    late)
+      # Another run of the same account ends while the password is asked.
+      new_machine late-twice first
+      rmdir -- "$state"
+      rm -- "$lm_case/bin"
+      cp -a -- "$original/bin" "$lm_case/bin"
+      cat >"$lm_case/bin/sudo" <<EOF
+#!/usr/bin/env bash
+if [[ " \$* " == *" -v "* && ! -e "$MACHINE_OWNER_FILE" ]]; then
+  mkdir -p -- "$state"
+  printf '%s\n' "$lm_owner_uid" >"$MACHINE_OWNER_FILE"
+  printf 'de=xfce\nno_packages=1\n' >"$saved/install-choices"
+fi
+exec "$original/bin/sudo" "\$@"
+EOF
+      installer "${install[@]}" --non-interactive
+      { [[ $rc -eq 0 && "$out" == *"Machine login owner: UID $lm_owner_uid"* && "$out" != *"$shown"* ]] && untouched; } || broken "install beside another"
+      # Another account becomes the owner while the password is asked.
+      for item in "" "/usr/bin/agetty --autologin otheruser tty1 linux"; do
+        new_machine "late${item:+-own}" first
+        rmdir -- "$state"
+        rm -- "$lm_case/bin"
+        cp -a -- "$original/bin" "$lm_case/bin"
+        cat >"$lm_case/bin/sudo" <<EOF
+#!/usr/bin/env bash
+if [[ " \$* " == *" -v "* ]]; then
+  mkdir -p -- "$state"
+  printf '%s\n' $((lm_owner_uid + 1)) >"$MACHINE_OWNER_FILE"
+fi
+exec "$original/bin/sudo" "\$@"
+EOF
+        [[ -z "$item" ]] || export LM_GETTY_EXEC="$item"
+        installer "${install[@]}" --non-interactive
+        { [[ $rc -eq 0 && "$out" == *"Shared login configuration is skipped for testuser "* && "$out" != *"$shown"* && "$out" != *"$stays"* ]] &&
+          untouched; } || broken "install $item"
+      done
+      ;;
+  esac
+)
+for lm_default_spec in \
+  "first|a first install shows the Arch picture without a question, with and without a keyring, unless --password-login is given" \
+  "stopped|a first install that is repeated after it stopped shows the Arch picture" \
+  "own|a first install leaves an unusual TTY1 login as it is and says why, in the preview too" \
+  "again|a repeated install changes the TTY1 login only after a yes on a terminal, and --update and --pam-only never do" \
+  "other|the install of another account asks nothing about TTY1 and leaves it alone" \
+  "failed|a first install goes on with the user name prompt when the picture cannot be set up" \
+  "late|an install that does not become the owner leaves TTY1 alone and says nothing about its login"; do
+  if output="$(default_login_case "${lm_default_spec%%|*}" 2>&1)"; then
+    pass "${lm_default_spec#*|}"
+  else
+    fail "${lm_default_spec#*|}: $output"
+  fi
+done
 
 # 10-lightxdm-prompt.conf: written for autologin and preset-user (never plain password), removed with SetShowStatus on
 # --disable / --login-mode password / full uninstall, named in previews, kept when edited or linked to /dev/null, and
@@ -4784,7 +5049,7 @@ printf 'auth       include      system-local-login\nsession    include      syst
 cp "$lm_case/stock-login" "$lm_login"
 cp "$lm_case/stock-login" "$lm_login.lightxdm.bak"
 guided_missing_desktops="$(printf '%s\n' "${de_pkg_specs[@]}" | cut -d'|' -f2 | paste -sd ' ')"
-for guided_policy in 'xfce 1 gnome' 'xfce 2 none' 'fakewm 2 kwallet' 'fakewm 1 gnome' 'fakewm 3 none'; do
+for guided_policy in 'xfce 3 gnome' 'xfce 4 none' 'fakewm 4 kwallet' 'fakewm 3 gnome' 'fakewm 5 none'; do
   read -r guided_de guided_choice guided_backend <<<"$guided_policy"
   guided_pick=4 guided_sessions="$guided_case/empty_sess"
   if [[ "$guided_de" == fakewm ]]; then
@@ -4817,7 +5082,7 @@ done
 cp "$lm_choices" "$lm_case/choices.before"
 cp "$lm_login" "$lm_case/login.before"
 guided_pw_rc=0
-guided_pw_out="$(printf '4\n1\ny\n' | LM_GETTY_EXEC='/usr/bin/agetty --autologin admin tty1' \
+guided_pw_out="$(printf '4\n3\ny\n' | LM_GETTY_EXEC='/usr/bin/agetty --autologin admin tty1' \
   STUB_PACMAN_MISSING="$guided_missing_desktops" SESSION_ROOT="$guided_case/empty_sess" run_lm_sim_cmd --guided 2>&1)" || guided_pw_rc=$?
 # The preview names the same command, so the refusal of the install itself is looked for after it.
 if [[ $guided_pw_rc -ne 0 && "$guided_pw_out" == *"=> Running: "*"still enables autologin"* && "$guided_pw_out" != *"install complete!"* ]] &&
@@ -4827,10 +5092,10 @@ else
   fail "guided password login with effective autologin (rc=$guided_pw_rc, output=$guided_pw_out)"
 fi
 
-# The wizard's own preview says so before it asks, with the default login choice.
+# The wizard's own preview says so before it asks.
 : >"$lm_sudo_log"
 guided_pw_rc=0
-guided_pw_out="$(printf '4\n\n' | LM_GETTY_EXEC='/usr/bin/agetty --login-program /usr/local/bin/tty-login --noclear tty1 linux' \
+guided_pw_out="$(printf '4\n3\n' | LM_GETTY_EXEC='/usr/bin/agetty --login-program /usr/local/bin/tty-login --noclear tty1 linux' \
   LM_GETTY_DROPINS="$lm_case/getty.d/own.conf" STUB_PACMAN_MISSING="$guided_missing_desktops" SESSION_ROOT="$guided_case/empty_sess" \
   run_lm_sim_cmd --guided --dry-run 2>&1)" || guided_pw_rc=$?
 if [[ $guided_pw_rc -eq 0 && ! -s "$lm_sudo_log" && "$guided_pw_out" == *"--password-login"* &&

@@ -5,7 +5,7 @@
 
 <img src="docs/images/tty1-arch.png" width="560" alt="Arch Linux logo, account name, host name and password prompt on TTY1">
 
-*With a [preset user](docs/startx-autologin.md#preset-user-type-only-your-password), TTY1 shows the Arch Linux logo or Tux and asks only for your password. You can [enlarge the console text](docs/startx-autologin.md#larger-text-on-the-console).*
+*After the first install TTY1 looks like this and asks [only for your password](docs/startx-autologin.md#preset-user-type-only-your-password). You can choose Tux or a user name prompt instead, and [enlarge the console text](docs/startx-autologin.md#larger-text-on-the-console).*
 
 lightXDM replaces the graphical display manager on Arch Linux with Bash scripts. You type one password on the first console, TTY1. It opens your desktop, your keyring and, if you set it up, your GPG and SSH keys. On an encrypted disk that password can be the disk passphrase, so you type it once after you switch the computer on.
 
@@ -61,9 +61,11 @@ bash install.sh
 
 The installer takes the desktop it finds or lets you choose one, then asks for your password. Add `--dry-run` to see first what it would do.
 
+**The first install changes TTY1 for everyone who uses this computer.** It shows your account name there and asks only for your password. Other accounts log in on Ctrl+Alt+F2. Add `--password-login` to keep the user name prompt.
+
 For **zsh or fish**, remove conflicting start commands first. The installer adds a start block to your login file. If that file or a parent directory is linked, [add the snippet manually](docs/startx-autologin.md#zsh-and-fish-users).
 
-Restart and log in on TTY1. In a desktop terminal run `lightxdm-install --verify-session` or `bash install.sh --verify-session` in the folder of your Git clone. Look for `ok` on TTY, session type and any expected keyring unlock. `skip` means unverified.
+Restart and type your password on TTY1. In a desktop terminal run `lightxdm-install --verify-session` or `bash install.sh --verify-session` in the folder of your Git clone. Look for `ok` on TTY, session type and any expected keyring unlock. `skip` means unverified.
 
 **If no desktop starts**, log in on a free console (Ctrl+Alt+F2 or Ctrl+Alt+F3). Run `lightxdm-install --doctor` or return to your clone and run `bash install.sh --doctor` in that folder. See [Recovery](docs/startx-autologin.md#recovery).
 
@@ -89,8 +91,10 @@ See [desktop IDs, startup commands and Polkit agents](docs/features.md#multi-des
 
 ## Login modes
 
-- **[Password login](docs/startx-autologin.md#keyring-unlock-trade-off)** is the default on first install. Enter your user name and password.
-- **[Preset user](docs/startx-autologin.md#preset-user-type-only-your-password)** shows everyone your account name. Enter only your password.
+A first install sets up a preset user. A later install asks on a terminal before it changes a TTY1 that asks for a user name. An update never changes the mode.
+
+- **[Preset user](docs/startx-autologin.md#preset-user-type-only-your-password)** shows everyone your account name under a picture. Enter only your password.
+- **[Password login](docs/startx-autologin.md#keyring-unlock-trade-off)** asks for your user name and password (`--password-login`).
 - **[One password for the disk and the desktop](docs/startx-autologin.md#one-password-for-the-disk-and-the-desktop)** lets a LUKS disk passphrase open the preset user's desktop and keyring once at boot when both passwords match (`--disk-password on`).
 - **[Start the desktop from another computer](docs/startx-autologin.md#start-the-desktop-from-another-computer)** starts Plasma on Wayland on TTY1 over SSH with KWallet unlocked and the screen locked (`--start-locked`).
 - **[Autologin](docs/startx-autologin.md#keyring-unlock-trade-off)** gives anyone at the keyboard access. PAM gets no password to unlock your keyring or encrypted `systemd-homed` home.

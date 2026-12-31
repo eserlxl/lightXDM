@@ -40,6 +40,12 @@ read_install_pending() {
     esac
   done <"$file"
 }
+# Whether the install that was to set this computer up stopped before its end. Its record says so, and no choices are saved.
+first_install_stopped() {
+  local file
+  file="$(install_pending_file)"
+  install_choices_readable "$file" && grep -qx first=1 -- "$file" && ! (read_install_choices)
+}
 # Print the install command for desktop id ($2) using install command ($1), adding --no-packages for custom ids.
 install_de_command() {
   local install_cmd="$1" de="$2"
@@ -86,12 +92,15 @@ saved_install_command() {
 # Record an in-progress install or --update for desktop id ($1) and update flag ($2: 0 or 1).
 # Best-effort: logs WARNING and returns 0 on failure so save_install_choices stays the only hard stop.
 write_install_pending() {
-  local file dir content started update=0 tmp=""
+  local file dir content started update=0 first="" tmp=""
   [[ "${2:-0}" == 1 ]] && update=1
+  # It stays the first install until one ends, however often it is repeated.
+  # shellcheck disable=SC2154  # claim_owner is main's local
+  { [[ "${claim_owner:-0}" -ne 1 ]] && ! first_install_stopped; } || first=$'first=1\n'
   file="$(install_pending_file)"
   dir="${file%/*}"
   printf -v started '%(%s)T' -1
-  printf -v content 'de=%s\nupdate=%s\nstarted=%s\n' "$1" "$update" "$started"
+  printf -v content 'de=%s\nupdate=%s\nstarted=%s\n%s' "$1" "$update" "$started" "$first"
   if ! { state_path_is_safe "$file" && ensure_user_state_dir "$dir" && state_path_is_safe "$file" &&
     tmp="$(mktemp "$dir/.install-pending.XXXXXX")" &&
     printf '%s' "$content" >"$tmp" && chmod 644 -- "$tmp" && mv -Tf -- "$tmp" "$file"; } 2>/dev/null; then

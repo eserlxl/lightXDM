@@ -2402,7 +2402,7 @@ EOF
   if [[ -s "$root/status.err" ||
     "$status_txt" != *$'\n'"Crash window: 60 s ($window_file)"$'\n'* ||
     "$status_txt" != *$'\n'"Recent TTY1 launch attempts (60s): 3"$'\n'* ||
-    "$status_txt" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages --no-keyring --autostart-delay 5 --crash-window 60 --session-journal on"$'\n'* ]] ||
+    "$status_txt" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages --no-keyring --password-login --autostart-delay 5 --crash-window 60 --session-journal on"$'\n'* ]] ||
     ! JSON_OUT="$status_js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
 d = json.loads(os.environ["JSON_OUT"])
@@ -2410,7 +2410,7 @@ assert d["tty1"]["recent_launch_attempts_30s"] == 1, d["tty1"]
 assert d["tty1"]["launch_attempt_window_seconds"] == 60, d["tty1"]
 assert d["tty1"]["recent_launch_attempts"] == 3, d["tty1"]
 assert d["install_choices"]["reproduce_args"] == [
-    "--de", "i3", "--no-packages", "--no-keyring",
+    "--de", "i3", "--no-packages", "--no-keyring", "--password-login",
     "--autostart-delay", "5", "--crash-window", "60", "--session-journal", "on",
 ], d["install_choices"]
 PY

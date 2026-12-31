@@ -379,10 +379,11 @@ is_lightxdm_prompt_dropin() {
   [[ "$got" == "$expected" ]]
 }
 
-# Print a drop-in of folder $1 that names the TTY1 start script and stays when lightXDM removes its own.
+# Print a drop-in of folder $1, or of the one for every console beside it, that names the TTY1 start script and stays when
+# lightXDM removes its own.
 tty1_login_dropin() {
   local file
-  for file in "$1"/*.conf; do
+  for file in "$1"/*.conf "${1%/*}"/getty@.service.d/*.conf; do
     # Any line that is no comment: systemd continues a command on the next line after a backslash.
     if [[ "${file##*/}" != lightxdm-autologin.conf && -f "$file" ]] &&
       LC_ALL=C grep -Eq "^[[:space:]]*([^#;[:space:]].*)?${MACHINE_OWNER_FILE%/*}/tty1-login([[:space:]\\\\\"']|\$)" "$file" 2>/dev/null; then

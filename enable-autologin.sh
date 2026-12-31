@@ -241,9 +241,11 @@ verify_tty1_login() {
     echo "Error: Cannot verify TTY1 autologin for $want_user from the effective ExecStart of $unit." >&2
   fi
   # With a single loaded command, the last [Service] ExecStart in systemctl cat
-  # names its source. Keep the manager's paths for units we cannot attribute.
+  # names its source. Keep the manager's paths for units we cannot attribute, and
+  # those on the disk for a command that systemd has not read.
   local config source
-  if [[ -n "${dropins:-}" && ${#starts[@]} -eq 1 && -n "${starts[0]}" ]] && config="$(systemctl cat "$unit" 2>/dev/null)"; then
+  if [[ -n "${dropins:-}" && ${#starts[@]} -eq 1 && -n "${starts[0]}" ]] && ! system_is_offline &&
+    config="$(systemctl cat "$unit" 2>/dev/null)"; then
     source="$(GETTY_FILES=" $fragment $dropins " awk '
       /^# \// {
         path = substr($0, 3)
@@ -602,9 +604,8 @@ disable_autologin() {
       fi
     done
     # A failed reload can leave systemd using a drop-in removed by an earlier run.
-    local systemd_run_dir="${SYSTEMD_RUN_DIR:-/run/systemd/system}"
-    if [[ $removed -eq 1 || -d "$systemd_run_dir" ]]; then
-      systemctl daemon-reload || [[ ! -d "$systemd_run_dir" ]]
+    if [[ $removed -eq 1 || -d "${SYSTEMD_RUN_DIR:-/run/systemd/system}" ]]; then
+      reload_autologin
     fi
   fi
   # Only after the reload and check, because the loaded command could still start the script.
@@ -633,7 +634,12 @@ disable_autologin() {
 }
 
 reload_autologin() {
-  systemctl daemon-reload || system_is_offline
+  if system_is_offline; then
+    # Nothing is loaded before the first boot, so systemctl can only complain.
+    systemctl daemon-reload 2>/dev/null || true
+  else
+    systemctl daemon-reload
+  fi
 }
 
 restore_autologin_file() {

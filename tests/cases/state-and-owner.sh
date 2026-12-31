@@ -3592,30 +3592,7 @@ EOF
   # Run install.sh with the options $2... on a terminal and give the answer $1 when it asks.
   on_terminal() {
     rc=0
-    out="$(
-      PYTHONDONTWRITEBYTECODE=1 timeout -k 5 60 python3 -B - "$1" "${redirect[@]}" "${run[@]}" "${@:2}" <<'PY'
-import os
-import pty
-import sys
-
-answer, *argv = sys.argv[1:]
-pid, fd = pty.fork()
-if pid == 0:
-    os.execvp(argv[0], argv)
-out, waiting = b"", True
-while True:
-    try:
-        data = os.read(fd, 65536)
-    except OSError:  # how Linux reports that the other side is closed
-        break
-    out += data
-    if waiting and b"[y/N]: " in out:
-        waiting = False
-        os.write(fd, answer.encode())
-sys.stdout.write(out.replace(b"\r\n", b"\n").decode())
-sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
-PY
-    )" || rc=$?
+    out="$(answer_on_terminal "[y/N]: " "$1" "${redirect[@]}" "${run[@]}" "${@:2}")" || rc=$?
   }
   # The last lines are what --doctor on its own warns about or fails on, and its verdict.
   ends_with_check() {

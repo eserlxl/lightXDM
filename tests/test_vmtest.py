@@ -309,8 +309,16 @@ def _recovery_guest(answers=None):
     return guest
 
 
+PRESET_STATUS = (0, "disabled\npreset user tester (/x)\n", "")
+# What a lane asks run_vm()'s guest about TTY1 after a first install and after an uninstall.
+_TTY1_REPLIES = {
+    "enable-autologin.sh --status": PRESET_STATUS,
+    "lightxdm-autologin --status": PRESET_STATUS,
+    "ls -d /etc/systemd/system/getty@tty1.service.d/": (0, "", ""),
+}
 # What every lane asks run_vm()'s guest around its two logins.
 _LOGIN_REPLIES = {
+    **_TTY1_REPLIES,
     "journalctl -b -q -t lightxdm -o cat | wc -l": (0, "1\n", ""),
     "journalctl -b -q -t lightxdm -o cat": (0, "", ""),
     ": > ~/.config/lightxdm/session-journal": (0, "", ""),
@@ -504,6 +512,7 @@ def _custom_guest(mode, answers=None):
         "systemctl --user is-active graphical-session.target": (0, "active\n", ""),
         "journalctl -b _UID=": (0, "labwc: a line of the journal\n", ""),
         "systemctl poweroff": (0, "", ""),
+        **_TTY1_REPLIES,
     }, answers)
     guest.state = state
     return guest
@@ -557,6 +566,7 @@ def _multiuser_guest(answers=None):
         "grep -cE 'pam_(gnome_keyring|kwallet5)[.]so' /etc/pam.d/login":
             lambda cmd, stdin: (0, "2\n", "") if state["owner"] else (1, "0\n", ""),
         "systemctl poweroff": (0, "", ""),
+        **_TTY1_REPLIES,
     }, answers)
     guest.state = state
     return guest
@@ -1498,7 +1508,7 @@ esac"""
         def fake_ssh(cmd, timeout=600, stdin=None):
             if "journalctl" in cmd:
                 return (0, "", "")
-            return (0, "ok", "")
+            return PRESET_STATUS if cmd.endswith("enable-autologin.sh --status") else (0, "ok", "")
 
         with mock.patch("vmtest.boot", return_value=fake_proc), \
                 mock.patch("vmtest.Qmp"), \
@@ -1515,7 +1525,7 @@ esac"""
         fake_proc.wait.assert_called_once_with(timeout=60)
         with open(vmtest.RESULT, encoding="utf-8") as f:
             lines = f.read().splitlines()
-        self.assertEqual(lines[-1], "DONE pass=7 fail=0")
+        self.assertEqual(lines[-1], "DONE pass=8 fail=0")
 
         kept_proc = mock.MagicMock(pid=9999, **{"poll.return_value": None})
         with mock.patch("vmtest.boot", return_value=kept_proc), \
@@ -1667,6 +1677,64 @@ class VmPhaseHelpersTests(unittest.TestCase):
                         vmtest.results[-1],
                         "FAIL: xfce+loginmode: preset-user: TTY1 login is ready (no login waits on tty1 within 120s)")
 
+    def test_another_account_reaches_the_user_name_prompt_with_enter(self):
+        for name_prompt, typed in ((0, ["\n", vmtest.USER + "\n", vmtest.PASSWORD + "\n"]), (1, ["\n"])):
+            with self.subTest(name_prompt=name_prompt):
+                self._use_spec("xfce+multiuser")
+                boot_ids = iter(("before", "after"))
+                qmp = mock.Mock()
+                guest = _LaneGuest({
+                    "/random/boot_id": lambda cmd, stdin: (0, next(boot_ids), ""),
+                    "systemctl reboot": (0, "", ""),
+                    "systemctl is-active getty@tty1": (0, "active\n", ""),
+                    "pgrep -x -t tty1 login": (0, "", ""),
+                    vmtest.NAME_PROMPT: (name_prompt, "", ""),
+                    "date +%s": ONE_START,
+                })
+                with mock.patch("vmtest.ssh", guest), _stub_clock():
+                    self.assertEqual(vmtest.reboot_and_login(qmp, "second-login1", preset=True, other=True), name_prompt == 0)
+                self.assertEqual([call.args[0] for call in qmp.type.call_args_list], typed)
+                self.assertEqual(vmtest.results[1:], [] if name_prompt == 0 else [
+                    "FAIL: xfce+multiuser: second-login1: Enter brings the user name prompt "
+                    "(no user name prompt on tty1 within 30s)"])
+
+    def test_the_user_name_prompt_is_the_last_text_on_the_screen(self):
+        # /dev/vcs1 has no line ends, only the rows of the screen one after the other.
+        for screen, found in (("Password:".ljust(80) + "Login incorrect".ljust(80) + "vm login:".ljust(240), True),
+                              ("tester on vm".ljust(80) + "Password:".ljust(240), False),
+                              ("vm login: tester".ljust(80) + "Password:".ljust(160), False)):
+            with self.subTest(screen=screen.split()), tempfile.NamedTemporaryFile("w") as vcs:
+                vcs.write(screen)
+                vcs.flush()
+                command = vmtest.NAME_PROMPT.replace("/dev/vcs1", vcs.name)
+                self.assertNotEqual(command, vmtest.NAME_PROMPT)
+                self.assertEqual(subprocess.run(["bash", "-c", command], check=False).returncode == 0, found)
+
+    def test_each_file_left_on_tty1_after_an_uninstall_is_noticed(self):
+        self._use_spec("xfce")
+        with tempfile.TemporaryDirectory() as etc:
+            def ssh(command, **_):
+                done = subprocess.run(["bash", "-c", command.replace("/etc/", f"{etc}/")], check=False, capture_output=True, text=True)
+                return done.returncode, done.stdout, done.stderr
+
+            dropins = os.path.join(etc, "systemd/system/getty@tty1.service.d")
+            os.makedirs(dropins)
+            os.mkdir(os.path.join(etc, "lightxdm"))
+            for left in (os.path.join(dropins, "lightxdm-autologin.conf"), os.path.join(dropins, "10-lightxdm-prompt.conf"),
+                         os.path.join(etc, "lightxdm/tty1-login")):
+                with self.subTest(left=os.path.basename(left)), mock.patch("vmtest.ssh", ssh):
+                    vmtest.results.clear()
+                    vmtest.tty1_restored_check("uninstall.sh")
+                    with open(left, "w", encoding="utf-8"):
+                        vmtest.tty1_restored_check("uninstall.sh")
+                    os.unlink(left)
+                    name = "xfce: uninstall.sh gave TTY1 its user name prompt back"
+                    self.assertEqual(vmtest.results, [f"PASS: {name}", f"FAIL: {name} ({left})"])
+        with mock.patch("vmtest.ssh", lambda *_, **__: (255, "", "connection closed\n")):
+            vmtest.results.clear()
+            vmtest.tty1_restored_check("uninstall.sh")
+        self.assertEqual(vmtest.results, [f"FAIL: {name} (connection closed)"])
+
     def test_reboot_and_login_fails_without_a_new_boot_id(self):
         for reply, detail in (((0, "boot-1\n", ""), "boot id did not change"),
                               ((0, "\n", ""), "empty boot id"),
@@ -1716,13 +1784,14 @@ class VmPhaseHelpersTests(unittest.TestCase):
             "/random/boot_id": lambda cmd, stdin: (0, next(boot_ids), ""),
             "systemctl is-active getty@tty1": (0, "active\n", ""),
             "pgrep -x -t tty1 agetty": (1, "", ""),
+            "pgrep -x -t tty1 login": (1, "", ""),
             "pgrep -u tester -x kwin_wayland": (1, "", ""),
             "": (0, "", ""),
         }
         for login, fail in (
             (vmtest.reboot_and_login, "TTY1 login is ready (no agetty waits on tty1 within 120s)"),
             (vmtest.relogin, "logged out through the desktop and the login prompt is back "
-                             "(kwin_wayland: exited; agetty on tty1: not running)"),
+                             "(kwin_wayland: exited; login on tty1: not running)"),
         ):
             with self.subTest(login=login.__name__):
                 self._use_spec("plasma+relogin")
@@ -1737,11 +1806,11 @@ class VmPhaseHelpersTests(unittest.TestCase):
         self._use_spec("plasma+relogin")
         qmp = mock.Mock()
         guest = _LaneGuest({"pgrep -u tester -x kwin_wayland": (0, "99\n", ""),
-                            "pgrep -x -t tty1 agetty": (0, "812\n", ""), "": (0, "", "")})
+                            "pgrep -x -t tty1 login": (0, "812\n", ""), "": (0, "", "")})
         with mock.patch("vmtest.ssh", guest), _stub_clock():
             self.assertFalse(vmtest.relogin(qmp, "relogin"))
         self.assertEqual(vmtest.results, ["FAIL: plasma+relogin: relogin: logged out through the desktop and the login "
-                                          "prompt is back (kwin_wayland: running; agetty on tty1: waiting)"])
+                                          "prompt is back (kwin_wayland: running; login on tty1: waiting)"])
         qmp.type.assert_not_called()
 
     def test_relogin_uses_dbus_or_loginctl_and_checks_display_exit(self):
@@ -1755,7 +1824,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
                 return (0, "", "")
             if cmd == f"pgrep -u {vmtest.USER} -x kwin_wayland":
                 return (1, "", "")
-            if cmd == "pgrep -x -t tty1 agetty":
+            if cmd == "pgrep -x -t tty1 login":
                 return (0, "812\n", "")
             if "ps -u " in cmd:
                 return (0, "gpg-agent\n", "")
@@ -1770,7 +1839,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
         self.assertEqual(qmp.login_start, LOGIN_START)
         self.assertTrue(any("org.kde.Shutdown logout" in c for c in seen_cmds))
         self.assertEqual(vmtest.results[-1], "PASS: plasma+relogin: relogin: logged out through the desktop and the login prompt is back")
-        self.assertEqual(qmp.type.call_args_list, [mock.call(vmtest.USER + "\n"), mock.call(vmtest.PASSWORD + "\n")])
+        self.assertEqual(qmp.type.call_args_list, [mock.call(vmtest.PASSWORD + "\n")])
 
         self._use_spec("i3+relogin")
         qmp.reset_mock()
@@ -1780,7 +1849,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
                 return (0, "", "")
             if cmd == "pgrep -x Xorg":
                 return (0, "123\n", "")
-            if cmd == "pgrep -x -t tty1 agetty":
+            if cmd == "pgrep -x -t tty1 login":
                 return (1, "", "")
             if "ps -u " in cmd:
                 return (0, "Xorg\n", "")
@@ -1791,7 +1860,7 @@ class VmPhaseHelpersTests(unittest.TestCase):
                 mock.patch("vmtest.time.sleep"):
             self.assertFalse(vmtest.relogin(qmp, "relogin"))
         self.assertIn("relogin: forced logout (loginctl terminate-user)", vmtest.results[-1])
-        self.assertIn("Xorg: running; agetty on tty1: not running", vmtest.results[-1])
+        self.assertIn("Xorg: running; login on tty1: not running", vmtest.results[-1])
         qmp.type.assert_not_called()
 
         self._use_spec("i3+relogin")
@@ -2963,15 +3032,17 @@ class MainModeOrchestrationTests(unittest.TestCase):
 
         guest.logins lists the logins and session checks, each with its tag and the account it was for. keep is
         LIGHTXDM_VM_KEEP: only "1" may leave the VM running. guest.autologin lists the autologin flag of each entry of
-        guest.logins, and stdout is where the launcher writes after each login. boots and copied tell whether SSH answers
-        and whether the working tree arrives.
+        guest.logins, guest.prompts what TTY1 asked at each login, and stdout is where the launcher writes after each
+        login. boots and copied tell whether SSH answers and whether the working tree arrives.
         """
-        guest.logins, guest.autologin = [], []
+        guest.logins, guest.autologin, guest.prompts = [], [], []
 
-        def login(qmp, tag, *, autologin=False):
+        def login(qmp, tag, *, autologin=False, preset=False, other=False):
             guest.calls.append((tag, None))
             guest.logins.append(("login", tag, vmtest.USER, vmtest.PASSWORD))
             guest.autologin.append(autologin)
+            guest.prompts.append("nothing" if autologin else "the password of another account" if preset and other else
+                                 "the password" if preset else "user name and password")
             return True
 
         def session_checks(tag, qmp, *, autologin=False):
@@ -2995,17 +3066,19 @@ class MainModeOrchestrationTests(unittest.TestCase):
 
     def test_main_lane_checks_both_logins(self):
         def guest(answers=None):
-            return _LaneGuest({_as_user(args): (0, "", ""), **_LOGIN_REPLIES,
-                               "enable-autologin.sh --status": (0, "enabled for tester\n", "")}, answers)
+            return _LaneGuest({_as_user(args): (0, "", ""), **_LOGIN_REPLIES, "enable-autologin.sh --status": status},
+                              answers)
 
-        for spec, args, autologin in (("xfce", "--de xfce", False),
-                                      ("xfce+autologin", "--no-keyring --autologin --de xfce", True)):
+        for spec, args, autologin, status, prompt in (
+                ("xfce", "--de xfce", False, PRESET_STATUS, "the password"),
+                ("xfce+autologin", "--no-keyring --autologin --de xfce", True, (0, "enabled for tester\n", ""), "nothing")):
             with self.subTest(spec=spec):
                 lane = guest()
                 self.assertEqual(self._run_lane(spec, lane)[1], [])
                 self.assertEqual([entry[:2] for entry in lane.logins], [
                     ("login", "login1"), ("checks", "login1"), ("login", "login2"), ("checks", "login2")])
                 self.assertEqual(lane.autologin, [autologin] * 4)
+                self.assertEqual(lane.prompts, [prompt] * 2)
         healthy = ("/dev/tty1", "socket:[1]")
         for answers, stdout, name in (
             ({"enable-autologin.sh --status": (0, "disabled\n", "")}, healthy,
@@ -3030,7 +3103,8 @@ class MainModeOrchestrationTests(unittest.TestCase):
                     self.assertEqual(f.read(), "Session launcher: ok\nDoctor: PASS\n=> Home recovery complete.\n")
                 left_out = ("echo sha256=", "cmp /home/", "journalctl ", "/session-journal", "systemctl poweroff")
                 self.assertEqual([step for step in steps if not any(part in step for part in left_out)], [
-                    _as_user(f"--de {desktop}") + " 2>&1", "login1",
+                    _as_user(f"--de {desktop}") + " 2>&1", "bash /home/tester/lightXDM/enable-autologin.sh --status",
+                    "login1",
                     f"rm -f /home/tester/{launcher} && {vmtest.STRIP_LIGHTXDM} && {vmtest.STAND_IN_DM}",
                     _as_user("--doctor --json"), _as_user("--fix --dry-run"), _as_user("--fix --non-interactive"),
                     "login2",
@@ -3446,10 +3520,25 @@ class MainModeOrchestrationTests(unittest.TestCase):
         guest = _gpg_guest("xfce", {"--setup-gpg remove": (0, "", "")})
         self._lane_fail_path("xfce+gpg", guest, "--setup-gpg remove restores the user's line in ~/.gnupg/gpg-agent.conf")
 
+    def test_a_lane_stops_when_the_first_install_shows_no_picture(self):
+        # Its logins would wait for a prompt that never comes.
+        for spec, make_guest in (("xfce+lightdm", _lightdm_guest), ("xfce+multiuser", _multiuser_guest),
+                                 ("xfce+custom", lambda answers: _custom_guest("custom", answers))):
+            for status in ((0, "disabled\n", ""), (0, "disabled\npreset user other (/x)\n", ""),
+                           (0, "enabled for tester\npreset user tester (/x)\n", ""),
+                           (0, "disabled\npreset user tester (/x)\nWarning: no start script\n", ""),
+                           (1, "disabled\npreset user tester (/x)\n", "")):
+                with self.subTest(spec=spec, status=status):
+                    guest = make_guest({"enable-autologin.sh --status": status})
+                    self._lane_fail_path(spec, guest, "install.sh: enable-autologin.sh --status names tester")
+                    self.assertEqual(guest.logins, [])
+
     def _custom_session_order(self, spec, args, reuse_args, *refused):
         """Expect the lane to pass, and its installer commands and logins to be these, in this order."""
-        steps, fails = self._run_lane(spec, _custom_guest(spec.partition("+")[2]))
+        guest = _custom_guest(spec.partition("+")[2])
+        steps, fails = self._run_lane(spec, guest)
         self.assertEqual(fails, [])
+        self.assertEqual(guest.prompts, ["the password"] * 2)
         self.assertEqual([step for step in steps if "install.sh" in step or step in ("login1", "login2")], [
             _as_user("--list-sessions"), _as_user("--list-sessions --json"), _as_user(f"{args} --dry-run"),
             _as_user(f"{args} --non-interactive") + " 2>&1", "login1",
@@ -3473,6 +3562,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
         self.assertEqual(guest.logins, [(kind, tag, user, password) for tag, user, password in (
             ("login1", "tester", "lightxdm-test"), ("second-login1", "tester2", "lightxdm-test2"),
             ("login2", "tester", "lightxdm-test")) for kind in ("login", "checks")])
+        self.assertEqual(guest.prompts, ["the password", "the password of another account", "the password"])
         self.assertIn(b"tester2:lightxdm-test2\n", [stdin for _, stdin in guest.calls])
         self._assert_order(steps, [
             _as_user("--de xfce"), "useradd ", "cp -a /home/tester/lightXDM", "--no-packages ", "--pam-only ",
@@ -3575,7 +3665,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
         def run(spec, present=1, written=0):
             """Return the writes of LXQt's settings, as account and text, and the login tags in order, then the failures."""
             seed = "cat > ~/.config/lxqt/session.conf'"
-            guest = _LaneGuest({"/.config/lxqt/session.conf": (present, "", ""), "": (0, "", "")},
+            guest = _LaneGuest({"/.config/lxqt/session.conf": (present, "", ""), **_TTY1_REPLIES, "": (0, "", "")},
                                {seed: (written, "", "")})
             _, fails = self._run_lane(spec, guest)
             tags = [tag for kind, tag, _, _ in guest.logins if kind == "login"]
@@ -3627,7 +3717,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
             cmds_ok.append(cmd)
             if "journalctl" in cmd:
                 return (0, "", "")
-            return (0, "ok", "")
+            return PRESET_STATUS if cmd.endswith("enable-autologin.sh --status") else (0, "ok", "")
 
         kept_proc = mock.MagicMock(pid=5001, **{"poll.return_value": None})
         with mock.patch("vmtest.boot", return_value=kept_proc), \
@@ -3654,7 +3744,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
         self.assertIn("FAIL: xfce:plasma: scenario finished (LIGHTXDM_VM_KEEP=1 left the VM running after login1)",
                       vmtest.results)
         with open(vmtest.RESULT, encoding="utf-8") as f:
-            self.assertEqual(f.read().splitlines()[-1], "DONE pass=6 fail=1 kept")
+            self.assertEqual(f.read().splitlines()[-1], "DONE pass=7 fail=1 kept")
 
     def test_main_loginmode_boots_with_autologin_password_preset_user_then_autologin(self):
         installer = "su - tester -s /bin/bash -c 'bash /home/tester/lightXDM/install.sh "
@@ -3750,7 +3840,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
         self.assertTrue(any("uninstall.sh" in step for step in steps))
         self.assertTrue(os.path.isfile(os.path.join(vmtest.RUN, "uninstall.log")))
         with open(vmtest.RESULT, encoding="utf-8") as f:
-            self.assertEqual(f.read().splitlines()[-1], "DONE pass=16 fail=0")
+            self.assertEqual(f.read().splitlines()[-1], "DONE pass=18 fail=0")
         steps, fails = self._run_lane("plasma+lightdm", _lightdm_guest(desktop="plasma"))
         self.assertEqual(fails, [])
         # A Wayland desktop does not need the X server that LightDM brought.
@@ -3761,9 +3851,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
 
         def relogin_ssh(cmd, timeout=600, stdin=None):
             relogin_ssh_cmds.append(cmd)
-            if "journalctl" in cmd:
-                return (0, "", "")
-            return (0, "", "")
+            return PRESET_STATUS if cmd.endswith("enable-autologin.sh --status") else (0, "", "")
 
         with mock.patch("vmtest.boot", return_value=fake_proc), \
                 mock.patch("vmtest.Qmp"), \
@@ -3785,7 +3873,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
         )
         self.assertFalse(any("session-journal" in c for c in relogin_ssh_cmds))
         with open(vmtest.RESULT, encoding="utf-8") as f:
-            self.assertEqual(f.read().splitlines()[-1], "DONE pass=5 fail=0")
+            self.assertEqual(f.read().splitlines()[-1], "DONE pass=6 fail=0")
 
     def _seed_packages(self):
         """Put the two packages the +package lane copies into the VM where it reads them."""
@@ -3814,11 +3902,12 @@ class MainModeOrchestrationTests(unittest.TestCase):
         guest = _package_guest("gnome")
         self._run_lane("gnome+package", guest)
         self.assertEqual([entry[:2] for entry in guest.logins[-2:]], [("login", "login3"), ("checks", "login3")])
+        self.assertEqual(guest.prompts, ["the password"] * 3)
         for log_name in ("install.log", "update-user-changes.log", "update-hand-edit.log", "update.log", "pam-only.log", "uninstall.log"):
             self.assertTrue(os.path.isfile(os.path.join(vmtest.RUN, log_name)), log_name)
         with open(vmtest.RESULT, encoding="utf-8") as f:
             lines = f.read().splitlines()
-        self.assertEqual(lines[-1], "DONE pass=38 fail=0", "\n".join(lines))
+        self.assertEqual(lines[-1], "DONE pass=40 fail=0", "\n".join(lines))
         for name in _package_only_check_names(".wayland-session", gnome=True):
             self.assertIn(f"PASS: gnome+package: {name}", lines)
 
@@ -3846,7 +3935,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(vmtest.RUN, "install.log")))
         with open(vmtest.RESULT, encoding="utf-8") as f:
             lines = f.read().splitlines()
-        self.assertEqual(lines[-1], "DONE pass=36 fail=0", "\n".join(lines))
+        self.assertEqual(lines[-1], "DONE pass=38 fail=0", "\n".join(lines))
         for name in _package_only_check_names(".wayland-session", gnome=False):
             self.assertIn(f"PASS: xfce:plasma+package: {name}", lines)
 

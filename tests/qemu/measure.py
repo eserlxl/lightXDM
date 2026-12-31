@@ -219,7 +219,7 @@ exec startxfce4
         ok, detail = vm.copy_working_tree(exclude=work)
         if not ok:
             raise RuntimeError(detail)
-        rc, out, err = vm.installer_as_user("--de xfce --no-packages", timeout=600)
+        rc, out, err = vm.installer_as_user("--de xfce --no-packages --password-login", timeout=600)
         if rc:
             raise RuntimeError(f"install.sh exited {rc}: {(out + err)[-500:]}")
         # The login file runs the script that watches the start from the folder of the package.

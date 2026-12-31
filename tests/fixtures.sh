@@ -210,6 +210,12 @@ if [[ "${1:-}" == is-enabled && "${2:-}" == getty@tty1.service ]]; then
   exit 0
 fi
 echo "systemctl $*" >>"${STUB_LOG:-/dev/null}"
+if [[ "$*" == "show --all --property="*" getty@tty1.service" ]]; then
+  # TTY1 with systemd's own login.
+  printf '%s\n' LoadState=loaded FragmentPath=/usr/lib/systemd/system/getty@.service DropInPaths= \
+    'ExecStart={ path=/usr/bin/agetty ; argv[]=/usr/bin/agetty --noreset --noclear - linux ; ignore_errors=yes ; pid=0 }'
+  exit 0
+fi
 if [[ "${1:-}" == "daemon-reload" && "${STUB_SYSTEMCTL_FAIL_RELOAD:-0}" == "1" ]]; then
   exit 1
 fi
@@ -597,6 +603,32 @@ fi
 # Load interactive shell config
 [[ -f ~/.bashrc ]] && . ~/.bashrc
 EOF
+}
+
+# Run the command $3... on a terminal, type $2 once it has asked $1, and print what it wrote. Its exit status is kept.
+answer_on_terminal() {
+  PYTHONDONTWRITEBYTECODE=1 timeout -k 5 60 python3 -B - "$@" <<'PY'
+import os
+import pty
+import sys
+
+question, answer, *argv = sys.argv[1:]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(argv[0], argv)
+out, waiting = b"", True
+while True:
+    try:
+        data = os.read(fd, 65536)
+    except OSError:  # how Linux reports that the other side is closed
+        break
+    out += data
+    if waiting and question.encode() in out:
+        waiting = False
+        os.write(fd, answer.encode())
+sys.stdout.write(out.replace(b"\r\n", b"\n").decode())
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+PY
 }
 
 # Read all of locale -a first: under pipefail, grep -q exiting on an early match would turn

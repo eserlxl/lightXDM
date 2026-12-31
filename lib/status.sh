@@ -881,8 +881,8 @@ inspect_machine_owner_status() {
 # through dynamic scope.
 status_reproduce_args() {
   # The install command that makes the saved choices again: the arguments --update reruns with
-  # (read-only preview, no sudo), plus the owner's preset user or --autologin when this user's
-  # lightXDM autologin drop-in is active and keyring unlock is off,
+  # (read-only preview, no sudo), plus the owner's preset user or --password-login, or --autologin when
+  # this user's lightXDM autologin drop-in is active and keyring unlock is off,
   # --setup-shell <zsh|fish> when the shell hook state is managed (none when an install would add
   # the block that is missing), --setup-gpg <backend>
   # (plus --gpg-ssh when ssh support is on) when the GPG block is lightXDM-managed,
@@ -915,6 +915,9 @@ status_reproduce_args() {
       if [[ "$disk_pw_state" == on ]]; then
         reproduce_args+=(--disk-password on)
       fi
+    elif [[ "$MACHINE_OWNER_STATUS_CALLER" == owner && -z "$(unusual_tty1_login)" ]]; then
+      # Without it a new computer would get the picture.
+      reproduce_args+=(--password-login)
     elif [[ $reproduce_no_keyring -eq 1 ]]; then
       while IFS= read -r reproduce_line || [[ -n "$reproduce_line" ]]; do
         if [[ "$reproduce_line" =~ ^enabled\ for\ ([^[:space:]]+)\ \((.*)\)$ && "${BASH_REMATCH[1]}" == "$real_user" ]]; then

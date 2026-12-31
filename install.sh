@@ -278,8 +278,13 @@ preview_install() {
     preview_autologin_dropins
     preview_tty1_picture "$AUTOLOGIN_DROPIN_DIR"
     preview_disable_disk_password 1
+  elif [[ "$tty1_plan" == picture ]]; then
+    preview_preset_user "$real_user" arch
+    printf 'TTY1 login: other accounts log in on Ctrl+Alt+F2 (--password-login keeps the user name prompt)\n'
   elif [[ -z "$install_login" ]]; then
     printf 'TTY1 autologin: unchanged (--autologin not requested)\n'
+    [[ "$tty1_plan" != ask || $non_interactive -eq 1 ]] ||
+      printf 'TTY1 login: the install asks on a terminal whether to show the Arch Linux logo and ask only for the password of %s\n' "$real_user"
   fi
   if [[ "${UPDATE_RUN:-0}" == 1 ]]; then
     # shellcheck disable=SC2016  # Expand the argument in the child shell.
@@ -897,6 +902,9 @@ password (again only if the package download outlasts sudo's timeout):
   - appends keyring unlock lines to /etc/pam.d/login (backup at /etc/pam.d/login.lightxdm.bak)
   - for GNOME, adds a TTY1-only PAM line to register the login session as Wayland
   - disables installed display managers (uninstall.sh re-enables them)
+  - on the first run, makes TTY1 show the Arch Linux logo and ask only for your password, whoever sits at this computer;
+    other accounts log in on Ctrl+Alt+F2 (--password-login keeps the user name prompt). A later run asks on a terminal
+    before it changes a TTY1 that asks for a user name, and leaves any other login there as it is
 
 Options:
   --set-owner <user> as root, assign the machine login configuration to this account (optional --dry-run).
@@ -945,10 +953,11 @@ Options:
                     For TTY1 password login, installation and --fix still require an authentication rule
                     in /etc/pam.d/login before disabling a display manager.
   --autologin       also log in on TTY1 without a password (requires --no-keyring)
-  --password-login  remove lightXDM's TTY1 autologin override and verify password login before configuring PAM
+  --password-login  make TTY1 ask for a user name and a password: remove lightXDM's TTY1 login override and verify
+                    password login before configuring PAM
                     (with --no-keyring, remove lightXDM's keyring PAM setup)
   --picture <tux|arch> with --password-login or --login-mode preset-user, TTY1 shows Tux or the Arch Linux logo and
-                    asks only for your password
+                    asks only for your password (a first install without a login option does so with arch)
   --disk-password <on|off> reuse the LUKS disk passphrase to open the desktop and unlock its keyring on TTY1
                     (requires preset-user mode, matching disk and account passwords, and a booted system;
                     standalone with optional --dry-run and --non-interactive, or combined with install / --install-session)
@@ -1447,6 +1456,9 @@ print_install_summary() {
     [[ $no_keyring -eq 0 ]] || unlock_summary="lightXDM keyring unlock is off"
     unlock_summary+="; TTY1 requires a password"
     [[ -z "$picture" ]] || unlock_summary+=", but not your user name"
+  elif [[ "$tty1_plan" == picture ]]; then
+    unlock_summary+=$'\n'"- TTY1 shows the Arch Linux logo and asks only for the password of $real_user; other accounts log in on Ctrl+Alt+F2"
+    unlock_summary+=$'\n'"- To ask for a user name on TTY1 again: $(script_cmd enable-autologin.sh) --disable"
   elif [[ $autologin_active -eq 1 ]]; then
     unlock_summary="The keyring lines are set, but TTY1 autologin cannot unlock the keyring"
   fi
@@ -1652,6 +1664,10 @@ note_unasked_changes() {
   local SAVED_CHOICES_DE="" SAVED_CHOICES_NO_PACKAGES="" SAVED_CHOICES_PACKAGES="" SAVED_CHOICES_KEYRING="" SAVED_CHOICES_NO_KEYRING=""
   # An update repeats the saved choices and leaves an enabled display manager alone.
   [[ "${UPDATE_RUN:-0}" != 1 ]] || return 0
+  if [[ "$tty1_plan" == own ]]; then
+    tty1_reason="${tty1_reason//$'\n'/ }"
+    log "Note: This install leaves the login on TTY1 as it is (${tty1_reason#*: }). For the Arch Linux logo and a login that asks only for your password, run afterwards: $(script_cmd enable-autologin.sh) --preset-user $real_user"
+  fi
   # Both are refused beside --no-keyring.
   [[ -z "$keyring" || -n "$session_keyring" ]] || with=", and leave out --keyring $keyring"
   [[ "$setup_gpg" != auto ]] || with+=", and write --setup-gpg gnome or --setup-gpg kwallet instead of --setup-gpg auto"
@@ -1789,6 +1805,15 @@ apply_install() {
     install_step="disable_display_managers"
     disable_display_managers
     completed_steps+=("$install_step")
+    if [[ "$tty1_plan" == picture ]]; then
+      install_step="show_login_picture"
+      if _login_mode_sudo_script "$SCRIPT_DIR/enable-autologin.sh" --preset-user "$real_user" --picture arch; then
+        completed_steps+=("$install_step")
+      else
+        tty1_plan=""
+        log "WARNING: The Arch Linux logo could not be set up on TTY1 (the reason stands above). TTY1 keeps asking for a user name and a password. To try again, run: $(script_cmd enable-autologin.sh) --preset-user $real_user"
+      fi
+    fi
     if [[ "$install_login" == --autologin ]]; then
       install_step="enable_autologin"
       enable_autologin "$real_user"
@@ -2630,10 +2655,11 @@ install_main() {
     setup_shell="$(missing_hook_option)"
     setup_shell="${setup_shell##* }"
   fi
-  local found_de=""
-  # With --picture this command sets up the preset-user mode itself.
+  local found_de="" tty1_plan="" tty1_reason=""
+  plan_tty1_login
+  # This command sets up the preset-user mode itself.
   local dp_preset_arg=()
-  [[ "$install_login" != --password-login || -z "$picture" ]] || dp_preset_arg=(--will-be-preset)
+  [[ ( "$install_login" != --password-login || -z "$picture" ) && "$tty1_plan" != picture ]] || dp_preset_arg=(--will-be-preset)
   if [[ $dry_run -eq 1 ]]; then
     [[ $de_specified -eq 1 ]] || resolve_install_desktop
     if [[ $pam_only -eq 1 ]]; then
@@ -2728,7 +2754,11 @@ install_main() {
       return
     fi
   fi
+  ask_tty1_login
+  local first_claim=$claim_pending
   claim_install_owner || return 1
+  # Another account, or another run of this one, may have set the computer up meanwhile.
+  [[ $shared_login -eq 1 && ( $first_claim -eq 0 || $claim_owner -eq 1 ) ]] || tty1_plan=""
   if [[ $shared_login -eq 0 && ( $pam_only -eq 1 || -n "$install_login" || -n "$disk_password" ) ]]; then
     log "$OWNER_NOTE The requested login change requires the machine login owner."
     return 1

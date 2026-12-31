@@ -54,7 +54,7 @@ Solid blue boxes show the existing login path. Dashed orange boxes show what lig
 
 ### Before the shell starts
 
-On TTY1, systemd starts `agetty` through `getty@tty1.service`. In the default mode, `agetty` collects the user name and passes it to `login`, which prompts for the password. The rules in `/etc/pam.d/login` and the files it includes govern authentication, account checks and opening the session. [6, 7, 16, 17]
+On TTY1, systemd starts `agetty` through `getty@tty1.service`. In plain password mode, `agetty` collects the user name and passes it to `login`, which prompts for the password. The rules in `/etc/pam.d/login` and the files it includes govern authentication, account checks and opening the session. [6, 7, 16, 17]
 
 Together, `pam_systemd` and logind provide a session identifier and a runtime directory, `XDG_RUNTIME_DIR`. The desktop has yet to start. The system can record a text session of type `tty` even if you spend the next hour in a graphical application. [5]
 
@@ -100,7 +100,7 @@ Autologin supplies no password. The keyring can prompt later. An encrypted home 
 
 ## Login modes and the picture on TTY1
 
-The default prompt asks for a user name and password. Keyring unlock is optional. A preset user saves typing the name. Autologin skips both prompts. Both alternatives write their command to the same `getty@tty1` drop-in (`lightxdm-autologin.conf`) and add `10-lightxdm-prompt.conf` so TTY1 starts immediately under `Type=simple` instead of waiting for `Type=idle`. For a preset user, `agetty --skip-login` passes the name to the login program, which still asks for the password. For autologin, `agetty --autologin` requests a login that skips authentication. Switching with `--login-mode autologin` also removes lightXDM's keyring rules. The standalone `lightxdm-autologin` leaves PAM alone. [6, 17]
+A first install sets up a preset user, so TTY1 asks only for the password. The plain prompt asks for a user name and password. Autologin skips both. Keyring unlock is optional. A preset user and autologin write their command to the same `getty@tty1` drop-in (`lightxdm-autologin.conf`) and add `10-lightxdm-prompt.conf` so TTY1 starts immediately under `Type=simple` instead of waiting for `Type=idle`. For a preset user, `agetty --skip-login` passes the name to the login program, which still asks for the password. For autologin, `agetty --autologin` requests a login that skips authentication. Switching with `--login-mode autologin` also removes lightXDM's keyring rules. The standalone `lightxdm-autologin` leaves PAM alone. [6, 17]
 
 For a preset user, `/etc/lightxdm/tty1-login` draws Tux or the Arch Linux logo with console characters. On a suitable framebuffer it draws a smoother copy over them in the background and keeps it for later prompts. A small screen can get text alone. A local `/etc/lightxdm/tty1.issue` takes precedence. The script ends with `exec /usr/bin/login "$@"`. The program that draws the picture never asks for a password. The [TTY1 guide](startx-autologin.md) describes the choices.
 
@@ -172,7 +172,7 @@ The QEMU test types credentials on TTY1 in a booted guest. It checks the active 
 
 The [VM comparison](measurements/README.md) covers a TTY1 login with manual `startx`, lightXDM, Ly and SDDM. It measures memory and process counts after 60 seconds at the prompt and 60 seconds after Xfce is ready. The clock stops when the Xfce windows are visible and sampled pixels match a reference picture. Each figure below is the median of ten logins.
 
-From the password to the desktop, SDDM needed 1.37 seconds, lightXDM 2.04 and Ly 2.06. SDDM is ahead mainly because its X server already runs for the greeter. The other two start X after the password, which takes half a second. Xfce itself also came up 0.22 seconds sooner under SDDM. The cause was not examined. Between lightXDM and Ly the ten logins show no clear difference. lightXDM's lines in the login file and its `~/.xinitrc` took 0.02 seconds. The clock starts at the Enter after the password. It leaves out the user name, which lightXDM's default prompt asks for and Ly and SDDM remember.
+From the password to the desktop, SDDM needed 1.37 seconds, lightXDM 2.04 and Ly 2.06. SDDM is ahead mainly because its X server already runs for the greeter. The other two start X after the password, which takes half a second. Xfce itself also came up 0.22 seconds sooner under SDDM. The cause was not examined. Between lightXDM and Ly the ten logins show no clear difference. lightXDM's lines in the login file and its `~/.xinitrc` took 0.02 seconds. The clock starts at the Enter after the password. It leaves out the user name, which the measured lightXDM login asks for and Ly and SDDM remember. The preset user of a first install does not ask for it either.
 
 At the login prompt, 303 MiB of memory were in use with lightXDM and with plain TTY1, 308 with Ly and 472 with SDDM. SDDM's greeter ends at login. On the idle desktop the four medians lie between 526 and 533 MiB, with SDDM 5 MiB above lightXDM. So lightXDM saves memory while the computer waits for a login. It hardly saves any afterwards, and it is not the fastest way to the desktop. These figures come from one virtual machine with a software-drawn display. Other hardware and desktops will give others.
 

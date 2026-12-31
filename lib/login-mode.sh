@@ -605,17 +605,70 @@ ask_tty1_picture() {
   done
 }
 
+# Print why TTY1 does not ask for a user name and a password with systemd's usual command, or nothing if it does. A file
+# that systemd has not read yet counts as well, because the next reload brings it in.
+unusual_tty1_login() {
+  # shellcheck disable=SC2016  # Expand the argument in the child shell.
+  env OVERRIDE_DIR="$AUTOLOGIN_DROPIN_DIR" LOGIN_FILE="$LOGIN_FILE" bash -c '
+    source "$1/enable-autologin.sh"
+    verify_tty1_login || exit
+    # Without a running systemd it has read the files on the disk already.
+    system_is_offline ||
+      [[ "$(systemctl show --property=NeedDaemonReload getty@tty1.service 2>/dev/null)" != NeedDaemonReload=yes ]] ||
+      SYSTEMD_RUN_DIR=/nonexistent verify_tty1_login
+  ' bash "$SCRIPT_DIR" 2>&1 || true
+}
+
+# Set install_main's tty1_plan for a command that names no login. A computer that this run sets up gets the picture, or
+# keeps a login that is not the usual one (own, with the reason in tty1_reason). One that is set up already is asked
+# (ask). Empty leaves TTY1 as it is.
+# shellcheck disable=SC2034,SC2154  # install_main's locals
+plan_tty1_login() {
+  tty1_plan=""
+  [[ -z "$install_login" && $pam_only -eq 0 && "${UPDATE_RUN:-0}" != 1 && $((shared_login + claim_pending)) -gt 0 ]] || return 0
+  tty1_reason="$(unusual_tty1_login)"
+  # The run that stopped had come this far.
+  [[ "$tty1_reason" != "Note: "*" asks only for the password of $real_user." ]] || return 0
+  if [[ $claim_owner -eq 1 || $claim_pending -eq 1 ]] || first_install_stopped; then
+    tty1_plan=picture
+    [[ -z "$tty1_reason" ]] || tty1_plan=own
+  elif [[ -z "$tty1_reason" ]]; then
+    tty1_plan=ask
+  fi
+}
+
+# Ask the owner of a finished setup whether TTY1 shows the picture. Without a terminal, or without an answer, it stays.
+# shellcheck disable=SC2154  # install_main's locals
+ask_tty1_login() {
+  local reply=""
+  [[ "$tty1_plan" == ask ]] || return 0
+  tty1_plan=""
+  [[ $non_interactive -eq 0 && -t 0 && -t 2 ]] || return 0
+  while true; do
+    IFS= read -r -p "TTY1 asks for a user name and a password. Show the Arch Linux logo there and ask only for the password of $real_user? Other accounts then log in on Ctrl+Alt+F2. [Y/n]: " reply || { echo >&2; return 0; }
+    case "$reply" in
+      "" | y | Y | yes | YES) tty1_plan=picture; return 0 ;;
+      n | N | no | NO) return 0 ;;
+      *) printf 'Please enter y or n.\n' >&2 ;;
+    esac
+  done
+}
+
+preview_preset_user() {
+  local user="$1" picture="$2" issue="${MACHINE_OWNER_FILE%/*}/tty1.issue" start="${MACHINE_OWNER_FILE%/*}/tty1-login"
+  printf 'TTY1 login: ask only for the password of %s, picture %s (%s)\n' "$user" "$picture" "$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf"
+  preview_autologin_dropins "the preset user"
+  [[ ! -e "$issue" ]] || printf 'TTY1 picture: keep %s if you edited it\n' "$issue"
+  [[ ! -e "$start" ]] || printf 'TTY1 start script: replace %s (saved as %s.lightxdm-edited if you edited it)\n' "$start" "$start"
+}
+
 # Remove managed autologin, or preset the user name under picture $6, and verify the loaded getty before changing keyring PAM.
 configure_password_login() {
   local LC_ALL=C target_de="$1" real_user="$2" keyring="$3" no_keyring="$4" preview="$5" picture="${6:-}"
   if [[ $preview -eq 1 ]]; then
     check_password_login_paths "$target_de" "$no_keyring" 0 || return 1
     if [[ -n "$picture" ]]; then
-      printf 'TTY1 login: ask only for the password of %s, picture %s (%s)\n' "$real_user" "$picture" "$AUTOLOGIN_DROPIN_DIR/lightxdm-autologin.conf"
-      preview_autologin_dropins "the preset user"
-      [[ ! -e "${MACHINE_OWNER_FILE%/*}/tty1.issue" ]] || printf 'TTY1 picture: keep %s if you edited it\n' "${MACHINE_OWNER_FILE%/*}/tty1.issue"
-      local start="${MACHINE_OWNER_FILE%/*}/tty1-login"
-      [[ ! -e "$start" ]] || printf 'TTY1 start script: replace %s (saved as %s.lightxdm-edited if you edited it)\n' "$start" "$start"
+      preview_preset_user "$real_user" "$picture"
     else
       preview_password_getty
       preview_tty1_picture "$AUTOLOGIN_DROPIN_DIR"

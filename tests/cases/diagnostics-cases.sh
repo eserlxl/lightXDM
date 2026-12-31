@@ -175,7 +175,7 @@ PY
   js_rc=0
   js_out="$(run_status_own "$owner_sway_home" "$etc_dir/pam.d/login" "$etc_dir/lightxdm/pam-keyring" --status --json 2>"$err_file")" || js_rc=$?
   if [[ $txt_rc -ne 0 || $js_rc -ne 0 || -s "$sudo_log" || -s "$err_file" ||
-    "$txt_out" != *$'\n'"Reproduce with: bash install.sh --de sway --no-packages --keyring gnome"$'\n'* ]] ||
+    "$txt_out" != *$'\n'"Reproduce with: bash install.sh --de sway --no-packages --keyring gnome --password-login"$'\n'* ]] ||
     ! JSON_OUT="$js_out" EXPECTED_FILE="$owner_sway_home/.local/state/lightxdm/install-choices" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
 d = json.loads(os.environ["JSON_OUT"])
@@ -189,7 +189,7 @@ assert d["install_choices"] == {
     "state": "readable",
     "de": "sway",
     "no_packages": True,
-    "reproduce_args": ["--de", "sway", "--no-packages", "--keyring", "gnome"],
+    "reproduce_args": ["--de", "sway", "--no-packages", "--keyring", "gnome", "--password-login"],
     "pending": None,
 }, d["install_choices"]
 PY
@@ -204,7 +204,7 @@ PY
   js_rc=0
   js_out="$(run_status_own "$owner_gnome_home" "$etc_dir/pam.d/login" "$etc_dir/lightxdm/pam-keyring" --status --json 2>"$err_file")" || js_rc=$?
   if [[ $txt_rc -ne 0 || $js_rc -ne 0 || -s "$sudo_log" || -s "$err_file" ||
-    "$txt_out" != *$'\n'"Reproduce with: bash install.sh --de gnome --no-packages"$'\n'* ]] ||
+    "$txt_out" != *$'\n'"Reproduce with: bash install.sh --de gnome --no-packages --password-login"$'\n'* ]] ||
     ! JSON_OUT="$js_out" EXPECTED_FILE="$owner_gnome_home/.local/state/lightxdm/install-choices" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
 d = json.loads(os.environ["JSON_OUT"])
@@ -213,7 +213,7 @@ assert d["install_choices"] == {
     "state": "readable",
     "de": "gnome",
     "no_packages": True,
-    "reproduce_args": ["--de", "gnome", "--no-packages"],
+    "reproduce_args": ["--de", "gnome", "--no-packages", "--password-login"],
     "pending": None,
 }, d["install_choices"]
 PY
@@ -1135,14 +1135,14 @@ EOF
   doc_out="$(run_sd --doctor 2>&1)" || doc_rc=$?
   if [[ $rc -ne 0 || $jrc -ne 0 || $doc_rc -ne 0 || -s "$sudo_log" || -s "$err_file" ||
     "$txt" != *"Auto-start delay: 5 s ($delay_file)"* ||
-    "$txt" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages --no-keyring --autostart-delay 5"$'\n'* ||
+    "$txt" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages --no-keyring --password-login --autostart-delay 5"$'\n'* ||
     "$doc_out" == *"Auto-start delay:"* || "$doc_out" != *"Doctor: PASS"* ]] ||
     ! JSON_OUT="$js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
 d = json.loads(os.environ["JSON_OUT"])
 assert d["tty1"]["autostart_delay_seconds"] == 5, d["tty1"]
 assert d["install_choices"]["reproduce_args"] == [
-    "--de", "i3", "--no-packages", "--no-keyring", "--autostart-delay", "5",
+    "--de", "i3", "--no-packages", "--no-keyring", "--password-login", "--autostart-delay", "5",
 ], d["install_choices"]
 PY
   then
@@ -1160,14 +1160,14 @@ PY
     txt="$(run_sd --status 2>&1)" || rc=$?
     js="$(run_sd --status --json 2>"$err_file")" || jrc=$?
     if [[ $rc -ne 0 || $jrc -ne 0 || -s "$err_file" ||
-      "$txt" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages --no-keyring --autostart-delay $want_n"$'\n'* ]] ||
+      "$txt" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages --no-keyring --password-login --autostart-delay $want_n"$'\n'* ]] ||
       ! JSON_OUT="$js" WANT_N="$want_n" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
 d = json.loads(os.environ["JSON_OUT"])
 n = os.environ["WANT_N"]
 assert d["tty1"]["autostart_delay_seconds"] == int(n), d["tty1"]
 assert d["install_choices"]["reproduce_args"] == [
-    "--de", "i3", "--no-packages", "--no-keyring", "--autostart-delay", n,
+    "--de", "i3", "--no-packages", "--no-keyring", "--password-login", "--autostart-delay", n,
 ], d["install_choices"]
 PY
     then
@@ -1183,12 +1183,12 @@ PY
   js="$(run_sd --status --json 2>"$err_file")" || jrc=$?
   if [[ $rc -ne 0 || $jrc -ne 0 || -s "$err_file" || -e "$delay_file" ||
     "$txt" == *"Auto-start delay:"* ||
-    "$txt" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages --no-keyring"$'\n'* ]] ||
+    "$txt" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages --no-keyring --password-login"$'\n'* ]] ||
     ! JSON_OUT="$js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
 d = json.loads(os.environ["JSON_OUT"])
 assert d["tty1"]["autostart_delay_seconds"] is None, d["tty1"]
-assert d["install_choices"]["reproduce_args"] == ["--de", "i3", "--no-packages", "--no-keyring"], d["install_choices"]
+assert d["install_choices"]["reproduce_args"] == ["--de", "i3", "--no-packages", "--no-keyring", "--password-login"], d["install_choices"]
 PY
   then
     echo "after off failed (rc=$rc/$jrc): txt=$txt json=$js"
@@ -1215,14 +1215,14 @@ PY
     doc_out="$(run_sd --doctor 2>&1)" || doc_rc=$?
     if [[ $rc -ne 0 || $jrc -ne 0 || $doc_rc -ne 0 || -s "$err_file" ||
       "$txt" != *"Auto-start delay: ignored"* ||
-      "$txt" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages --no-keyring"$'\n'* ||
+      "$txt" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages --no-keyring --password-login"$'\n'* ||
       "$txt" == *"--autostart-delay"* ||
       "$doc_out" != *"Auto-start delay: WARN"* ]] ||
       ! JSON_OUT="$js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
 d = json.loads(os.environ["JSON_OUT"])
 assert d["tty1"]["autostart_delay_seconds"] is None, d["tty1"]
-assert d["install_choices"]["reproduce_args"] == ["--de", "i3", "--no-packages", "--no-keyring"], d["install_choices"]
+assert d["install_choices"]["reproduce_args"] == ["--de", "i3", "--no-packages", "--no-keyring", "--password-login"], d["install_choices"]
 PY
     then
       echo "invalid $bad_kind failed (rc=$rc/$jrc/$doc_rc): txt=$txt json=$js doc=$doc_out"
@@ -1240,13 +1240,13 @@ PY
   js="$(run_sd --status --json 2>"$err_file")" || jrc=$?
   if [[ $rc -ne 0 || $jrc -ne 0 || -s "$err_file" ||
     "$txt" != *"Auto-start delay: unknown"* ||
-    "$txt" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages --no-keyring"$'\n'* ||
+    "$txt" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages --no-keyring --password-login"$'\n'* ||
     "$txt" == *"--autostart-delay"* ]] ||
     ! JSON_OUT="$js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
 d = json.loads(os.environ["JSON_OUT"])
 assert d["tty1"]["autostart_delay_seconds"] is None, d["tty1"]
-assert d["install_choices"]["reproduce_args"] == ["--de", "i3", "--no-packages", "--no-keyring"], d["install_choices"]
+assert d["install_choices"]["reproduce_args"] == ["--de", "i3", "--no-packages", "--no-keyring", "--password-login"], d["install_choices"]
 PY
   then
     echo "symlinked parent failed (rc=$rc/$jrc): txt=$txt json=$js"
@@ -1263,12 +1263,12 @@ PY
   txt="$(SD_SHELL=/usr/bin/zsh run_sd --status 2>&1)" || rc=$?
   js="$(SD_SHELL=/usr/bin/zsh run_sd --status --json 2>"$err_file")" || jrc=$?
   if [[ $rc -ne 0 || $jrc -ne 0 || -s "$err_file" ||
-    "$txt" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages --no-keyring --setup-shell zsh --setup-gpg gnome --gpg-ssh --autostart-delay 5"$'\n'* ]] ||
+    "$txt" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages --no-keyring --password-login --setup-shell zsh --setup-gpg gnome --gpg-ssh --autostart-delay 5"$'\n'* ]] ||
     ! JSON_OUT="$js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
 d = json.loads(os.environ["JSON_OUT"])
 assert d["install_choices"]["reproduce_args"] == [
-    "--de", "i3", "--no-packages", "--no-keyring",
+    "--de", "i3", "--no-packages", "--no-keyring", "--password-login",
     "--setup-shell", "zsh", "--setup-gpg", "gnome", "--gpg-ssh",
     "--autostart-delay", "5",
 ], d["install_choices"]
@@ -1407,14 +1407,14 @@ EOF
   doc_out="$(run_sjr --doctor 2>&1)" || doc_rc=$?
   if [[ $rc -ne 0 || $jrc -ne 0 || $doc_rc -ne 0 || -s "$sudo_log" || -s "$err_file" ||
     "$txt" != *"Session journal: enabled ($journal_file exists)"* ||
-    "$txt" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages --no-keyring --session-journal on"$'\n'* ||
+    "$txt" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages --no-keyring --password-login --session-journal on"$'\n'* ||
     "$doc_out" != *"Doctor: PASS"* ]] ||
     ! JSON_OUT="$js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
 d = json.loads(os.environ["JSON_OUT"])
 assert d["tty1"]["session_journal"] is True, d["tty1"]
 assert d["install_choices"]["reproduce_args"] == [
-    "--de", "i3", "--no-packages", "--no-keyring", "--session-journal", "on",
+    "--de", "i3", "--no-packages", "--no-keyring", "--password-login", "--session-journal", "on",
 ], d["install_choices"]
 PY
   then
@@ -1429,13 +1429,13 @@ PY
   js="$(run_sjr --status --json 2>"$err_file")" || jrc=$?
   if [[ $rc -ne 0 || $jrc -ne 0 || -s "$err_file" || -e "$journal_file" ||
     "$txt" != *"Session journal: disabled"* ||
-    "$txt" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages --no-keyring"$'\n'* ||
+    "$txt" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages --no-keyring --password-login"$'\n'* ||
     "$txt" == *"--session-journal"* ]] ||
     ! JSON_OUT="$js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
 d = json.loads(os.environ["JSON_OUT"])
 assert d["tty1"]["session_journal"] is False, d["tty1"]
-assert d["install_choices"]["reproduce_args"] == ["--de", "i3", "--no-packages", "--no-keyring"], d["install_choices"]
+assert d["install_choices"]["reproduce_args"] == ["--de", "i3", "--no-packages", "--no-keyring", "--password-login"], d["install_choices"]
 PY
   then
     echo "after off failed (rc=$rc/$jrc): txt=$txt json=$js"
@@ -1454,7 +1454,7 @@ PY
 import json, os
 d = json.loads(os.environ["JSON_OUT"])
 assert d["tty1"]["session_journal"] is False, d["tty1"]
-assert d["install_choices"]["reproduce_args"] == ["--de", "i3", "--no-packages", "--no-keyring"], d["install_choices"]
+assert d["install_choices"]["reproduce_args"] == ["--de", "i3", "--no-packages", "--no-keyring", "--password-login"], d["install_choices"]
 PY
   then
     echo "dangling symlink failed (rc=$rc/$jrc): txt=$txt json=$js"
@@ -1474,7 +1474,7 @@ PY
 import json, os
 d = json.loads(os.environ["JSON_OUT"])
 assert d["tty1"]["session_journal"] is None, d["tty1"]
-assert d["install_choices"]["reproduce_args"] == ["--de", "i3", "--no-packages", "--no-keyring"], d["install_choices"]
+assert d["install_choices"]["reproduce_args"] == ["--de", "i3", "--no-packages", "--no-keyring", "--password-login"], d["install_choices"]
 PY
   then
     echo "symlinked parent failed (rc=$rc/$jrc): txt=$txt json=$js"
@@ -1492,12 +1492,12 @@ PY
   txt="$(SJR_SHELL=/usr/bin/zsh run_sjr --status 2>&1)" || rc=$?
   js="$(SJR_SHELL=/usr/bin/zsh run_sjr --status --json 2>"$err_file")" || jrc=$?
   if [[ $rc -ne 0 || $jrc -ne 0 || -s "$err_file" ||
-    "$txt" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages --no-keyring --setup-shell zsh --setup-gpg gnome --gpg-ssh --autostart-delay 5 --session-journal on"$'\n'* ]] ||
+    "$txt" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages --no-keyring --password-login --setup-shell zsh --setup-gpg gnome --gpg-ssh --autostart-delay 5 --session-journal on"$'\n'* ]] ||
     ! JSON_OUT="$js" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
 d = json.loads(os.environ["JSON_OUT"])
 assert d["install_choices"]["reproduce_args"] == [
-    "--de", "i3", "--no-packages", "--no-keyring",
+    "--de", "i3", "--no-packages", "--no-keyring", "--password-login",
     "--setup-shell", "zsh", "--setup-gpg", "gnome", "--gpg-ssh",
     "--autostart-delay", "5", "--session-journal", "on",
 ], d["install_choices"]

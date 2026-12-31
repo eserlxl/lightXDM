@@ -225,27 +225,27 @@ run_guided_wizard() {
     while true; do
       printf '\nStep 2 — Login and keyring unlock for %s:\n' "$chosen_entry"
       if [[ -n "$dm_autologin_dm" ]]; then
-        printf 'Note: %s currently logs %s in without a password; pick 4 to keep that on TTY1 (the keyring will not unlock by itself), or keep 1 for password login.\n' \
+        printf 'Note: %s currently logs %s in without a password; pick 6 to keep that on TTY1 (the keyring will not unlock by itself), or keep 1 for password login.\n' \
           "$dm_autologin_dm" "$DESKTOP_USER"
       fi
-      printf '  1) Password login at TTY1 + GNOME Keyring auto-unlock (default)\n'
-      printf '  2) Password login at TTY1 + KWallet auto-unlock (--keyring kwallet)\n'
-      printf '  3) Password login at TTY1 without keyring PAM setup (--no-keyring)\n'
-      printf '  4) Passwordless TTY1 autologin (--no-keyring --autologin; keyring cannot auto-unlock)%s\n' "$dm_autologin_suffix"
-      printf '  5) As 1, but TTY1 asks only for your password, under the Arch Linux logo (--picture arch)\n'
-      printf '  6) As 1, but TTY1 asks only for your password, under a picture of Tux (--picture tux)\n'
+      printf '  1) TTY1 shows the Arch Linux logo and asks only for your password + GNOME Keyring auto-unlock (default)\n'
+      printf '  2) As 1, but with a picture of Tux (--picture tux)\n'
+      printf '  3) TTY1 asks for user name and password + GNOME Keyring auto-unlock\n'
+      printf '  4) As 3, but with KWallet auto-unlock (--keyring kwallet)\n'
+      printf '  5) As 3, but without keyring PAM setup (--no-keyring)\n'
+      printf '  6) Passwordless TTY1 autologin (--no-keyring --autologin; keyring cannot auto-unlock)%s\n' "$dm_autologin_suffix"
       printf 'Choice [1-6, default 1, q to quit]: '
       if ! IFS= read -r reply; then
         log "Input closed (EOF) during guided setup; no changes were made."
         return 1
       fi
       case "$reply" in
-        "" | 1) break ;;
-        2) chosen_keyring="kwallet"; break ;;
-        3) chosen_no_keyring=1; break ;;
-        4) chosen_no_keyring=1; chosen_login=--autologin; break ;;
-        5) chosen_picture=arch; break ;;
-        6) chosen_picture=tux; break ;;
+        "" | 1) chosen_picture=arch; break ;;
+        2) chosen_picture=tux; break ;;
+        3) break ;;
+        4) chosen_keyring="kwallet"; break ;;
+        5) chosen_no_keyring=1; break ;;
+        6) chosen_no_keyring=1; chosen_login=--autologin; break ;;
         q | Q | quit | QUIT)
           log "Cancelled by user; no changes were made."
           return 0
@@ -260,25 +260,25 @@ run_guided_wizard() {
     while true; do
       printf '\nStep 2 — Login and keyring unlock for %s:\n' "$chosen_de"
       if [[ -n "$dm_autologin_dm" ]]; then
-        printf 'Note: %s currently logs %s in without a password; pick 3 to keep that on TTY1 (the keyring will not unlock by itself), or keep 1 for password login.\n' \
+        printf 'Note: %s currently logs %s in without a password; pick 5 to keep that on TTY1 (the keyring will not unlock by itself), or keep 1 for password login.\n' \
           "$dm_autologin_dm" "$DESKTOP_USER"
       fi
-      printf '  1) Password login at TTY1 + %s auto-unlock (recommended)\n' "$unlock_label"
-      printf '  2) Password login at TTY1 without keyring PAM setup (--no-keyring)\n'
-      printf '  3) Passwordless TTY1 autologin (--no-keyring --autologin; keyring cannot auto-unlock)%s\n' "$dm_autologin_suffix"
-      printf '  4) As 1, but TTY1 asks only for your password, under the Arch Linux logo (--picture arch)\n'
-      printf '  5) As 1, but TTY1 asks only for your password, under a picture of Tux (--picture tux)\n'
+      printf '  1) TTY1 shows the Arch Linux logo and asks only for your password + %s auto-unlock (recommended)\n' "$unlock_label"
+      printf '  2) As 1, but with a picture of Tux (--picture tux)\n'
+      printf '  3) TTY1 asks for user name and password + %s auto-unlock\n' "$unlock_label"
+      printf '  4) As 3, but without keyring PAM setup (--no-keyring)\n'
+      printf '  5) Passwordless TTY1 autologin (--no-keyring --autologin; keyring cannot auto-unlock)%s\n' "$dm_autologin_suffix"
       printf 'Choice [1-5, default 1, q to quit]: '
       if ! IFS= read -r reply; then
         log "Input closed (EOF) during guided setup; no changes were made."
         return 1
       fi
       case "$reply" in
-        "" | 1) break ;;
-        2) chosen_no_keyring=1; break ;;
-        3) chosen_no_keyring=1; chosen_login=--autologin; break ;;
-        4) chosen_picture=arch; break ;;
-        5) chosen_picture=tux; break ;;
+        "" | 1) chosen_picture=arch; break ;;
+        2) chosen_picture=tux; break ;;
+        3) break ;;
+        4) chosen_no_keyring=1; break ;;
+        5) chosen_no_keyring=1; chosen_login=--autologin; break ;;
         q | Q | quit | QUIT)
           log "Cancelled by user; no changes were made."
           return 0

@@ -1481,6 +1481,16 @@ dp_env_args() {
     "PACMAN_DB_DIR=$root/pacdb"
 }
 
+# Helper repo copy $1 where install.sh runs as the normal user while enable-autologin.sh
+# bypasses only its root EUID gate under the sudo stand-in.
+dp_sim_install() {
+  rm -rf -- "$1"
+  mkdir -p "$1"
+  ln -s "$REPO_ROOT"/{install.sh,uninstall.sh,lib,dotfiles,initcpio,pam,polkit} "$1/"
+  # shellcheck disable=SC2016
+  sed -e 's/\$EUID -ne 0/0 -ne 0/g' "$REPO_ROOT/enable-autologin.sh" >"$1/enable-autologin.sh"
+}
+
 # ===========================================================================
 # 9. Every refusal of --disk-password on (and root/option guards)
 # ===========================================================================
@@ -1814,6 +1824,38 @@ else
 fi
 rm -rf "$TMP_DIR/dp_on_off"
 
+# A first install that names no login sets the preset-user mode up itself, which --disk-password on needs.
+dp_first_install_case() (
+  local root="$TMP_DIR/dp_first" out="" rc=0 way=""
+  local -a base_env=()
+  dp_build_env "$root" systemd
+  mapfile -d '' -t base_env < <(dp_env_args "$root" 123456)
+  rm -- "$root/etc/lightxdm/tty1-login" "$root/etc/getty@tty1.service.d/"*.conf
+  dp_sim_install "$root/sim_inst"
+  # A setup that asks for a user name keeps doing so, so there the option has nothing to work with.
+  out="$(env "${base_env[@]}" bash "$root/sim_inst/install.sh" --de xfce --no-packages --disk-password on --dry-run 2>&1)" || rc=$?
+  [[ $rc -eq 1 && "$out" == *"--disk-password needs the preset-user mode for "* && "$out" != *"would turn on"* ]] ||
+    { echo "finished setup: rc=$rc out=$out"; return 1; }
+  rm -- "$root/etc/lightxdm/owner-uid"
+  for way in --dry-run --non-interactive; do
+    rc=0
+    out="$(env "${base_env[@]}" bash "$root/sim_inst/install.sh" --de xfce --no-packages --disk-password on "$way" 2>&1)" || rc=$?
+    [[ $rc -eq 0 ]] || { echo "$way: rc=$rc out=$out"; return 1; }
+    if [[ "$way" == --dry-run ]]; then
+      [[ "$out" == *"picture arch"*"Disk password: would turn on"* ]] || { echo "$way: out=$out"; return 1; }
+    elif ! dp_pam_cmd "$root/etc/pam.d/login" disk_password_is_on 1 || [[ ! -x "$root/etc/lightxdm/tty1-login" ]]; then
+      echo "$way: out=$out"
+      return 1
+    fi
+  done
+)
+if dp_first_out="$(dp_first_install_case 2>&1)"; then
+  pass "a first install.sh --disk-password on works without a login option, because that install shows the picture, and a later one does not"
+else
+  fail "a first install.sh --disk-password on: $dp_first_out"
+fi
+rm -rf "$TMP_DIR/dp_first"
+
 # ===========================================================================
 # 11. Every way that turns --disk-password off (+ previews, preset-user keeps it,
 #     full uninstall byte-for-byte with and without keyring lines)
@@ -1841,20 +1883,7 @@ dp_turnoff_ways_case() (
     dp_pam_cmd "$root/etc/pam.d/login" disk_password_is_on 1 || return 1
     [[ -f "$root/etc/initcpio/hooks/lightxdm" ]] || return 1
 
-    # Helper repo copy where install.sh runs as the normal user while enable-autologin.sh
-    # bypasses only its root EUID gate under the sudo stand-in.
-    local sim_inst="$root/sim_inst"
-    rm -rf -- "$sim_inst"
-    mkdir -p "$sim_inst"
-    ln -s "$REPO_ROOT/install.sh" "$sim_inst/install.sh"
-    ln -s "$REPO_ROOT/uninstall.sh" "$sim_inst/uninstall.sh"
-    ln -s "$REPO_ROOT/lib" "$sim_inst/lib"
-    ln -s "$REPO_ROOT/dotfiles" "$sim_inst/dotfiles"
-    ln -s "$REPO_ROOT/initcpio" "$sim_inst/initcpio"
-    ln -s "$REPO_ROOT/pam" "$sim_inst/pam"
-    ln -s "$REPO_ROOT/polkit" "$sim_inst/polkit"
-    # shellcheck disable=SC2016
-    sed -e 's/\$EUID -ne 0/0 -ne 0/g' "$REPO_ROOT/enable-autologin.sh" >"$sim_inst/enable-autologin.sh"
+    dp_sim_install "$root/sim_inst"
   }
 
   # (a) Repeating --login-mode preset-user --picture tux KEEPS disk-password ON!
@@ -2231,8 +2260,8 @@ dp_guided_update_case() (
   : >"$root/locale.conf"
   base_env+=("LOCALE_CONF=$root/locale.conf" "NVIDIA_DRM_MODESET=/nonexistent")
 
-  # (a) Eligible machine + preset-user (choice 4 in Step 2): default No (empty reply) omits --disk-password on.
-  out="$(printf '1\n4\n\n' | env "${base_env[@]}" bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || { echo "guided default-no failed: $out"; return 1; }
+  # (a) Eligible machine + preset-user (the default in Step 2): default No (empty reply) omits --disk-password on.
+  out="$(printf '1\n\n\n' | env "${base_env[@]}" bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || { echo "guided default-no failed: $out"; return 1; }
   if [[ "$out" != *"Reuse the disk passphrase"* || "$out" == *"Disk password: would turn on"* ]] ||
     grep -F -- "Equivalent command:" <<<"$out" | grep -Fq -- "--disk-password on"; then
     echo "guided default-no mismatch: out=$out"
@@ -2240,7 +2269,7 @@ dp_guided_update_case() (
   fi
 
   # (b) Eligible machine + preset-user + 'y' adds --disk-password on and previews it.
-  out="$(printf '1\n4\ny\n' | env "${base_env[@]}" bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || { echo "guided yes failed: $out"; return 1; }
+  out="$(printf '1\n1\ny\n' | env "${base_env[@]}" bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || { echo "guided yes failed: $out"; return 1; }
   if [[ "$out" != *"Reuse the disk passphrase"* || "$out" != *"Disk password: would turn on"* ]] ||
     ! grep -F -- "Equivalent command:" <<<"$out" | grep -Fq -- "--disk-password on"; then
     echo "guided yes mismatch: out=$out"
@@ -2248,14 +2277,14 @@ dp_guided_update_case() (
   fi
 
   # (c) Ineligible machine (/ not on crypt) + preset-user -> never asks the disk-password question.
-  out="$(printf '1\n4\n' | env "${base_env[@]}" DP_LSBLK_OUT=$'part /dev/sda2\ndisk /dev/sda' bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || { echo "guided ineligible failed: $out"; return 1; }
+  out="$(printf '1\n1\n' | env "${base_env[@]}" DP_LSBLK_OUT=$'part /dev/sda2\ndisk /dev/sda' bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || { echo "guided ineligible failed: $out"; return 1; }
   if [[ "$out" == *"Reuse the disk passphrase"* ]]; then
     echo "guided asked disk-password on non-crypt disk: out=$out"
     return 1
   fi
 
-  # (d) Eligible machine + plain password (choice 1) -> never asks the disk-password question.
-  out="$(printf '1\n1\n' | env "${base_env[@]}" bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || { echo "guided plain-pw failed: $out"; return 1; }
+  # (d) Eligible machine + user name and password (choice 3) -> never asks the disk-password question.
+  out="$(printf '1\n3\n' | env "${base_env[@]}" bash "$REPO_ROOT/install.sh" --guided --dry-run 2>&1)" || { echo "guided plain-pw failed: $out"; return 1; }
   if [[ "$out" == *"Reuse the disk passphrase"* ]]; then
     echo "guided asked disk-password in plain password mode: out=$out"
     return 1

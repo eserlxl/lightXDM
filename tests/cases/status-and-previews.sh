@@ -394,7 +394,7 @@ for status_pac_case in \
   done
   set -e
   if [[ -s "$status_sudo_log" ||
-    "$status_pac_out" != *$'\n'"Reproduce with: bash install.sh $status_pac_expected_str"$'\n'* ]]; then
+    "$status_pac_out" != *$'\n'"Reproduce with: bash install.sh $status_pac_expected_str --password-login"$'\n'* ]]; then
     status_cmd_report+=" [pacnew-merge $status_pac_name text: sudo=$(cat "$status_sudo_log"), out=$status_pac_out]"
   fi
   if [[ "$status_pac_replaced" == 1 ]]; then
@@ -408,7 +408,7 @@ for status_pac_case in \
   elif [[ "$status_pac_out" == *"PAM pacnew:"* ]]; then
     status_cmd_report+=" [pacnew-merge $status_pac_name unexpected PAM pacnew line: out=$status_pac_out]"
   fi
-  if ! JSON_OUT="$status_pac_json" EXPECTED_ARGS="$status_pac_expected_args" EXPECTED_REPLACED="$status_pac_replaced" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
+  if ! JSON_OUT="$status_pac_json" EXPECTED_ARGS="$status_pac_expected_args --password-login" EXPECTED_REPLACED="$status_pac_replaced" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
 d = json.loads(os.environ["JSON_OUT"])
 expected = os.environ["EXPECTED_ARGS"].split()
@@ -580,8 +580,8 @@ cp "$status_cmd_dir/fresh_login" "$status_cmd_dir/active_login.lightxdm.bak"
 rm -f "$status_cmd_dir/active_login.pacnew"
 for status_skip_pac_case in \
   "uninstalled|$status_cmd_dir/fresh_home|$status_cmd_dir/pacnew_login|$status_cmd_dir/missing-pam-keyring|" \
-  "no-keyring|$status_cmd_dir/nokey_home|$status_cmd_dir/pacnew_login|$status_cmd_dir/missing-pam-keyring|--de xfce --no-packages --no-keyring" \
-  "healthy|$status_cmd_dir/active_home|$status_cmd_dir/active_login|$status_cmd_dir/state/pam-keyring|--de gnome --no-packages --session-journal on"; do
+  "no-keyring|$status_cmd_dir/nokey_home|$status_cmd_dir/pacnew_login|$status_cmd_dir/missing-pam-keyring|--de xfce --no-packages --no-keyring --password-login" \
+  "healthy|$status_cmd_dir/active_home|$status_cmd_dir/active_login|$status_cmd_dir/state/pam-keyring|--de gnome --no-packages --password-login --session-journal on"; do
   IFS='|' read -r status_skip_name status_skip_home status_skip_login status_skip_pam status_skip_repro <<<"$status_skip_pac_case"
   status_skip_out=""
   status_skip_json=""
@@ -1004,10 +1004,10 @@ mkdir -p "$status_cmd_dir/no_block_home/.local/state/lightxdm"
 printf '%s\n' 'de=i3' 'no_packages=1' >"$status_cmd_dir/no_block_home/.local/state/lightxdm/install-choices"
 
 for status_m_case in \
-  "no-block|$status_cmd_dir/no_block_home|/usr/bin/fish|$status_cmd_dir/active_login|$status_cmd_dir/state/pam-keyring|--de i3 --no-packages --setup-shell none|--de i3 --no-packages --setup-shell none" \
-  "gnome|$status_cmd_dir/managed_home|/usr/bin/zsh|$status_cmd_dir/active_login|$status_cmd_dir/state/pam-keyring|--de gnome --no-packages --setup-shell zsh --setup-gpg gnome|--de gnome --no-packages --setup-shell zsh --setup-gpg gnome" \
-  "kwallet-ssh|$status_cmd_dir/managed_ssh_home|/usr/bin/zsh|$status_cmd_dir/plasma_login|$status_cmd_dir/state/pam-keyring-kwallet|--de plasma --no-packages --setup-shell zsh --setup-gpg kwallet --gpg-ssh|--de plasma --no-packages --setup-shell zsh --setup-gpg kwallet --gpg-ssh" \
-  "fish-gnome|$status_cmd_dir/managed_fish_home|/usr/bin/fish|$status_cmd_dir/active_login|$status_cmd_dir/state/pam-keyring|--de i3 --no-packages --setup-shell fish --setup-gpg gnome|--de i3 --no-packages --setup-shell fish --setup-gpg gnome"; do
+  "no-block|$status_cmd_dir/no_block_home|/usr/bin/fish|$status_cmd_dir/active_login|$status_cmd_dir/state/pam-keyring|--de i3 --no-packages --password-login --setup-shell none|--de i3 --no-packages --password-login --setup-shell none" \
+  "gnome|$status_cmd_dir/managed_home|/usr/bin/zsh|$status_cmd_dir/active_login|$status_cmd_dir/state/pam-keyring|--de gnome --no-packages --password-login --setup-shell zsh --setup-gpg gnome|--de gnome --no-packages --password-login --setup-shell zsh --setup-gpg gnome" \
+  "kwallet-ssh|$status_cmd_dir/managed_ssh_home|/usr/bin/zsh|$status_cmd_dir/plasma_login|$status_cmd_dir/state/pam-keyring-kwallet|--de plasma --no-packages --password-login --setup-shell zsh --setup-gpg kwallet --gpg-ssh|--de plasma --no-packages --password-login --setup-shell zsh --setup-gpg kwallet --gpg-ssh" \
+  "fish-gnome|$status_cmd_dir/managed_fish_home|/usr/bin/fish|$status_cmd_dir/active_login|$status_cmd_dir/state/pam-keyring|--de i3 --no-packages --password-login --setup-shell fish --setup-gpg gnome|--de i3 --no-packages --password-login --setup-shell fish --setup-gpg gnome"; do
   IFS='|' read -r status_m_name status_m_home status_m_shell status_m_login status_m_pam status_m_expected_str status_m_expected_args <<<"$status_m_case"
   status_m_out=""
   status_m_json=""
@@ -1115,14 +1115,14 @@ for status_sj_case in \
   done
   set -e
   if [[ -s "$status_sudo_log" ||
-    "$status_sj_out" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages"$'\n'* ||
+    "$status_sj_out" != *$'\n'"Reproduce with: bash install.sh --de i3 --no-packages --password-login"$'\n'* ||
     "$status_sj_out" != *$'\n'"Session journal: enabled ($status_sj_home/.config/lightxdm/session-journal exists)"$'\n'* ]]; then
     status_cmd_report+=" [session-journal-reproduce $status_sj_name text: sudo=$(cat "$status_sudo_log"), out=$status_sj_out]"
   fi
   if ! JSON_OUT="$status_sj_json" PYTHONDONTWRITEBYTECODE=1 python3 -B - <<'PY'
 import json, os
 d = json.loads(os.environ["JSON_OUT"])
-assert d["install_choices"]["reproduce_args"] == ["--de", "i3", "--no-packages"], d["install_choices"]
+assert d["install_choices"]["reproduce_args"] == ["--de", "i3", "--no-packages", "--password-login"], d["install_choices"]
 assert d["tty1"]["session_journal"] is True, d["tty1"]
 PY
   then

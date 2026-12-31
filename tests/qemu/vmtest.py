@@ -79,8 +79,11 @@ LXQT_SEED = "[General]\nwindow_manager=openbox\n"
 # getty@tty1 is active during the whole session, because login runs inside that unit, and also before agetty runs
 # (Type=idle). Only agetty reads a typed user name.
 LOGIN_PROMPT = "pgrep -x -t tty1 agetty"
-# With a preset user agetty hands TTY1 over to login at once.
+# With a preset user agetty hands TTY1 over to login at once. login leaves the terminal when it starts the session, so one
+# that runs there waits for a password.
 PRESET_PROMPT = "pgrep -x -t tty1 login"
+# After a wrong password login asks for the user name too. /dev/vcs1 holds the text on the screen of TTY1.
+NAME_PROMPT = "tr -s ' ' < /dev/vcs1 | LC_ALL=C grep -aq ' login: $'"
 RECOVERY_PROBE = "lightxdm-recovery-probe: the session launcher failed on purpose"
 # The missing command makes --resume-autostart refuse this launcher on Wayland too, where a plain "exit 1" passes its
 # check. The shell's own error names the path but never holds the whole probe line.
@@ -362,7 +365,30 @@ def boot(port_lock, machine=None):
                                 env={**os.environ, "TMPDIR": RUN})
 
 
-def reboot_and_login(qmp, tag, *, autologin=False, preset=False):
+def type_login(qmp, tag, *, preset=False, other=False):
+    """Type USER's login at the prompt that waits on TTY1; return whether it was typed.
+
+    preset says that TTY1 asks only for the preset user's password, and other that USER is another account.
+    """
+    time.sleep(3)
+    if preset:
+        qmp.checked_cmd("screendump", filename=os.path.join(RUN, f"{tag}-prompt.png"), format="png")
+    if other:
+        qmp.type("\n")
+        if not poll_ssh(NAME_PROMPT, 30, interval=1):
+            check(f"{tag}: Enter brings the user name prompt", False, "no user name prompt on tty1 within 30s")
+            return False
+    if other or not preset:
+        qmp.type(USER + "\n")
+        time.sleep(3)
+    rc, start, _ = guest("date +%s", timeout=15)
+    qmp.login_start = int(start) if rc == 0 and start.strip().isdecimal() else None
+    qmp.type(PASSWORD + "\n")
+    log(f"{tag}: typed the TTY1 login")
+    return True
+
+
+def reboot_and_login(qmp, tag, *, autologin=False, preset=False, other=False):
     try:
         rc, out, err = ssh("cat /proc/sys/kernel/random/boot_id", timeout=15)
         old_id = out.strip()
@@ -416,17 +442,7 @@ def reboot_and_login(qmp, tag, *, autologin=False, preset=False):
         check(f"{tag}: TTY1 login is ready", False,
               f"no {'login' if preset else 'agetty'} waits on tty1 within {getty_timeout}s")
         return False
-    time.sleep(3)
-    if preset:
-        qmp.checked_cmd("screendump", filename=os.path.join(RUN, f"{tag}-prompt.png"), format="png")
-    else:
-        qmp.type(USER + "\n")
-        time.sleep(3)
-    rc, start, _ = guest("date +%s", timeout=15)
-    qmp.login_start = int(start) if rc == 0 and start.strip().isdecimal() else None
-    qmp.type(PASSWORD + "\n")
-    log(f"{tag}: typed the TTY1 login")
-    return True
+    return type_login(qmp, tag, preset=preset, other=other)
 
 
 def relogin(qmp, tag):
@@ -459,7 +475,7 @@ def relogin(qmp, tag):
     end = time.monotonic() + 120
     ok = False
     display_state = "unknown"
-    getty_state = "unknown"
+    login_state = "unknown"
     while time.monotonic() < end:
         try:
             display_state = "unknown (ssh timed out)"
@@ -468,11 +484,11 @@ def relogin(qmp, tag):
             remaining = end - time.monotonic()
             if remaining <= 0:
                 break
-            getty_state = "unknown (ssh timed out)"
-            getty_rc, _, err = ssh(LOGIN_PROMPT, timeout=min(15, remaining))
-            getty_state = ("waiting" if getty_rc == 0 else "not running" if getty_rc == 1 else
-                           f"unknown: {err.strip()} (rc={getty_rc})")
-            ok = rc == 1 and getty_rc == 0
+            login_state = "unknown (ssh timed out)"
+            login_rc, _, err = ssh(PRESET_PROMPT, timeout=min(15, remaining))
+            login_state = ("waiting" if login_rc == 0 else "not running" if login_rc == 1 else
+                           f"unknown: {err.strip()} (rc={login_rc})")
+            ok = rc == 1 and login_rc == 0
             if ok:
                 break
         except subprocess.TimeoutExpired:
@@ -484,17 +500,8 @@ def relogin(qmp, tag):
         log(f"{tag}: still running after logout: {left.strip() or 'nothing'}")
     except subprocess.TimeoutExpired:
         log(f"{tag}: still running after logout: unavailable (ssh timed out)")
-    check(name, ok, f"{display_server}: {display_state}; agetty on tty1: {getty_state}")
-    if not ok:
-        return False
-    time.sleep(3)
-    qmp.type(USER + "\n")
-    time.sleep(3)
-    rc, start, _ = guest("date +%s", timeout=15)
-    qmp.login_start = int(start) if rc == 0 and start.strip().isdecimal() else None
-    qmp.type(PASSWORD + "\n")
-    log(f"{tag}: typed the TTY1 login")
-    return True
+    check(name, ok, f"{display_server}: {display_state}; login on tty1: {login_state}")
+    return ok and type_login(qmp, tag, preset=True)
 
 
 def recovery_checks(qmp):
@@ -940,11 +947,30 @@ def install_as_user(args, log_name, timeout=1800):
     return rc == 0
 
 
+def preset_user_check(tag):
+    """Check that TTY1 asks only for USER's password; return whether it does."""
+    command = "lightxdm-autologin" if MODE == "package" else f"bash /home/{USER}/lightXDM/enable-autologin.sh"
+    rc, out, err = ssh(f"{command} --status")
+    lines = out.splitlines()
+    # A warning, for example about a start script that is gone, stands below them.
+    preset = rc == 0 and len(lines) == 2 and lines[0] == "disabled" and lines[1].startswith(f"preset user {USER} (")
+    check(f"{tag}: enable-autologin.sh --status names {USER}", preset, (out + err).strip())
+    return preset
+
+
+def tty1_restored_check(command):
+    """Check that nothing of the preset user is left on TTY1 after an uninstall."""
+    # ls fails as soon as one of the names is missing, so what it lists decides.
+    rc, out, err = ssh("ls -d /etc/systemd/system/getty@tty1.service.d/*lightxdm* /etc/lightxdm/tty1-login 2>/dev/null; true")
+    check(f"{command} gave TTY1 its user name prompt back", rc == 0 and not out, (out + err).strip())
+
+
 def uninstall_as_user():
     rc, out, err = guest(f"su - {USER} -s /bin/bash -c 'cd ~/lightXDM && sudo bash uninstall.sh' 2>&1")
     with open(os.path.join(RUN, "uninstall.log"), "w") as f:
         f.write(out + err)
     check("uninstall.sh exits 0", rc == 0, (out + err)[-400:].strip())
+    tty1_restored_check("uninstall.sh")
     return rc == 0
 
 
@@ -1093,10 +1119,7 @@ def loginmode_checks(qmp):
     if not install_as_user(f"--login-mode preset-user --non-interactive --de {TARGET}",
                            "login-mode-preset-user.log", timeout=120):
         return
-    rc, out, err = ssh(f"bash /home/{USER}/lightXDM/enable-autologin.sh --status")
-    preset = rc == 0 and out.startswith(f"disabled\npreset user {USER} (")
-    check(f"preset-user: enable-autologin.sh --status names {USER}", preset, (out + err).strip())
-    if not preset or not reboot_and_login(qmp, "preset-user", preset=True):
+    if not preset_user_check("preset-user") or not reboot_and_login(qmp, "preset-user", preset=True):
         return
     session_checks("preset-user", qmp)
     if not install_as_user("--login-mode autologin --non-interactive", "login-mode-autologin.log", timeout=120):
@@ -1166,9 +1189,12 @@ def fix_checks():
     return ok
 
 
-def login_and_check(qmp, tag):
-    """Reboot, log in on TTY1 and run the session checks; return whether the login was typed."""
-    if not reboot_and_login(qmp, tag):
+def login_and_check(qmp, tag, *, other=False):
+    """Reboot, log in where TTY1 names the preset user and run the session checks; return whether the login was typed.
+
+    other says that USER is not that preset user.
+    """
+    if not reboot_and_login(qmp, tag, preset=True, other=other):
         return False
     session_checks(tag, qmp)
     return True
@@ -1224,7 +1250,7 @@ def custom_session_checks(qmp):
           rc == 0 and "template=create" in out + err and before != "" and after == before and absent == 0,
           f"rc={rc}, before {before!r}, after {after!r}, {(out + err).strip()}")
 
-    if not install_as_user(f"{args} --non-interactive", "install.log"):
+    if not install_as_user(f"{args} --non-interactive", "install.log") or not preset_user_check("install.sh"):
         return
     text = user_file(template)
     check("the template names its session entry and starts the session",
@@ -1310,7 +1336,7 @@ def multiuser_checks(qmp):
     if not login_and_check(qmp, "login1"):
         return
     with as_user(SECOND_USER, SECOND_PASSWORD):
-        if not login_and_check(qmp, "second-login1"):
+        if not login_and_check(qmp, "second-login1", other=True):
             return
         shared_unchanged("login")
         if os.environ.get("LIGHTXDM_VM_KEEP") == "1":
@@ -1455,6 +1481,8 @@ def run_vm(port_lock):
             install_args += f" {GPG_ARGS}"
         if MODE not in CUSTOM_SESSIONS and not install_as_user(install_args, "install.log"):
             return 0
+        if not autologin and MODE not in CUSTOM_SESSIONS and not preset_user_check("install.sh"):
+            return 0  # every login below would wait for the wrong prompt
         if MODE in LOGIN_SHELLS and not (hook_file := shell_hook_checks()):
             return 0  # without the hook both logins would only wait for their timeouts
         if MODE == "gpg":
@@ -1525,7 +1553,7 @@ def run_vm(port_lock):
                 kept = True
                 log(f"LIGHTXDM_VM_KEEP=1: VM left running (qemu pid {proc.pid}, SSH port {PORT})")
             return 0
-        login1_ok = reboot_and_login(qmp, "login1", autologin=autologin)
+        login1_ok = reboot_and_login(qmp, "login1", autologin=autologin, preset=not autologin)
         if login1_ok:
             session_checks("login1", qmp, autologin=autologin)
             rc, out, err = ssh("journalctl -b -q -t lightxdm -o cat")
@@ -1549,7 +1577,7 @@ def run_vm(port_lock):
             rc, out, err = ssh(f"su - {USER} -s /bin/bash -c 'mkdir -p ~/.config/lightxdm && "
                                ": > ~/.config/lightxdm/session-journal'")
             check("session-journal marker created as the user", rc == 0, (out + err).strip())
-            if reboot_and_login(qmp, "login2", autologin=autologin):
+            if reboot_and_login(qmp, "login2", autologin=autologin, preset=not autologin):
                 session_checks("login2", qmp, autologin=autologin)
                 # A quiet session (Plasma logs through systemd user units) prints nothing to the launcher,
                 # so check where the launcher writes rather than whether it wrote anything.
@@ -1670,12 +1698,13 @@ def run_vm(port_lock):
                 rc, out, err = ssh(f"{STRIP_LIGHTXDM} && {login_stock}")
                 check("removing lightXDM's lines after the merge leaves the merged version", rc == 0,
                       (out + err).strip())
-            if reboot_and_login(qmp, "login3"):
+            if reboot_and_login(qmp, "login3", preset=True):
                 session_checks("login3", qmp)
             rc, out, err = ssh(f"su - {USER} -s /bin/bash -c 'sudo lightxdm-uninstall' 2>&1", timeout=600)
             with open(os.path.join(RUN, "uninstall.log"), "w") as f:
                 f.write(out + err)
             check("sudo lightxdm-uninstall exits 0", rc == 0, out[-400:])
+            tty1_restored_check("lightxdm-uninstall")
             _, out, err = ssh("grep -cE 'pam_(gnome_keyring|kwallet5)[.]so' /etc/pam.d/login")
             check("lightxdm-uninstall left no keyring line in /etc/pam.d/login", out.strip() == "0",
                   (out + err).strip())

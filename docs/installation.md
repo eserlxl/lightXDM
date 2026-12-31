@@ -53,7 +53,7 @@ lightxdm-install   # as your regular user, not root
 
 For zsh or fish, remove conflicting start commands first. The installer adds the start block to your login file unless the file or a parent is a symlink. For links [add the start block manually](startx-autologin.md#zsh-and-fish-users).
 
-For [guided setup](cli-reference.md#install-a-desktop) use `lightxdm-install --guided` instead. Restart and [check the login](#check-the-login).
+For [guided setup](cli-reference.md#install-a-desktop) use `lightxdm-install --guided` instead. **The first install changes TTY1 for everyone who uses this computer**: it [shows your account name](startx-autologin.md#preset-user-type-only-your-password) and asks only for your password. Restart and [check the login](#check-the-login).
 
 The [package](https://aur.archlinux.org/packages/lightxdm) installs scripts and templates in `/usr/share/lightxdm`, the README and license in `/usr/share/doc/lightxdm` and guides in `/usr/share/doc/lightxdm/docs`. Pacman tells you to run `lightxdm-install` as your regular user if lightXDM is not already set up. Its [update hook](#package-updates) can renew existing files.
 
@@ -188,7 +188,7 @@ sudo lightxdm-install --set-owner <user>
 
 Once recorded, the owner stays in place through routine upgrades. To transfer ownership, run the same `sudo` command with the new owner's login name. The command also makes `/etc/lightxdm` and the record readable to all users and repairs the lock if needed. This restores access after an older install with a strict `umask`.
 
-The new owner inherits the original PAM backup, the current autologin setting and the display manager records. Choose `--password-login` or `--no-keyring --autologin` during the new owner's install to set the login mode explicitly.
+The new owner inherits the original PAM backup, the current login on TTY1 and the display manager records. Choose `--password-login` or `--no-keyring --autologin` during the new owner's install to set the login mode explicitly.
 
 **For 1.1.0 and older**, also make these checks.
 
@@ -282,9 +282,9 @@ The installer detects built-in desktops by their installed packages. With one ma
 
 Before choosing GNOME, read its [session requirements](#gnome-session-requirements). **GNOME cannot lock the screen without GDM.** On X11, [light-locker works only under LightDM](#screen-locking-with-light-locker).
 
-For the machine login owner, a full install requests the [desktop packages](#dependencies) unless you pass `--no-packages`. Packages that are installed already stay as they are, and `--dry-run` names the missing ones. It then checks the launcher, copies the [login files](#configuration-lifecycle), adds the [start block](startx-autologin.md#zsh-and-fish-users) for a zsh or fish login shell, configures [PAM](#keyring-unlock) and hands the next boot to TTY1.
+For the machine login owner, a full install requests the [desktop packages](#dependencies) unless you pass `--no-packages`. Packages that are installed already stay as they are, and `--dry-run` names the missing ones. It then checks the launcher, copies the [login files](#configuration-lifecycle), adds the [start block](startx-autologin.md#zsh-and-fish-users) for a zsh or fish login shell, configures [PAM](#keyring-unlock) and hands the next boot to TTY1. The first install on a computer also makes TTY1 [show the Arch Linux logo and ask only for the password](startx-autologin.md#preset-user-type-only-your-password) of this account. Other accounts log in on Ctrl+Alt+F2.
 
-**Changes made without asking.** An install and its preview say when a display manager logs you in without a password today, because TTY1 will ask for it. They also say when the command leaves out an option that your last install of the same desktop saved, and name the option that keeps it.
+**Changes made without asking.** An install and its preview say when a display manager logs you in without a password today, because TTY1 will ask for it. They also say when the command leaves out an option that your last install of the same desktop saved, and name the option that keeps it. The first install says when it leaves a login of your own on TTY1 as it is.
 
 **Launcher checks.** Before copying login files or changing PAM or display managers, the installer checks the launcher. Adopting a waiting launcher runs the same checks. The syntax check runs before the package step. It reads a launcher without a `#!` line as Bash and skips one that names another interpreter than `sh` or Bash. The program check runs after the package step. It looks up a literal executable by absolute path or on `PATH`, including `~/.local/bin`.
 
@@ -352,7 +352,7 @@ Normally the template reads [session variables](#session-files-and-backups) and 
 |---|---|
 | First install | The installer copies `~/.bash_profile`, a [session launcher](#session-files-and-backups) (`~/.xinitrc` or `~/.wayland-session`) and the [GPG helper](gpg-agent.md#how-it-works). The GPG autostart entry goes under an absolute `XDG_CONFIG_HOME` or defaults to `~/.config/autostart/lightxdm-gpg-agent-tty.desktop`. |
 | Before replacement | lightXDM saves the first unfamiliar original as `*.lightxdm.bak` or marks absence with `*.lightxdm.absent`. It can replace or remove recognized shipped copies without a backup. |
-| During setup | `install-pending` records the desktop, update flag and start time if writable. `installed-dotfiles` records paths and checksums. `installed-shell-hooks` records non-default zsh and fish paths. |
+| During setup | `install-pending` records the desktop, update flag, start time and whether this is the first install, if writable. `installed-dotfiles` records paths and checksums. `installed-shell-hooks` records non-default zsh and fish paths. |
 | After setup | `install-choices` in the [state directory](#uninstall) records the desktop, package and keyring choices and any package list. A successful run tries to clear `install-pending`. |
 | Each start on TTY1 | `startx-attempts` counts the starts for the [crash pause](startx-autologin.md#why-automatic-startup-pauses). With the package, `logins` records the [last good login](startx-autologin.md#when-the-desktop-did-not-come-up) and the starts since then. Both are in the state directory. |
 | Shared login | The [machine login owner](#shared-login-settings) controls PAM, TTY1 and display managers. Under `/etc/lightxdm`, `owner-uid` identifies that account, `pam-keyring` records the backend, `pam-login-base` identifies the packaged login file and `disabled-display-managers` records what to restore. Preset-user and autologin modes also write `/etc/systemd/system/getty@tty1.service.d/lightxdm-autologin.conf` and `10-lightxdm-prompt.conf`. With [`--disk-password on`](startx-autologin.md#one-password-for-the-disk-and-the-desktop), lightXDM adds two lines at the top of `auth` in `/etc/pam.d/login`, writes `/etc/initcpio/hooks/lightxdm`, `/etc/initcpio/install/lightxdm` and `/etc/mkinitcpio.conf.d/lightxdm.conf` on busybox `encrypt` systems, and records the first prompt's outcome in `/run/lightxdm-disk-password`. |
@@ -436,7 +436,7 @@ Before removing an edited regular settings file, the full uninstall saves it as 
 
 ### Login Modes
 
-The owner can choose password login, a preset user or autologin in `--guided`. Read [login modes and switching commands](startx-autologin.md#keyring-unlock-trade-off) first. **Without a password PAM cannot unlock the keyring or an encrypted `systemd-homed` home.**
+The first install sets up a preset user with the Arch Linux logo. The owner can choose another login with `--guided`, `--password-login` or `--no-keyring --autologin`. Read [login modes and switching commands](startx-autologin.md#keyring-unlock-trade-off) first. **Without a password PAM cannot unlock the keyring or an encrypted `systemd-homed` home.**
 
 ### Keyring unlock
 
@@ -489,7 +489,7 @@ In `/etc/lightxdm/disabled-display-managers`, each linked unit has one line cont
 
 ### What uninstall keeps
 
-Uninstall keeps `/etc/lightxdm/tty1-login`, `/etc/lightxdm/tty1.issue` and `/var/cache/lightxdm` when another TTY1 drop-in still references the start script. The preview names the drop-in.
+Uninstall keeps `/etc/lightxdm/tty1-login`, `/etc/lightxdm/tty1.issue` and `/var/cache/lightxdm` when another drop-in for TTY1, or one for every console in `/etc/systemd/system/getty@.service.d`, still references the start script. The preview names the drop-in.
 
 `uninstall.sh` leaves `~/.config/lightxdm` and its contents alone, regardless of `XDG_CONFIG_HOME`. It reads templates to identify edited launchers. It checks recorded [GPG autostart](gpg-agent.md#how-it-works) paths and `~/.config/autostart` for cleanup, including with a custom state directory.
 

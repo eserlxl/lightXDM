@@ -16,8 +16,8 @@ For a new setup run `bash install.sh --guided` or `lightxdm-install --guided`. T
 
 | Mode | What you type on TTY1 | Switch an existing setup |
 |---|---|---|
-| Password login (default) | User name and password | `bash install.sh --login-mode password` |
-| [Preset user](#preset-user-type-only-your-password) | Password only (or [reuse the disk passphrase](#one-password-for-the-disk-and-the-desktop)) | `bash install.sh --login-mode preset-user` |
+| [Preset user](#preset-user-type-only-your-password) (first install) | Password only (or [reuse the disk passphrase](#one-password-for-the-disk-and-the-desktop)) | `bash install.sh --login-mode preset-user` |
+| Password login | User name and password | `bash install.sh --login-mode password` |
 | [Autologin](#setup) | Nothing | `bash install.sh --login-mode autologin` |
 
 Password and preset user modes require a saved desktop or `--de <id>`. Both enable [PAM unlock](installation.md#keyring-unlock). Adding `--no-keyring` removes lightXDM's keyring lines. **A fingerprint, security key or face scan can leave the keyring locked.** Type your password or unlock it in the desktop.
@@ -36,7 +36,16 @@ On an existing setup, `--login-mode autologin` removes proven keyring additions 
 
 ## Preset user: type only your password
 
-TTY1 displays Tux or the Arch Linux logo and asks only for your password. The system's `login` program reads it. On an existing installation, use `bash install.sh --login-mode preset-user` or choose the picture explicitly.
+TTY1 displays Tux or the Arch Linux logo and asks only for your password. The system's `login` program reads it.
+
+**The first install sets this up with the Arch Linux logo for everyone who uses the computer**, unless you give it a login option. `--password-login` keeps the user name prompt and `--password-login --picture tux` shows Tux.
+
+- It leaves a login of your own on TTY1 as it is and says so.
+- If the picture cannot be set up, it warns and goes on with the user name prompt.
+- A later install without a login option asks on a terminal before it changes a TTY1 that asks for a user name. Enter means yes. Without a terminal, or with `--non-interactive`, TTY1 stays as it is.
+- `lightxdm-update` never changes the mode.
+
+On an existing installation, use `bash install.sh --login-mode preset-user` or choose the picture explicitly.
 
 ```sh
 bash install.sh --login-mode preset-user --picture arch   # add --dry-run to see the changes first
@@ -44,16 +53,16 @@ bash install.sh --login-mode preset-user --picture tux    # or Tux
 bash install.sh --login-mode password                     # back to user name and password
 ```
 
-Only a live interactive switch asks which picture to show. Without `--picture` a preview or unattended run uses the Arch Linux logo. For a new install choose a preset user in `--guided` or add `--password-login --picture arch` or `--password-login --picture tux`.
+Only a live interactive switch asks which picture to show. Without `--picture` a preview or unattended run uses the Arch Linux logo.
 
 - **Only the machine login owner can be the preset user.** `bash enable-autologin.sh --preset-user YOURUSER` changes only TTY1 and leaves keyring rules in place. After renaming the account, repeat `bash install.sh --login-mode preset-user` under the new name, adding `--no-keyring` if you chose that. Until then, `--doctor` fails the `Autologin` check.
 - **After a wrong password** `login` asks for the user name too, as on every console. Type your user name and your password. Enter alone counts as a wrong password. On a standard Arch Linux system three wrong passwords lock the account for ten minutes (`man faillock`).
 - **After a minute without a login** (`LOGIN_TIMEOUT` in `/etc/login.defs`) the screen starts over. That does not count as a wrong password, but what you had typed is gone. It repeats until someone logs in, and systemd writes a few lines to the journal each time.
 - **Another account** can use a free console (Ctrl+Alt+F2 or Ctrl+Alt+F3). For automatic startup on TTY1, press Enter to reach the user name prompt. This counts as a failed attempt for the preset user. See [Switch User](installation.md#what-the-display-manager-did) for two desktops.
-- **The screen names your account** to everyone who can see it. Use the default mode if you do not want that.
+- **The screen names your account** to everyone who can see it. Use password login if you do not want that.
 - `/etc/lightxdm/tty1-login` centers the largest picture that fits above the prompt. Both pictures need at least 25 rows. Below 30 rows the screen scrolls when you type a second user name. Tux needs 32 columns and Arch needs 36. Smaller consoles get text only. The script draws console blocks first and, where possible, a smooth picture right after them. It keeps that picture in `/var/cache/lightxdm`, so only the first prompt after an update or on another screen needs up to a second. You can type meanwhile, and you can delete the folder at any time. The blocks can return for up to a minute after switching consoles. The system's `login` reads the password.
 - A package update or the owner's `--update` renews a recognized older script and keeps the chosen picture. An edited script stays in place. When it recognizes the drop-in and picture, `--update` prints the command for the current version. Switching the preset user on again saves an edited script as `/etc/lightxdm/tty1-login.lightxdm-edited` first.
-- **For your own picture**, put text in `/etc/lightxdm/tty1.issue`. See `man agetty` for color and system information escapes. The password line starts at the left edge. Updates and re-enabling the mode keep the file. **Leaving the mode removes it, `/etc/lightxdm/tty1-login` and `/var/cache/lightxdm`** unless another TTY1 drop-in names the script on a non-comment line. In that case all three stay and lightXDM names the drop-in.
+- **For your own picture**, put text in `/etc/lightxdm/tty1.issue`. See `man agetty` for color and system information escapes. The password line starts at the left edge. Updates and re-enabling the mode keep the file. **Leaving the mode removes it, `/etc/lightxdm/tty1-login` and `/var/cache/lightxdm`** unless another drop-in for TTY1, or one for every console in `/etc/systemd/system/getty@.service.d`, names the script on a non-comment line. In that case all three stay and lightXDM names the drop-in.
 - If you upgraded from 1.4.0, switching the mode on again replaces that version's picture unless you edited it.
 - A preset user and autologin both write their login command to `/etc/systemd/system/getty@tty1.service.d/lightxdm-autologin.conf`, so switching one on switches the other off. In either mode, lightXDM also writes `/etc/systemd/system/getty@tty1.service.d/10-lightxdm-prompt.conf` so TTY1 starts at once instead of waiting up to five seconds under systemd's default `Type=idle` (see [Immediate TTY1 prompt](#immediate-tty1-prompt)). lightXDM checks the command systemd loaded or, [before first boot](installation.md#quick-install-arch-linux), the command on disk. If it differs from the expected command, lightXDM tries to restore the old one.
 
