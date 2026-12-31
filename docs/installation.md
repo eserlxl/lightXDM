@@ -101,9 +101,24 @@ sudo mkdir -p /etc/pacman.d/hooks
 sudo ln -s /dev/null /etc/pacman.d/hooks/zzz-lightxdm-update.hook
 ```
 
-After the renewal hook, `zzzz-lightxdm-login-check.hook` checks the machine login owner's next TTY1 login when a package transaction changes PAM, shared libraries, programs or session files. If it says **the next login on TTY1 would fail**, repair the listed problem before logging out or restarting. The message names a missing PAM include, a required PAM module that cannot load, an unusable login shell, or a launcher with a missing program. Run `lightxdm-install --doctor` as the owner to see which desktop program is missing.
+After the renewal hook, `zzzz-lightxdm-login-check.hook` checks the machine login owner's next TTY1 login when a package transaction changes PAM, shared libraries, programs or session files. If it says **the next login on TTY1 would fail**, repair the listed problem before logging out or restarting. The message names a missing PAM include, a required PAM module that cannot load, an unusable login shell, a launcher with a missing program, or a program that is there but cannot open. Run `lightxdm-install --doctor` as the owner to see which desktop program is missing.
 
-The check is read-only and prints no diagnostic when it finds no problem. It needs the owner record and the account. PAM and the login shell are checked even when the home directory does not answer. A paused, unreadable or invalid launcher gives no desktop diagnostic. A program is missing when its full path is gone, or when the transaction removed a command that is now neither on the system path nor in the owner's `~/.local/bin`. These commands disable the check independently.
+A program cannot open when a library, or a version or function in it, is missing. This can happen when a mirror has only a part of an update. The message names the program with its package and what it lacks. When the library is there without that version, it names the package of the library too:
+
+```
+lightXDM: the next login on TTY1 would fail. Repair this before you log out or restart:
+  kwin_wayland (kwin 6.8.4-3) needs Qt_6.12 of libQt6Qml.so.6, which qt6-declarative 6.11.1-1 does not have.
+```
+
+Here `kwin` needs a newer `qt6-declarative` than the installed one. Stay logged in and do one of these:
+
+- Finish the update with `sudo pacman -Syu`. If the message comes again, the mirror may still not have all of it: put another one first in `/etc/pacman.d/mirrorlist` and run `sudo pacman -Syyu`.
+- Go back to the earlier packages, if they are still in the cache: `sudo pacman -U /var/cache/pacman/pkg/<file>`, with all packages of that update in one command.
+- Build a program again that you built yourself or installed from the AUR.
+
+The check asks the dynamic loader about `agetty`, `login`, your login shell, the command in the launcher and the main programs of that desktop, such as the window manager and the panel. For an X11 launcher it also asks about `xinit` and the X server, unless `~/.xserverrc` chooses the server. It starts none of them and does not check plugins. `lightxdm-install --doctor` runs the same check and names the first of these programs.
+
+The check is read-only and prints no diagnostic when it finds no problem. It needs the owner record and the account. PAM and the login shell are checked even when the home directory does not answer. A paused, unreadable or invalid launcher gives no desktop diagnostic. When the check of the programs takes longer than ten seconds, it says nothing about them. A program is missing when its full path is gone, or when the transaction removed a command that is now neither on the system path nor in the owner's `~/.local/bin`. These commands disable the check independently.
 
 ```sh
 sudo mkdir -p /etc/pacman.d/hooks

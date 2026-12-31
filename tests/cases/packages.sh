@@ -4104,8 +4104,14 @@ touch "$HOME/ran-a-program"
 STUB
     chmod +x "$bin/$rule"
   done
+  # For a program the answer of the loader is a file; without one nothing can be said about the program.
+  mkdir "$dir/loader"
   cat >"$bin/ldd" <<'STUB'
 #!/bin/bash
+if [[ "$1 $2" == '-d --' ]]; then
+  [[ ! -e "${0%/*}/slow-${3##*/}" ]] || sleep 3
+  exec cat -- "${0%/*}/../loader/${3##*/}"
+fi
 case "${2##*/}" in
   pam_missing_lib.so) printf '\tlibbefore.so => /usr/lib/libbefore.so (0x123)\n\tlibgone.so => not found\n' ;;
   pam_unknown_lib.so) echo 'not a dynamic executable' >&2; exit 1 ;;
@@ -4123,7 +4129,7 @@ STUB
 case "$4" in
   getent) [[ "$1 $2 $3" == '-k 1 3' ]] || exit 1; export LOOKUP_BOUNDED=yes ;;
   readlink) [[ "$1 $2 $3" == '-k 1 3' ]] || exit 1; set -- -k 1 0.3 "${@:4}" ;;
-  setpriv) [[ "$1 $2 $3" == '-k 1 5' ]] || exit 1 ;;
+  setpriv) [[ "$1 $2 $3" == '-k 1 10' ]] || exit 1; [[ ! -e "${0%/*}/short" ]] || set -- -k 1 1 "${@:4}" ;;
   */bash) [[ "$1 $2 $3" == '-k 1 20' ]] || exit 1; [[ ! -e "${0%/*}/short" ]] || set -- -k 1 1 "${@:4}" ;;
 esac
 exec /usr/bin/timeout "$@"
@@ -4141,7 +4147,17 @@ printf '\033[31mhome error\n' >&2
 touch "${0%/*}/called"
 exec "${@:8}"
 STUB
-  chmod +x "$bin"/{getent,ldd,timeout,setpriv}
+  cat >"$bin/pacman" <<'STUB'
+#!/bin/bash
+[[ "$1 $2" == '-Qo --' && "$LC_ALL" == C ]] || exit 1
+case "$3" in
+  */home/* | */link/*) touch "${0%/*}/called-for-the-home" ;;
+  */kwin_wayland) echo "$3 is owned by kwin 6.8.4-3" ;;
+  /usr/lib/libQt6Qml.so.6) echo "$3 is owned by qt6-declarative 6.11.1-1" ;;
+  *) echo "error: No package owns $3" >&2; exit 1 ;;
+esac
+STUB
+  chmod +x "$bin"/{getent,ldd,timeout,setpriv,pacman}
   local -a launch=(env -i HOME="$home" PATH="$bin:$STUB_BIN:/usr/bin:/bin"
     XDG_CONFIG_HOME="$home/.config" XDG_STATE_HOME="$home/.local/state" XDG_RUNTIME_DIR="$home/runtime"
     SESSION_ROOT="$root" LOGIN_FILE="$login" MACHINE_OWNER_FILE="$root/etc/lightxdm/owner-uid"
@@ -4287,6 +4303,48 @@ STUB
       rm "$home/.xinitrc"
       expect_login_check absent-launcher || return 1
       ;;
+    programs)
+      local field missing="plasmashell needs libgone.so.5, which is not installed."
+      local kwin="kwin_wayland (kwin 6.8.4-3) needs Qt_6.12 of libQt6Qml.so.6, which qt6-declarative 6.11.1-1 does not have."
+      mkdir -p "$root/usr/bin"
+      printf '\177ELF' | tee "$root/usr/bin/startplasma-wayland" "$bin/kwin_wayland" >"$bin/plasmashell"
+      chmod +x "$root/usr/bin/startplasma-wayland" "$bin"/{kwin_wayland,plasmashell}
+      printf 'exec /usr/bin/startplasma-wayland\n' >"$home/.wayland-session"
+      chmod +x "$home/.wayland-session"
+      printf '\tlibc.so.6 => /usr/lib/libc.so.6 (0x123)\n' |
+        tee "$dir/loader"/{startplasma-wayland,plasmashell} >"$dir/loader/kwin_wayland"
+      expect_login_check healthy-programs || return 1
+      printf "%s: /usr/lib/libQt6Qml.so.6: version \`Qt_6.12' not found (required by %s)\n" \
+        "$bin/kwin_wayland" "$bin/kwin_wayland" >"$dir/loader/kwin_wayland"
+      expect_login_check version "$kwin" || return 1
+      printf '\tlibgone.so.5 => not found\n' >"$dir/loader/plasmashell"
+      expect_login_check two-programs "$kwin"$'\n  '"$missing" || return 1
+      # When the time runs out, what the child has already written counts for nothing.
+      touch "$bin"/{short,slow-plasmashell}
+      expect_login_check time-limit || return 1
+      rm "$bin"/{short,slow-plasmashell}
+      # Only a field of ordinary characters reaches the terminal.
+      for field in $'lib\e[31m.so' 'lib x.so' 'lib%s.so' $'lib\r.so'; do
+        printf '\t%s => not found\n' "$field" >"$dir/loader/kwin_wayland"
+        expect_login_check "field ${field@Q}" "$missing" || return 1
+      done
+      touch "$home/.config/lightxdm/no-autostart"
+      expect_login_check paused-programs || return 1
+      rm "$home/.config/lightxdm/no-autostart"
+      # A program that is gone keeps its own message.
+      printf 'exec /opt/lightxdm-removed/start\n' >"$home/.wayland-session"
+      expect_login_check gone-first "$desktop" || return 1
+      # Root shows eight lines at most and gives pacman no path below the home, whose real path is another one here.
+      ln -s home "$root/link"
+      printf 'amy:x:2101:2102::%s:%s\n' "$root/link" "$root/shell" >"$root/passwd"
+      # shellcheck disable=SC2016  # expands in the stand-in
+      printf '#!/bin/bash\nfor i in {1..12}; do printf "%s/tool%%s\\tlibrary\\tlibgone.so.5\\t-\\t-\\n" "$i"; done\n' \
+        "$root/link" >"$bin/setpriv"
+      field=""
+      for rule in {1..7}; do field+="${field:+, }tool$rule"; done
+      expect_login_check eight-lines "$field and tool8 need libgone.so.5, which is not installed." || return 1
+      [[ ! -e "$bin/called-for-the-home" ]] || { echo "root looked up a file in the home"; return 1; }
+      ;;
     owner)
       targets+=$'usr/bin/lightxdm-removed-program\n'
       printf 'exec lightxdm-removed-program\n' >"$home/.xinitrc"
@@ -4323,10 +4381,168 @@ if [[ "$login_check_exec" == "/usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bi
 else
   fail "TTY1 login check hook Exec: $login_check_exec"
 fi
-for login_check_group in controls includes shell session owner; do
+for login_check_group in controls includes shell session programs owner; do
   if login_check_report="$(login_check_case "$login_check_group" 2>&1)"; then
     pass "TTY1 login check reports only definite failures and changes no files ($login_check_group)"
   else
     fail "TTY1 login check ($login_check_group): $login_check_report"
   fi
 done
+
+# lib/login-programs.sh with stand-ins for ldd and pacman, on a PATH without the programs of the host.
+login_programs_case() (
+  local dir="$TMP_DIR/login-programs" out expected row de name
+  local root="$dir/machine" bin="$dir/bin" home="$dir/home"
+  mkdir -p "$bin" "$root"/{usr/{bin,lib},opt} "$root/usr/share/wayland-sessions" "$home/.config/lightxdm" "$dir"/{loader,tools}
+  for name in bash cat chmod env grep id mv rm sleep tee touch; do
+    ln -s "$(PATH=/usr/bin:/bin type -P "$name")" "$dir/tools/$name"
+  done
+  for name in /usr/bin/{agetty,login,xinit,startplasma-wayland} /usr/lib/Xorg /opt/own; do
+    printf '\177ELF' >"$root$name"
+  done
+  printf '#!/bin/sh\n' | tee "$root/usr/lib/plasma-dbus-run-session-if-needed" \
+    "$root/usr/bin/"{gnome-session,startbudgielabwc} "$bin"/{startx,X,uwsm,startxfce4,startlxqt} >"$bin/startlxde"
+  for name in kwin_wayland plasmashell gnome-shell labwc budgie-panel xfce4-session xfwm4 xfdesktop xfce4-panel \
+    lxqt-session lxqt-panel lxsession openbox lxpanel pcmanfm mate-session marco mate-panel caja cinnamon-session cinnamon i3; do
+    printf '\177ELF' >"$bin/$name"
+  done
+  # The answer is a file, whose lines about faults go to standard error; without one the program cannot be judged.
+  cat >"$bin/ldd" <<'STUB'
+#!/bin/bash
+[[ "$1 $2 ${LD_LIBRARY_PATH-unset} $LC_ALL" == '-d -- unset C' ]] || exit 1
+answer="${0%/*}/../loader/${3##*/}"
+[[ -e "$answer" ]] || exit 1
+grep -v $'^\t' "$answer" >&2
+grep $'^\t' "$answer"
+[[ ! -e "$answer.slow" ]] || sleep 60
+exit 0
+STUB
+  # shellcheck disable=SC2016  # expands in the stand-in
+  printf '#!/bin/bash\n[[ "$1 $2 $3 $4" == @("-k 1 5 ldd"|"-k 1 3 pacman") ]] || exit 1\nexec /usr/bin/timeout -k 1 0.3 "${@:4}"\n' >"$bin/timeout"
+  printf '#!/bin/bash\necho "amy:x:1:1::/home/amy:/bin/bash"\n' >"$bin/getent"
+  cat >"$bin/pacman" <<'STUB'
+#!/bin/bash
+case "$3" in
+  */plasmashell | */libkworkspace6.so.6) echo "$3 is owned by plasma-workspace 6.8.4-1" ;;
+  */libx.so.1) echo "$3 is owned by x 1-1" ;;
+  *) exit 1 ;;
+esac
+STUB
+  chmod +x "$bin"/* "$root"/usr/{bin,lib}/* "$root/opt/own"
+  export HOME="$home" SESSION_ROOT="$root" PATH="$bin:$dir/tools" LD_LIBRARY_PATH="$dir/elsewhere"
+
+  expect_programs() {
+    local label="$1" want="$2"
+    shift 2
+    out="$(login_core_programs "$@")" || return 1
+    [[ "$(printf '%s\n' "$out" | while IFS= read -r name; do [[ "$name" == /* ]] && printf '%s ' "${name##*/}"; done)" == "$want " ]] ||
+      { printf '%s: expected %s, got %s\n' "$label" "$want" "$out"; return 1; }
+  }
+  while IFS='|' read -r de expected; do
+    row="$REPO_ROOT/dotfiles/.xinitrc-$de"
+    [[ -f "$row" ]] || row="$REPO_ROOT/dotfiles/.wayland-session-$de"
+    expect_programs "$de" "agetty login bash $expected" "$row" || return 1
+  done <<'ROWS'
+plasma|startplasma-wayland kwin_wayland plasmashell
+gnome|gnome-shell
+budgie|labwc budgie-panel
+xfce|xinit Xorg xfce4-session xfwm4 xfdesktop xfce4-panel
+lxqt|xinit Xorg lxqt-session lxqt-panel
+lxde|xinit Xorg lxsession openbox lxpanel pcmanfm
+mate|xinit Xorg mate-session marco mate-panel caja
+cinnamon|xinit Xorg cinnamon-session cinnamon
+i3|xinit Xorg i3
+ROWS
+  local plain="agetty login bash" own="$home/.wayland-session"
+  printf '[Desktop Entry]\nExec=/usr/lib/plasma-dbus-run-session-if-needed /usr/bin/startplasma-wayland\n' \
+    >"$root/usr/share/wayland-sessions/plasma.desktop"
+  while IFS='|' read -r row expected; do
+    printf 'exec %s\n' "$row" >"$own"
+    chmod +x "$own"
+    expect_programs "$row" "$plain$expected" || return 1
+  done <<'ROWS'
+/opt/own --flag| own
+uwsm start -- /opt/own --flag| own
+uwsm start -F -- plasma.desktop| startplasma-wayland kwin_wayland plasmashell
+startxfce4| xfce4-session xfwm4 xfdesktop xfce4-panel
+/opt/not-there|
+ROWS
+  touch "$home/.config/lightxdm/no-autostart"
+  expect_programs paused "$plain" || return 1
+  rm "$own" "$home/.config/lightxdm/no-autostart"
+  expect_programs no-start-file "$plain" || return 1
+  HOME="$dir/no-home" expect_programs no-home "$plain" || return 1
+  printf 'exec i3\n' >"$home/.xinitrc"
+  expect_programs next-login "$plain xinit Xorg i3" || return 1
+  printf 'exec /opt/server\n' >"$home/.xserverrc"
+  expect_programs other-server "$plain xinit i3" || return 1
+  # A library path of its own can be what makes a desktop open.
+  { echo 'export LD_LIBRARY_PATH=/opt/desktop/lib'; cat "$REPO_ROOT/dotfiles/.wayland-session-plasma"; } >"$dir/.wayland-session-own"
+  expect_programs own-libraries "$plain" "$dir/.wayland-session-own" || return 1
+  echo 'export LD_PRELOAD=/opt/desktop/lib/own.so' >"$home/.bash_profile"
+  expect_programs libraries-of-the-login "$plain" "$REPO_ROOT/dotfiles/.wayland-session-plasma" || return 1
+  rm "$home/.bash_profile"
+  mv "$bin/marco" "$dir"
+  expect_programs other-window-manager "$plain xinit mate-session mate-panel caja" "$REPO_ROOT/dotfiles/.xinitrc-mate" || return 1
+
+  # The answers of the real loader for each fault, and one of a thousand lines with the best kind of fault last.
+  expect_faults() {
+    local label="$1" want="${2:+$dir/bin/plasmashell$'\t'$2}" text="${3:-}"
+    out="$(login_program_faults "$REPO_ROOT/dotfiles/.wayland-session-plasma")" || return 1
+    [[ "$out" == "$want" ]] || { printf '%s: expected %q, got %q\n' "$label" "$want" "$out"; return 1; }
+    out="$(login_program_problems "$REPO_ROOT/dotfiles/.wayland-session-plasma")" || return 1
+    [[ "$out" == "$text" ]] || { printf '%s: expected %s, got %s\n' "$label" "$text" "$out"; return 1; }
+  }
+  local shell="$bin/plasmashell" answer="$dir/loader/plasmashell" healthy=$'\tlibx.so.1 => /usr/lib/libx.so.1 (0x123)\n'
+  local symbol=$'undefined symbol: _ZN12KGlobalAccel4selfEv\t' package="plasmashell (plasma-workspace 6.8.4-1)"
+  local version="$shell: /usr/lib/libx.so.1: version \`V_2' not found (required by" lost="undefined symbol: two, version V_2"
+  printf '%s' "$healthy" >"$answer"
+  expect_faults healthy || return 1
+  printf "%s: /usr/lib/libx.so.1: weak version \`V_2' not found (required by %s)\n" "$shell" "$shell" >"$answer"
+  expect_faults weak-version || return 1
+  printf '%s%s(%s)\n%s\t(%s)\n' "$healthy" "$symbol" "$shell" "$lost" "$shell" >"$answer"
+  expect_faults symbol $'symbol\t-\t_ZN12KGlobalAccel4selfEv\t'"$shell" \
+    "$package needs the function _ZN12KGlobalAccel4selfEv, which no installed library has." || return 1
+  printf '%s%s\t(/usr/lib/libkworkspace6.so.6)\n' "$healthy" "$lost" >"$answer"
+  expect_faults symbol-of-a-library $'symbol\t-\ttwo\t/usr/lib/libkworkspace6.so.6' \
+    "$package cannot open: libkworkspace6.so.6 (plasma-workspace 6.8.4-1) needs the function two, which no installed library has." || return 1
+  # The same cause for three programs is one sentence, and a long name of a function is cut.
+  printf -v row '%0300d' 0
+  tee "$dir/loader"/{startplasma-wayland,kwin_wayland} >"$answer" <<<"undefined symbol: $row"$'\t(/usr/lib/libkworkspace6.so.6)'
+  out="$(login_program_problems "$REPO_ROOT/dotfiles/.wayland-session-plasma")" || return 1
+  [[ "$out" == "startplasma-wayland, kwin_wayland and $package cannot open: libkworkspace6.so.6 (plasma-workspace 6.8.4-1) needs the function ${row:0:80}..., which no installed library has." ]] ||
+    { echo "one cause: $out"; return 1; }
+  rm "$dir/loader"/{startplasma-wayland,kwin_wayland}
+  printf '%s\t(%s)\n%s %s)\n%s /usr/lib/libmid.so.1)\n' "$lost" "$shell" "$version" "$shell" "${version/V_2/V_3}" >"$answer"
+  expect_faults version $'version\t/usr/lib/libx.so.1\tV_2\t'"$shell" "$package needs V_2 of libx.so.1, which x 1-1 does not have." || return 1
+  printf '%s /usr/lib/libmid.so.1)\n%s' "${version/libx/liby}" "$healthy" >"$answer"
+  expect_faults version-for-a-library $'version\t/usr/lib/liby.so.1\tV_2\t/usr/lib/libmid.so.1' \
+    "$package needs V_2 of liby.so.1, which /usr/lib/liby.so.1 does not have." || return 1
+  {
+    printf '%s %s)\n' "$version" "$shell"
+    for row in {1..1000}; do printf '%s\t(/usr/lib/libmid.so.1)\n' "$lost"; done
+    printf '\tlibgone.so.5 => not found\n\tlibgone.so.6 => not found\n'
+  } >"$answer"
+  expect_faults library $'library\tlibgone.so.5\t-\t'"$shell" "$package needs libgone.so.5, which is not installed." || return 1
+  # A stand-in that never ends holds nothing up, and the program after it is still checked. After a second one nothing is.
+  printf '\tlibgone.so.5 => not found\n' | tee "$dir/loader"/{xfce4-session,xfwm4} >"$dir/loader/xfdesktop"
+  : >"$dir/loader/xfwm4.slow"
+  out="$(login_program_problems "$REPO_ROOT/dotfiles/.xinitrc-xfce")" || return 1
+  [[ "$out" == "xfce4-session and xfdesktop need libgone.so.5, which is not installed." ]] || { echo "never ends: $out"; return 1; }
+  : >"$dir/loader/xfce4-session.slow"
+  out="$(login_program_problems "$REPO_ROOT/dotfiles/.xinitrc-xfce")" || return 1
+  [[ -z "$out" ]] || { echo "goes on after the second that never ends: $out"; return 1; }
+  rm "$dir/loader"/*.slow
+
+  # The real loader on a healthy program, and on a script.
+  export PATH="/usr/bin:/bin" SESSION_ROOT=""
+  # shellcheck disable=SC2329  # login_program_faults calls it.
+  login_core_programs() { printf '%s\n' "$(type -P bash)" "$bin/startxfce4"; }
+  out="$(login_program_faults)" && [[ -z "$out" ]] || { echo "real loader: $out"; return 1; }
+)
+if login_programs_report="$(login_programs_case 2>&1)"; then
+  pass "the programs of each desktop are found, and the first cause that keeps one from opening is named"
+else
+  fail "the programs of the next login: $login_programs_report"
+fi
+unset -f login_programs_case

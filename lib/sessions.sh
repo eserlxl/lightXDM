@@ -1489,7 +1489,8 @@ check_session_command_present() {
   return 1
 }
 
-# Check startup commands. The hook requests a distinct status for missing programs.
+# Check startup commands. The hook requests a distinct status for missing programs. The command line that starts the
+# session goes to _SESSION_EXEC_LINE, for login_core_programs in lib/login-programs.sh.
 check_session_commands() {
   local template="$1" base="${2:-${1##*/}}" session_line session_command package="" install_package=""
   local missing_status="${3:-1}"
@@ -1525,6 +1526,7 @@ check_session_commands() {
     fi
     session_line="$_UWSM_WRAPPED_EXEC_LINE"
   fi
+  _SESSION_EXEC_LINE="$session_line"
   session_command="$(missing_session_program "$session_line")" || return 0
   # An installed ~/.wayland-session names no desktop, so there only the programs of the bundled templates count.
   case "$base:$session_command" in
@@ -1549,16 +1551,23 @@ check_session_commands() {
   return "$missing_status"
 }
 
-# Run under the login owner's rights with the names of the programs and sessions that a transaction took away. A paused,
-# invalid or uninspectable launcher gives no verdict, and neither does another name that is not on this PATH.
+# Print the start file that the next login runs. A paused, missing, unreadable or invalid one gives no verdict.
+login_session_launcher() {
+  local launcher="$HOME/.xinitrc"
+  [[ ! -e "$HOME/.config/lightxdm/no-autostart" ]] || return 1
+  [[ ! -x "$HOME/.wayland-session" ]] || launcher="$HOME/.wayland-session"
+  [[ -f "$launcher" && -r "$launcher" ]] || return 1
+  check_template_syntax "$launcher" >/dev/null 2>&1 || return 1
+  printf '%s\n' "$launcher"
+}
+
+# Run under the login owner's rights with the names of the programs and sessions that a transaction took away. Another
+# name that is not on this PATH gives no verdict.
 check_login_session_programs() {
-  local launcher="$HOME/.xinitrc" login_check_gone=""
+  local launcher login_check_gone=""
   printf -v login_check_gone '/%s' "$@"
   login_check_gone+=/
-  [[ ! -e "$HOME/.config/lightxdm/no-autostart" ]] || return 0
-  [[ ! -x "$HOME/.wayland-session" ]] || launcher="$HOME/.wayland-session"
-  [[ -f "$launcher" && -r "$launcher" ]] || return 0
-  check_template_syntax "$launcher" || return 0
+  launcher="$(login_session_launcher)" || return 0
   check_session_commands "$launcher" "" 64
 }
 

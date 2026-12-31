@@ -16,6 +16,7 @@ scripts=(
   lib/shell-hooks.sh
   lib/gpg.sh
   lib/sessions.sh
+  lib/login-programs.sh
   lib/checks.sh
   lib/preflight.sh
   lib/guided.sh

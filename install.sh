@@ -59,6 +59,7 @@ DESKTOP_USER=""
 
 . "$SCRIPT_DIR/lib/x11-startup.sh"
 . "$SCRIPT_DIR/lib/sessions.sh"
+. "$SCRIPT_DIR/lib/login-programs.sh"
 . "$SCRIPT_DIR/lib/dotfiles.sh"
 . "$SCRIPT_DIR/lib/pam.sh"
 

@@ -2978,6 +2978,45 @@ else
   fail "--doctor TTY1 login failures: rc=$doc_login_rc/$doc_login_json_rc out=$doc_login_out json=$doc_login_json"
 fi
 
+# The row of the start file tells when a program of it cannot open, and stays as it is when all of them can.
+reset_doctor_gnome_fixture
+cat >"$doctor_bin/ldd" <<'EOF'
+#!/usr/bin/env bash
+[[ "$1" == -d && ! -e "${0%/*}/ldd-healthy" ]] || exec /usr/bin/ldd "$@"
+printf '\tlibgone.so.5 => not found\n'
+EOF
+printf '#!/usr/bin/env bash\n' | tee "$doctor_root/usr/bin/login" >"$doctor_bin/gnome-shell"
+chmod +x "$doctor_bin/"{ldd,gnome-shell} "$doctor_root/usr/bin/login"
+doc_programs_ok=1
+for doc_programs_case in broken healthy; do
+  doc_programs_want=$'fail\tlogin, bash and gnome-shell need libgone.so.5, which is not installed.'
+  if [[ "$doc_programs_case" == healthy ]]; then
+    touch "$doctor_bin/ldd-healthy"
+    doc_programs_want=$'ok\tsyntax and command verified for '"$doctor_home/.wayland-session"
+  fi
+  doc_rc=0 doc_json_rc=0
+  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  doc_json="$(run_doctor_cmd --doctor --json 2>/dev/null)" || doc_json_rc=$?
+  doc_programs_row="Session checks: ok (${doc_programs_want#*$'\t'})"
+  [[ "$doc_programs_case" == healthy ]] || doc_programs_row="Session checks: FAIL (${doc_programs_want#*$'\t'})"
+  doc_programs_rc=1
+  [[ "$doc_programs_case" == broken ]] || doc_programs_rc=0
+  if [[ $doc_rc -ne $doc_programs_rc || $doc_json_rc -ne $doc_programs_rc || "$doc_out" != *"$doc_programs_row"* ]] ||
+    ! JSON_OUT="$doc_json" WANT="$doc_programs_want" python3 -B - <<'PY'
+import json, os
+checks = json.loads(os.environ["JSON_OUT"])["checks"]
+assert [(row["status"], row["detail"]) for row in checks if row["name"].startswith("Session c")] == [
+    tuple(os.environ["WANT"].split("\t"))
+]
+PY
+  then
+    doc_programs_ok=0
+    fail "--doctor with $doc_programs_case programs: rc=$doc_rc/$doc_json_rc out=$doc_out json=$doc_json"
+  fi
+done
+rm "$doctor_bin/"{ldd,ldd-healthy,gnome-shell} "$doctor_root/usr/bin/login"
+[[ $doc_programs_ok -eq 0 ]] || pass "--doctor names a program of the start file that cannot open, in prose and JSON"
+
 # Password-less PAM auth rules (sufficient or bracketed success=done/jump) before the keyring rule warn in --doctor
 # (a) sufficient pam_fprintd.so in included system-local-login warns in both text and --json without failing --doctor
 reset_doctor_gnome_fixture

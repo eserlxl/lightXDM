@@ -37,7 +37,7 @@ Wayland runs `~/.wayland-session`. X11 uses `startx` and `~/.xinitrc`. **X11 set
 
 **light-locker locks only under LightDM.** [Choose another locker](installation.md#screen-locking-with-light-locker) and clear any XFCE lock command that still calls light-locker.
 
-- **TTY1 update check.** After relevant package changes, [a pacman hook](installation.md#package-updates) warns the machine login owner about missing PAM includes or modules, an unusable login shell, or a missing desktop program before the next login.
+- **TTY1 update check.** After relevant package changes, [a pacman hook](installation.md#package-updates) warns the machine login owner about missing PAM includes or modules, an unusable login shell, or a desktop program that is missing or cannot open before the next login. For a program that cannot open it names the packages that do not fit together.
 
 ### Interactive Guided Setup
 

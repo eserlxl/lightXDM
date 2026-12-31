@@ -82,6 +82,7 @@ ALPM_HOOKS = (
                 "etc/pam.d/*",
                 "etc/shells",
                 "usr/bin/*",
+                "usr/lib/Xorg",
                 "usr/share/wayland-sessions/*",
                 "usr/share/xsessions/*",
             ),

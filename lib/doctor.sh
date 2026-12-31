@@ -1544,7 +1544,7 @@ doctor_check_session() {
       diag_record_check "$json_mode" "Session checks" "fail" "$diag_msg"
       issues=$((issues + 1))
     else
-      local diag_err="" cmd_ok=1
+      local diag_err="" cmd_ok=1 program_problems=()
       if ! diag_err="$(check_template_syntax "$active_launcher" 2>&1)"; then
         # --recover stops on a template that is broken itself (Session template) or whose programs are missing.
         if [[ -z "$de" ]] || (validate_repair_target_de --recover "$de") >/dev/null 2>&1; then
@@ -1563,7 +1563,13 @@ doctor_check_session() {
         issues=$((issues + 1))
         cmd_ok=0
       fi
-      if [[ $cmd_ok -eq 1 ]]; then
+      [[ $cmd_ok -eq 0 ]] || mapfile -t program_problems < <(login_program_problems "$active_launcher")
+      if [[ ${#program_problems[@]} -gt 0 ]]; then
+        diag_msg="${program_problems[0]}"
+        [[ ${#program_problems[@]} -eq 1 ]] || diag_msg+=" (and $((${#program_problems[@]} - 1)) more)"
+        diag_record_check "$json_mode" "Session checks" "fail" "$diag_msg"
+        issues=$((issues + 1))
+      elif [[ $cmd_ok -eq 1 ]]; then
         printf -v diag_msg 'syntax and command verified for %s' "$active_launcher"
         diag_record_check "$json_mode" "Session checks" "ok" "$diag_msg"
       fi

@@ -117,6 +117,7 @@ Target = usr/lib/pam.d/*
 Target = etc/pam.d/*
 Target = etc/shells
 Target = usr/bin/*
+Target = usr/lib/Xorg
 Target = usr/share/wayland-sessions/*
 Target = usr/share/xsessions/*
 
