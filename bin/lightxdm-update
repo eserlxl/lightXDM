@@ -2,6 +2,8 @@
 # SPDX-FileCopyrightText: 2025-2026 Eser KUBALI
 # SPDX-License-Identifier: GPL-3.0-or-later
 # lightxdm-update: rerun the last finished lightXDM install with its saved choices (install.sh --update)
+# Every shell started below would complain about a working directory that is gone. /var/empty comes with Arch Linux.
+pwd -P >/dev/null 2>&1 || cd /var/empty 2>/dev/null || :
 expect_dotfile_action=0
 for arg in "$@"; do
   if [ "$expect_dotfile_action" -eq 1 ]; then

@@ -3,4 +3,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # lightxdm-uninstall: run lightXDM's uninstall.sh from the packaged copy
 # (rolling back the shared login settings needs sudo; --dry-run and other accounts' own cleanup do not)
+# Every shell started below would complain about a working directory that is gone. /var/empty comes with Arch Linux.
+pwd -P >/dev/null 2>&1 || cd /var/empty 2>/dev/null || :
 exec bash "${LIGHTXDM_DIR:-/usr/share/lightxdm}/uninstall.sh" "$@"

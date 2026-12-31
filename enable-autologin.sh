@@ -4,7 +4,10 @@
 # enable-autologin.sh: Turn TTY1 autologin, or a login that asks only for one user's password, on or off with a systemd override
 set -e
 
-SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+# Every shell started below would complain about a working directory that is gone, and bash has no full path there. In the
+# empty folder of Arch's filesystem package a relative name finds nothing either.
+pwd -P >/dev/null 2>&1 || { SCRIPT_DIR="$(cd "$SCRIPT_DIR" && env pwd -P)" && cd /var/empty; } 2>/dev/null
 # shellcheck source=lib/common.sh
 . "$SCRIPT_DIR/lib/common.sh"
 # shellcheck source=lib/disk-initramfs.sh

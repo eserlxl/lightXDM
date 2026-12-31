@@ -2,4 +2,6 @@
 # SPDX-FileCopyrightText: 2025-2026 Eser KUBALI
 # SPDX-License-Identifier: GPL-3.0-or-later
 # lightxdm-install: run lightXDM's install.sh from the packaged copy (LIGHTXDM_DIR overrides its directory)
+# Every shell started below would complain about a working directory that is gone. /var/empty comes with Arch Linux.
+pwd -P >/dev/null 2>&1 || cd /var/empty 2>/dev/null || :
 exec bash "${LIGHTXDM_DIR:-/usr/share/lightxdm}/install.sh" "$@"

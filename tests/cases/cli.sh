@@ -3714,3 +3714,50 @@ else
   fail "uninstall.sh PAM preview checked plan: $un_pam_prev_out"
 fi
 rm -rf -- "$TMP_DIR/uninstall_pam_preview_checked"
+
+# A command started in a folder that is gone says so once, not again for every shell that it starts.
+lost_folder_case() (
+  local tree="$TMP_DIR/lost-tree" row="" command="" out="" want="" rc=0 argv=()
+  export HOME="$TMP_DIR/lost-home" LIGHTXDM_DIR="$REPO_ROOT"
+  mkdir "$HOME" "$tree"
+  ln -s -- "$REPO_ROOT"/* "$tree/"
+  printf '[Desktop Entry]\nType=Application\nName=lost\nExec=/usr/bin/true\n' | tee "$TMP_DIR/lost.desktop" >"$tree/lost.desktop"
+  # Run the command in a folder of the program that is gone. It has to end with status $want and name the folder once.
+  in_lost_folder() {
+    mkdir "$tree/gone"
+    rc=0
+    out="$(cd "$tree/gone" && rmdir "$tree/gone" && bash "$@" 2>&1)" || rc=$?
+    [[ $rc -eq $want && "$(grep -c getcwd <<<"$out")" -eq 1 && "$out" == *$'\n'* ]] || { echo "$*: rc=$rc out=$out"; exit 1; }
+  }
+  for row in "0 bin/lightxdm-install --status" "1 bin/lightxdm-update --no-such-option" "0 bin/lightxdm-uninstall --help" \
+    "0 bin/lightxdm-autologin --help" "0 install.sh --status" "0 uninstall.sh --help" "0 enable-autologin.sh --help"; do
+    read -r -a argv <<<"$row"
+    want="${argv[0]}"
+    in_lost_folder "$REPO_ROOT/${argv[1]}" "${argv[2]}"
+    [[ "${argv[1]}" == bin/* ]] || in_lost_folder "../${argv[1]}" "${argv[2]}"
+  done
+  # The shells that a script starts later begin in an empty folder.
+  for row in install uninstall enable-autologin; do
+    mkdir "$tree/gone"
+    # shellcheck disable=SC2016  # Expand the argument in the child shell.
+    out="$(cd "$tree/gone" && rmdir "$tree/gone" && bash -c 'source "$1"; pwd -P; echo "$SCRIPT_DIR"' _ "../$row.sh" 2>/dev/null)"
+    [[ "$out" == /var/empty$'\n'"$tree" ]] || { echo "folder of $row.sh: $out"; exit 1; }
+  done
+  # A name that is relative to the folder leads nowhere, and not to a file below / or beside lightXDM.
+  want=1
+  for row in "${TMP_DIR#/}/lost.desktop" ./lost.desktop; do
+    for command in ../install.sh "$REPO_ROOT/bin/lightxdm-install"; do
+      LIGHTXDM_DIR="$tree" in_lost_folder "$command" --install-session "$row" --dry-run
+      [[ "$out" == *"Cannot read session entry"* ]] || { echo "relative session: $out"; exit 1; }
+    done
+  done
+  want=127
+  for row in install update uninstall autologin; do
+    LIGHTXDM_DIR="${REPO_ROOT#/}" in_lost_folder "$REPO_ROOT/bin/lightxdm-$row" --status
+  done
+)
+if output="$(lost_folder_case 2>&1)"; then
+  pass "every command started in a deleted folder names it once, works and reads no other folder in its place"
+else
+  fail "a command in a deleted folder: $output"
+fi
