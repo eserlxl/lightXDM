@@ -39,7 +39,7 @@ out="$(set -o pipefail
       rc=0
       check_login_session_programs "${@:2}" >/dev/null || rc=$?
       [[ $rc -eq 64 ]] || login_program_faults
-      ! last_good_login >/dev/null || echo good-login
+      if read_state_home && last_good_login >/dev/null; then echo good-login; fi
       [[ $rc -ne 64 ]] || exit 64' bash "$SCRIPT_DIR" "${gone[@]}" </dev/null 2>/dev/null | head -c 16384)"
 case $? in
   0)

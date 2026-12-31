@@ -283,15 +283,15 @@ disk_password_problem() {
   if [[ "${2:-}" != --will-be-preset ]]; then
     if [[ "$(dropin_preset_user "$dropin" 2>/dev/null)" != "$user" ]] ||
       ! grep -Fq -- "--login-program $tty1_login " "$dropin" 2>/dev/null; then
-      echo "--disk-password needs the preset-user mode for $user; turn it on with: $install_cmd --login-mode preset-user"
+      echo "--disk-password needs the preset-user mode for $user; turn it on with: $install_cmd --login-mode preset-user$(keyring_off_opt)"
       return 1
     fi
     if [[ ! -f "$tty1_login" || -L "$tty1_login" || ! -x "$tty1_login" ]]; then
-      echo "--disk-password needs lightXDM's start script $tty1_login; install it again with: $install_cmd --login-mode preset-user"
+      echo "--disk-password needs lightXDM's start script $tty1_login; install it again with: $install_cmd --login-mode preset-user$(keyring_off_opt)"
       return 1
     fi
     if ! match="$(tty1_login_matches_template "$tty1_login")"; then
-      echo "$tty1_login has your own edits, so --disk-password cannot rely on it; replace it with: $install_cmd --login-mode preset-user"
+      echo "$tty1_login has your own edits, so --disk-password cannot rely on it; replace it with: $install_cmd --login-mode preset-user$(keyring_off_opt)"
       return 1
     elif [[ "$match" != current ]]; then
       echo "$tty1_login is from an older lightXDM; renew it with: $(script_cmd install.sh --update)"
@@ -353,7 +353,7 @@ _disk_password_notes() {
 
 # Preview --disk-password $1 for account $2. $3 is --will-be-preset as in disk_password_problem.
 preview_disk_password() {
-  local mode="$1" problem="" kind="" parts=""
+  local mode="$1" problem="" kind="" parts="" files=() i
   if [[ "$mode" == off ]]; then
     preview_disable_disk_password 0
     return
@@ -364,10 +364,15 @@ preview_disk_password() {
   fi
   kind="$(disk_password_initramfs_kind)" || return 1
   disk_password_is_on 1 || parts="add its two lines to $LOGIN_FILE"
-  [[ "$kind" != busybox ]] || initcpio_hook_is_current ||
+  if [[ "$kind" == busybox ]] && ! initcpio_hook_is_current; then
+    initcpio_hook_files files
     parts+="${parts:+; }install the initramfs hook for encrypt and rebuild the initramfs images"
+  fi
   if [[ -n "$parts" ]]; then
     printf 'Disk password: would turn on (%s)\n' "$parts"
+    for i in "${!files[@]}"; do
+      _save_edited_initcpio_file "${files[i]}" "$i" 1
+    done
   else
     printf 'Disk password: already on\n'
   fi

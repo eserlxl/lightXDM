@@ -76,12 +76,32 @@ start_watch_case() (
   local row="$1" want="$2" dir="$TMP_DIR/start-watch-$1" old="good 1767085920 $guard_old plasmashell" got before
   local logins="$dir/home/.local/state/lightxdm/logins" desktop command=(sleep 300) limit=() lock_fd early=35 rc=0
   guard_fixture "$dir" || { echo "the copy of the script"; exit 1; }
+  if [[ "$row" != @(bundled-*|renewed-other|*-x11) ]]; then
+    mv "$dir/home/.xinitrc" "$dir/home/.wayland-session"
+    chmod +x "$dir/home/.wayland-session"
+  fi
   echo "$old" >"$logins"
   local shutdown='kill -TERM $PPID'
   # The parent needs a moment to take note of the end.
   local ends='pid="$(<"$dir/desktop")"; kill "$pid"; while kill -0 "$pid" 2>/dev/null; do /usr/bin/sleep 0.01; done'
   case "$row" in
-    good) echo 'plasmashell 1003 9999' >"$dir/shells" ;;
+    good)
+      echo 'plasmashell 1003 9999' >"$dir/shells"
+      # What a --start-locked that was killed left does not count for an ordinary login.
+      export START_LOCKED_RUN_DIR="$dir"
+      ;;
+    good-x11) echo 'xfce4-panel 1003 9999' >"$dir/shells" ;;
+    # The shell of locked-gone ends before the lock comes.
+    locked-ended | locked-late | locked-gone)
+      export LIGHTXDM_START_LOCKED=1 START_LOCKED_RUN_DIR="$dir/run/start-locked"
+      mkdir "$START_LOCKED_RUN_DIR"
+      echo "plasmashell 1003 $([[ "$row" == locked-gone ]] && echo 1015 || echo 9999)" >"$dir/shells"
+      if [[ "$row" == locked-ended ]]; then
+        echo "$shutdown" >"$dir/at-1020"
+      else
+        echo 'rmdir "$START_LOCKED_RUN_DIR"' >"$dir/at-1018"
+      fi
+      ;;
     ended) echo "$ends" >"$dir/at-1002" ;;
     shutdown)
       echo 'plasmashell 1002 9999' >"$dir/shells"
@@ -95,10 +115,15 @@ start_watch_case() (
       rm "$logins"
       for ((before = 1001; before < 1095; before += 5)); do echo "plasmashell $before $((before + 4))"; done >"$dir/shells"
       ;;
-    chosen) touch -d '2026-06-01' "$dir/home/.xinitrc" ;;
+    chosen) touch -d '2026-06-01' "$dir/home/.wayland-session" ;;
+    # The last good login came from the other start file, or from this one, which names none of the known desktops.
+    switched-x11) sed -i 's/$/ .wayland-session/' "$logins" ;;
+    switched-wayland) sed -i 's/plasmashell/xfce4-panel .xinitrc/' "$logins" ;;
+    same-x11) sed -i 's/$/ .xinitrc/' "$logins" ;;
+    same-wayland) sed -i 's/plasmashell/lxqt-panel .wayland-session/' "$logins" ;;
     unknown) sed -i 's/plasmashell/-/' "$logins" ;;
     # An update has just written the start file of the same desktop anew, or of another one.
-    renewed) printf 'exec /usr/bin/startplasma-wayland\n' >>"$dir/home/.xinitrc" ;;
+    renewed) printf 'exec /usr/bin/startplasma-wayland\n' >>"$dir/home/.wayland-session" ;;
     renewed-other) printf '# not startplasma-wayland\nexec startxfce4 # as before\n' >>"$dir/home/.xinitrc" ;;
     # Each bundled start file that has a panel names it, so it is missed right after an update.
     bundled-*)
@@ -108,13 +133,13 @@ start_watch_case() (
       chmod +x "$dir/home/$before"
       ;;
     # Only a comment or a message, or two desktops: that names none.
-    renewed-comment) printf '# exec startplasma-wayland\necho "no startplasma-wayland"\nexec sway # not startxfce4\n' >>"$dir/home/.xinitrc" ;;
-    renewed-two) printf 'exec startplasma-wayland\nexec startxfce4\n' >>"$dir/home/.xinitrc" ;;
+    renewed-comment) printf '# exec startplasma-wayland\necho "no startplasma-wayland"\nexec sway # not startxfce4\n' >>"$dir/home/.wayland-session" ;;
+    renewed-two) printf 'exec startplasma-wayland\nexec startxfce4\n' >>"$dir/home/.wayland-session" ;;
     # At the last good login another panel ran, and this one does not come either.
     replaced)
       sed -i 's/plasmashell/-/' "$logins"
-      printf 'exec startplasma-wayland\n' >>"$dir/home/.xinitrc"
-      touch -d '2020-01-01' "$dir/home/.xinitrc"
+      printf 'exec startplasma-wayland\n' >>"$dir/home/.wayland-session"
+      touch -d '2020-01-01' "$dir/home/.wayland-session"
       ;;
     # The lid is closed for 200 s during the start. The desktop comes after it, or ends without one.
     slept)
@@ -183,20 +208,29 @@ start_watch_case() (
     got="$(awk -v now="$before" -v early="$early" '$2 > 1767099999 { $2 = ($2 >= now - early && $2 <= now + 20) ? "T" : "wrong time " $2 - now } { print }' "$logins")"
   fi
   [[ "$got" == "$want" ]] || { printf '%s, wanted:\n%s\n' "$got" "$want"; exit 1; }
+  [[ "$row" != locked-late || ! -d "$START_LOCKED_RUN_DIR" ]] || { echo "good before the lock"; exit 1; }
   [[ ! -e "$dir/lock" ]] || { echo "the watcher keeps the lock of the login file"; exit 1; }
   [[ "$row" != good || "$(sed -n 1p "$dir/synced")" == "-- $logins" ]] || { echo "the start is not on the disk at once"; exit 1; }
   got="$(cd "${logins%/*}" && echo *)"
   [[ "$got" == logins ]] || { echo "left behind: $got"; exit 1; }
 )
 guard_last="good 1767085920 $guard_old plasmashell"
+guard_now="good T $guard_boot plasmashell .wayland-session"
 for guard_row in \
-  "good|good T $guard_boot plasmashell" \
+  "good|$guard_now" \
+  "good-x11|good T $guard_boot xfce4-panel .xinitrc" \
+  "locked-ended|$guard_last" \
+  "locked-late|$guard_now" \
+  "locked-gone|$guard_last"$'\n'"start T $guard_boot" \
   "ended|$guard_last"$'\n'"start T $guard_boot 2" \
   "shutdown|$guard_last" \
   "shutdown-early|$guard_last"$'\n'"start T $guard_boot" \
   "black|$guard_last"$'\n'"start T $guard_boot" \
   "crashing|start T $guard_boot" \
   "chosen|good T $guard_boot -" \
+  switched-{x11,wayland}"|good T $guard_boot -" \
+  "same-x11|$guard_last .xinitrc"$'\n'"start T $guard_boot" \
+  "same-wayland|${guard_last/plasmashell/lxqt-panel} .wayland-session"$'\n'"start T $guard_boot" \
   "unknown|good T $guard_boot -" \
   "renewed|$guard_last"$'\n'"start T $guard_boot" \
   "renewed-other|$guard_last"$'\n'"start T $guard_boot" \
@@ -205,13 +239,13 @@ for guard_row in \
   "renewed-comment|good T $guard_boot -" \
   "renewed-two|good T $guard_boot -" \
   "replaced|good T $guard_boot -" \
-  "slept|good T $guard_boot plasmashell" \
+  "slept|$guard_now" \
   "slept-unknown|${guard_last/plasmashell/-}"$'\n'"start T $guard_boot 210" \
   "empty|$guard_last"$'\n'"empty T $guard_boot" \
   "return-to-shell|$guard_last"$'\n'"start T $guard_boot 4" \
   "later|$guard_last"$'\n'"start T $guard_boot"$'\n'"start 1767099999 later" \
   "no-ps|$guard_last" \
-  "no-sync|good T $guard_boot plasmashell" \
+  "no-sync|$guard_now" \
   "linked|$guard_last" \
   "fifo|fifo"; do
   if guard_report="$(start_watch_case "${guard_row%%|*}" "${guard_row#*|}" 2>&1)"; then
@@ -304,7 +338,7 @@ $keys_help
       # The text ends with two line ends. It needs one line more than it fills, for the answer to a key.
       echo '200 180' >"$dir/size"
       ask "$good"$'\n'"$ended" $'\n'
-      i="$(wc -l <<<"$out"$'\n\n')"
+      i="$(fold -w 180 <<<"$out"$'\n\n' | wc -l)"
       for line in "$((i + 1)) 180|4 6" "$i 180|2 3" "25 80|1 0" "33 100|2 3" "0 0|1 0" "|1 0"; do
         echo "${line%|*}" >"$dir/size"
         read -r key i <<<"${line#*|}"

@@ -635,7 +635,10 @@ case "$1" in
       printf 'Name            : %s\nDescription     : Name of\nArchitecture    : %s\n\n' "$name" "${arch:-x86_64}"
     done
     ;;
-  -Qql) [[ " $* " != *" linux "* ]] || printf '/usr/lib/modules/6.17.1-arch1-1/%s\n' '' vmlinuz kernel/ ;;
+  -Qql)
+    [[ " $* " != *" linux "* ]] || printf '/usr/lib/modules/6.17.1-arch1-1/%s\n' '' vmlinuz kernel/
+    [[ " $* " != *" nvidia "* ]] || cat "$dir/files"
+    ;;
   -U)
     [[ ! -e "$dir/stops" ]] || sed -i 's/^linux .*/linux 6.17.1.arch1-1/' "$dir/installed"
     [[ ! -e "$dir/stops" && ! -e "$dir/refused" ]] || exit 1
@@ -664,7 +667,7 @@ EOF
   # Every program opens, until the row says otherwise.
   cat >"$bin/ldd" <<'EOF'
 #!/usr/bin/env bash
-[[ ! -e "${0%/bin/*}/broken" || "$3" != */login ]] || printf '\tlibgone.so.5 => not found\n'
+[[ ! -e "${0%/bin/*}/broken-${3##*/}" ]] || printf '\tlibgone.so.5 => not found\n'
 EOF
   mkdir -p "$dir/machine/usr/bin"
   : >"$dir/machine/usr/bin/login"
@@ -782,21 +785,21 @@ $dir/cache one/foo-1.4-2-any.pkg.tar.xz"
       rm "$dir/stops"
       cp "$dir/installed.before" "$dir/installed"
       # All packages are back, and a program still cannot open.
-      : >"$dir/broken"
+      : >"$dir/broken-login"
       undo
-      expect "still broken" 1 "$asks"$'\n''Restart the computer: the kernel changed.
+      expect "still broken" 1 "$asks"$'\n''Restart the computer to load the restored kernel or modules.
 => The packages are back, but programs of the next login on TTY1 still cannot open:
   login needs libgone.so.5, which is not installed.
 These changed too and are from no repository, so they stayed: paru removed (was 2.0-1), yay 12.5.2-1 (was 12.5.1-1)' "$transaction"
-      rm "$dir/broken"
+      rm "$dir/broken-login"
       cp "$dir/installed.before" "$dir/installed"
       undo
-      expect live 0 "$asks"$'\n''Restart the computer: the kernel changed.' "$transaction"
+      expect live 0 "$asks"$'\n''Restart the computer to load the restored kernel or modules.' "$transaction"
       undo
       expect repeated 0 "Last good login on TTY1: 2026-12-30 09:12
 Packages that changed since then and would go back: 0
 $stay"
-      # Without a kernel in the transaction nobody has to restart.
+      # Mesa alone needs no restart.
       sed -i 's/^mesa .*/mesa 1:24.2-1/' "$dir/installed"
       undo
       [[ $rc -eq 0 && "$out" != *Restart* && "$calls" == $'-v\npacman\n-U\n--\n'"$archive/m/mesa/mesa-1:24.1-1-x86_64.pkg.tar.zst" ]] ||
@@ -809,6 +812,31 @@ $stay"
       [[ $rc -eq 0 && "$out" == *"stay as they are: yay 12.5.2-1 (was 12.5.1-1)"* && "$calls" == $'-v\npacman\n-U\n--\n'"$dir/cache one/mesa-1:24.1-1-any.pkg.tar.zst
 $dir/cache-two/paru-2.0-1-x86_64.pkg.tar.zst" ]] ||
         { printf 'only in the cache: rc=%s [%s] [%s]\n' "$rc" "$out" "$calls"; exit 1; }
+      ;;
+    paused)
+      mkdir -p "$HOME/.config/lightxdm"
+      : >"$HOME/.config/lightxdm/no-autostart"
+      printf 'exec startplasma-wayland\n' >"$HOME/.wayland-session"
+      : >"$bin/plasmashell"
+      chmod +x "$HOME/.wayland-session" "$bin/plasmashell"
+      : >"$dir/broken-plasmashell"
+      undo
+      [[ $rc -eq 1 && "$out" == *"plasmashell needs libgone.so.5, which is not installed."* &&
+        -e "$HOME/.config/lightxdm/no-autostart" ]] || { printf 'paused: rc=%s [%s]\n' "$rc" "$out"; exit 1; }
+      ;;
+    modules)
+      printf '%s\n' '[2026-12-29 12:00] [ALPM] transaction completed' '[2026-12-30 10:00] [ALPM] upgraded nvidia (1-1 -> 2-1)' >"$log"
+      echo 'extra nvidia x' >"$dir/listed"
+      local modules=/usr/lib/modules/6.17.1-arch1-1 missed=()
+      for line in "$modules/build/include/linux/module.h" "$modules"/extramodules/nvidia.ko{,.zst,.xz,.gz} /usr/src/nvidia-1/dkms.conf; do
+        echo 'nvidia 2-1' >"$dir/installed"
+        echo "$line" >"$dir/files"
+        undo
+        want="Restart the computer to load the restored kernel or modules."
+        [[ "$line" != *.h ]] || want="${asks##*$'\n'}"
+        [[ $rc -eq 0 && "${out##*$'\n'}" == "$want" ]] || missed+=("$line: rc=$rc [${out##*$'\n'}]")
+      done
+      (( ${#missed[@]} == 0 )) || { printf '%s\n' "${missed[@]}"; exit 1; }
       ;;
     refusals)
       # The first repository of qt6-base is not one of Arch, foo has lost its file and its description.
@@ -877,6 +905,8 @@ $dir/cache-two/paru-2.0-1-x86_64.pkg.tar.zst" ]] ||
 for undo_row in \
   "changes|finds the first change of each package after the good login, whatever the offset, style and length of the log" \
   "transaction|takes all packages back in one pacman -U from the cache or the archive, and says what pacman left when it fails and what still cannot open" \
+  "paused|names a broken desktop program while automatic startup stays paused" \
+  "modules|asks for a restart for a kernel module or DKMS sources and leaves headers alone" \
   "refusals|refuses without a record, a log, an old version or as root, and asks for no password then or when nothing changed"; do
   if undo_report="$(undo_update_case "${undo_row%%|*}" 2>&1)"; then
     pass "--undo-update ${undo_row#*|}"

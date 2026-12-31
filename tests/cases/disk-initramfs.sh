@@ -1557,19 +1557,26 @@ dp_refusals_case() (
 
   # Not preset-user (plain password, autologin, preset-user for another user).
   mv "$root/etc/getty@tty1.service.d/lightxdm-autologin.conf" "$root/saved-dropin"
-  run_refusal plain-password "--login-mode preset-user" bash "$REPO_ROOT/install.sh" --disk-password on || return 1
+  local preset="$CMD_INSTALL --login-mode preset-user"
+  run_refusal plain-password "$preset --no-keyring" bash "$REPO_ROOT/install.sh" --disk-password on || return 1
   # shellcheck disable=SC2016
   printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin testuser --noclear %%I $TERM\n' \
     >"$root/etc/getty@tty1.service.d/lightxdm-autologin.conf"
-  run_refusal autologin-mode "--login-mode preset-user" bash "$REPO_ROOT/install.sh" --disk-password on || return 1
+  echo gnome >"$root/etc/lightxdm/pam-keyring"
+  run_refusal autologin-mode "$preset" bash "$REPO_ROOT/install.sh" --disk-password on || return 1
+  [[ "$out" == *"$preset" ]] || { echo "keyring on: $out"; return 1; }
+  rm "$root/etc/lightxdm/pam-keyring"
   sed 's/testuser/otheruser/' "$root/saved-dropin" >"$root/etc/getty@tty1.service.d/lightxdm-autologin.conf"
   run_refusal other-preset-user "--login-mode preset-user" bash "$REPO_ROOT/install.sh" --disk-password on || return 1
   mv "$root/saved-dropin" "$root/etc/getty@tty1.service.d/lightxdm-autologin.conf"
 
-  # Edited & outdated tty1-login.
-  cp "$root/etc/lightxdm/tty1-login" "$root/saved-tty1"
+  # Missing, edited and outdated tty1-login.
+  mv "$root/etc/lightxdm/tty1-login" "$root/saved-tty1"
+  run_refusal missing-tty1 "$preset --no-keyring" bash "$REPO_ROOT/install.sh" --disk-password on || return 1
+  cp "$root/saved-tty1" "$root/etc/lightxdm/tty1-login"
   printf '\n# user edit\n' >>"$root/etc/lightxdm/tty1-login"
-  run_refusal edited-tty1 "has your own edits" bash "$REPO_ROOT/install.sh" --disk-password on || return 1
+  run_refusal edited-tty1 "has your own edits, so --disk-password cannot rely on it; replace it with: $preset --no-keyring" \
+    bash "$REPO_ROOT/install.sh" --disk-password on || return 1
   # Synthetic older version matching template-history.sha256 in a copied repo.
   local old_repo="$root/old_repo"
   mkdir -p "$old_repo/dotfiles" "$old_repo/lib"
@@ -1751,6 +1758,41 @@ dp_on_off_rollback_case() (
     echo "bb on live #2 rebuilt or changed: sudo=$(cat "$root/sudo.log") out=$out mk=$(cat "$root/mk.log")"
     return 1
   fi
+
+  # After a kernel update the old modules are gone, but putting the login lines back needs no new image.
+  rmdir "$root/kmods/$(uname -r)"
+  cp "$root/orig-login" "$root/etc/pam.d/login"
+  out="$(env "${base_env[@]}" bash "$REPO_ROOT/install.sh" --disk-password on 2>&1)" || { echo "bb PAM only: $out"; return 1; }
+  if [[ -s "$root/mk.log" ]] || ! dp_pam_cmd "$root/etc/pam.d/login" disk_password_is_on 1; then
+    echo "bb PAM only rebuilt or missed the lines: $out"
+    return 1
+  fi
+  mkdir "$root/kmods/$(uname -r)"
+
+  local files=() i file
+  INITCPIO_ROOT="$root" initcpio_hook_files files
+  for i in "${!files[@]}"; do
+    echo "# user edit $i" >>"${files[i]}"
+    cp "${files[i]}" "$root/edit-$i"
+  done
+  out="$(env "${base_env[@]}" bash "$REPO_ROOT/install.sh" --disk-password on --dry-run 2>&1)" || return 1
+  for i in "${!files[@]}"; do
+    file="${files[i]}"
+    if [[ "$out" != *"Save edited $file to $file.lightxdm-edited"* || -e "$file.lightxdm-edited" ||
+      -s "$root/mk.log" ]] || ! cmp -s "$root/edit-$i" "$file"; then
+      echo "bb preview of edits to $file: $out"
+      return 1
+    fi
+  done
+  out="$(env "${base_env[@]}" bash "$REPO_ROOT/install.sh" --disk-password on 2>&1)" || return 1
+  for i in "${!files[@]}"; do
+    file="${files[i]}"
+    if [[ "$out" != *"Saving edited $file to $file.lightxdm-edited"* ]] || ! cmp -s "$root/edit-$i" "$file.lightxdm-edited" ||
+      ! cmp -s "$REPO_ROOT/${INITCPIO_HOOK_SOURCES[i]}" "$file"; then
+      echo "bb saved edits to $file: $out"
+      return 1
+    fi
+  done
 
   # With the lines in place "on" only brings a lost hook back. The word of this start stays, and a missing one is written.
   local word=""
@@ -2233,6 +2275,11 @@ PY
   dp_build_env "$root" busybox
   mapfile -d '' -t base_env < <(dp_env_args "$root" 0)
   env "${base_env[@]}" bash "$REPO_ROOT/install.sh" --disk-password on >/dev/null 2>&1 || { echo "bb on failed"; return 1; }
+  rmdir "$root/kmods/$(uname -r)"
+  echo used >"$root/run/lightxdm-disk-password"
+  doc_txt="$(env "${base_env[@]}" bash "$REPO_ROOT/install.sh" --doctor 2>&1)" || true
+  [[ "$doc_txt" == *"Disk password: ok (enabled (last boot: used))"* ]] || { echo "doctor after kernel update: $doc_txt"; return 1; }
+  mkdir "$root/kmods/$(uname -r)"
   rm -- "$root/etc/initcpio/install/lightxdm"
   doc_txt="$(env "${base_env[@]}" bash "$REPO_ROOT/install.sh" --doctor 2>&1)" || true
   if [[ "$doc_txt" != *"the next start will not use it: $root/etc/initcpio/install/lightxdm is missing; put it back with: "*" --disk-password on"* ]]; then

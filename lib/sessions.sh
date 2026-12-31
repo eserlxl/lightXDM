@@ -1551,10 +1551,10 @@ check_session_commands() {
   return "$missing_status"
 }
 
-# Print the start file that the next login runs. A paused, missing, unreadable or invalid one gives no verdict.
+# Print the start file that the next login runs. With $1 = 1, look past a pause for --undo-update.
 login_session_launcher() {
   local launcher="$HOME/.xinitrc"
-  [[ ! -e "$HOME/.config/lightxdm/no-autostart" ]] || return 1
+  [[ "${1:-0}" == 1 || ! -e "$HOME/.config/lightxdm/no-autostart" ]] || return 1
   [[ ! -x "$HOME/.wayland-session" ]] || launcher="$HOME/.wayland-session"
   [[ -f "$launcher" && -r "$launcher" ]] || return 1
   check_template_syntax "$launcher" >/dev/null 2>&1 || return 1

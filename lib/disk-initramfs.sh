@@ -105,12 +105,14 @@ initcpio_hook_problem() {
     return 1
   fi
 
-  local kver=""
-  kver="$(uname -r 2>/dev/null || true)"
-  if [[ -z "$kver" || ! -d "$modules_dir/$kver" ]]; then
-    printf 'Kernel modules directory %s/%s for the running kernel is missing (restart after a kernel update before building an initramfs).\n' \
-      "$modules_dir" "${kver:-unknown}"
-    return 1
+  if ! initcpio_hook_is_current; then
+    local kver
+    kver="$(uname -r 2>/dev/null || true)"
+    if [[ -z "$kver" || ! -d "$modules_dir/$kver" ]]; then
+      printf 'Kernel modules directory %s/%s for the running kernel is missing (restart after a kernel update before building an initramfs).\n' \
+        "$modules_dir" "${kver:-unknown}"
+      return 1
+    fi
   fi
 
   if [[ ! -f "$conf_file" || ! -r "$conf_file" ]]; then
@@ -233,6 +235,19 @@ initcpio_hook_problem() {
   if (( ! has_preset )); then
     printf 'There is no preset in %s, so mkinitcpio -P builds no image and could not bring the hook into yours.\n' "$presets_dir"
     return 1
+  fi
+}
+
+# Save edits to file $1 before replacing or removing hook file number $2. With $3 = 1 only preview the copy.
+_save_edited_initcpio_file() {
+  local file="$1" i="$2"
+  [[ -f "$file" && ! -L "$file" ]] || return 0
+  _initcpio_file_match "$file" "${INITCPIO_HOOK_SOURCES[i]}" >/dev/null && return 0
+  if [[ "${3:-0}" == 1 ]]; then
+    printf '  Save edited %s to %s.lightxdm-edited\n' "$file" "$file"
+  else
+    log "Saving edited $file to $file.lightxdm-edited"
+    save_edited_system_file "$file"
   fi
 }
 
@@ -365,6 +380,7 @@ _initcpio_publish() (
   # Snapshot existing files beside their destinations so rollback can restore by rename.
   for idx in "${!dests[@]}"; do
     if [[ -e "${dests[idx]}" || -L "${dests[idx]}" ]]; then
+      _save_edited_initcpio_file "${dests[idx]}" "${indices[idx]}" || return 1
       dir="${dests[idx]%/*}"
       saved="$(mktemp -- "$dir/.lightxdm-rollback.XXXXXX")" || return 1
       snapshots+=("$saved")
@@ -442,10 +458,7 @@ remove_initcpio_hook() {
   for i in 2 0 1; do
     [[ -e "${files[i]}" || -L "${files[i]}" ]] || continue
     found=1
-    if [[ -f "${files[i]}" && ! -L "${files[i]}" ]] && ! _initcpio_file_match "${files[i]}" "${INITCPIO_HOOK_SOURCES[i]}" >/dev/null; then
-      log "Saving edited ${files[i]} to ${files[i]}.lightxdm-edited"
-      save_edited_system_file "${files[i]}" || return 1
-    fi
+    _save_edited_initcpio_file "${files[i]}" "$i" || return 1
     rm -f -- "${files[i]}" || return 1
   done
   [[ $found -eq 1 ]] || return 0

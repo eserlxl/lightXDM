@@ -193,10 +193,11 @@ run_undo_update() {
     return 1
   fi
   if LC_ALL=C pacman -Qql -- "${!old_version[@]}" 2>/dev/null |
-    awk '/^\/usr\/lib\/modules\/[^\/]+\/vmlinuz$/ { found = 1 } END { exit !found }'; then
-    printf 'Restart the computer: the kernel changed.\n'
+    awk '/^\/usr\/lib\/modules\/[^\/]+\/(vmlinuz|.+\.ko(\.(zst|xz|gz))?)$/ || /^\/usr\/src\/[^\/]+\/dkms\.conf$/ { found = 1 }
+      END { exit !found }'; then
+    printf 'Restart the computer to load the restored kernel or modules.\n'
   fi
-  problems="$(login_program_problems)"
+  problems="$(login_program_problems "$(login_session_launcher 1)")"
   [[ -n "$problems" ]] || return 0
   log "The packages are back, but programs of the next login on TTY1 still cannot open:"
   printf '  %s\n' "${problems//$'\n'/$'\n'  }"

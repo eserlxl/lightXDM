@@ -36,7 +36,7 @@ desktop_runs() {
 }
 
 watch_start() {
-  local pid="$1" now begin lived word since before starts age name fd turns=0 seen="" known="" ready="" kind=good
+  local pid="$1" now begin lived word since before from starts age name fd turns=0 seen="" known="" ready kind=good
   local lines=() good=() launcher="$HOME/.wayland-session"
   # The start command and the shell of each bundled desktop that has one. The shell has to live for ten seconds.
   local -A shells=([startplasma-wayland]=plasmashell [gnome-session]=gnome-shell [cinnamon-session]=cinnamon
@@ -59,16 +59,17 @@ watch_start() {
 
   mapfile -t lines <"$logins"
   [[ "${lines[0]}" != "good "* ]] || good=("${lines[0]}")
-  read -r word since _ before <<<"${lines[0]}"
+  read -r word since _ before from <<<"${lines[0]}"
   # Only a login that had a shell can miss one now. The start file says which one: an update of lightXDM writes that file anew,
-  # and it can name another desktop. When it names none, the shell of that login counts, unless the file is newer.
+  # and it can name another desktop. When it names none, the shell of that login counts, unless the file is newer or that
+  # login came from the other start file.
   [[ -x "$launcher" ]] || launcher="$HOME/.xinitrc"
   starts="$(sed -E 's/(^|[[:blank:]])#.*//; /^[[:blank:]]*(echo|printf) /d' -- "$launcher" | grep -Fowf <(printf '%s\n' "${!shells[@]}") | sort -u)"
   if [[ "$word" != good ]]; then
     before=-
   elif [[ "$before" != - && -n "${shells[${starts:-none}]:-}" ]]; then
     before="${shells[$starts]}"
-  elif ! { [[ "$since" =~ ^[0-9]+$ ]] && (($(stat -Lc %Y -- "$launcher") <= since)); }; then
+  elif ! { [[ "$since" =~ ^[0-9]+$ && "$HOME/${from:-${launcher##*/}}" == "$launcher" ]] && (($(stat -Lc %Y -- "$launcher") <= since)); }; then
     before=-
   fi
 
@@ -86,17 +87,21 @@ watch_start() {
       replace_logins "${lines[@]:0:${#lines[@]}-1}" "$mine $lived"
       return
     fi
-    seen=""
+    seen="" ready=""
     while read -r age name; do
       if [[ " ${shells[*]} " != *" $name "* ]] || ((age > lived + 1)); then
         continue
       fi
       seen="$name" known=1
-      ((age < 10)) || { ready="$name" && break 2; }
+      ((age < 10)) || { ready="$name" && break; }
     done < <(ps -o etimes=,comm= -u "$UID")
     # A known shell that starts over and over is no desktop without one. These two limits count turns, because the uptime goes
     # on while the computer sleeps.
-    [[ "$before" != - || -n "$known" ]] || ((turns < 30)) || { ready=- && break; }
+    [[ "$before" != - || -n "$known" ]] || ((turns < 30)) || ready=-
+    # --start-locked removes its folder when it has seen the screen lock.
+    if [[ -n "$ready" && ( -z "${LIGHTXDM_START_LOCKED:-}" || ! -d "${START_LOCKED_RUN_DIR:-/run/lightxdm/start-locked}" ) ]]; then
+      break
+    fi
     ((turns < 90)) || return
   done
   trap '' TERM
@@ -104,6 +109,9 @@ watch_start() {
   if [[ "$kind" == empty ]]; then
     replace_logins "${good[@]}" "empty $((now - lived)) $boot"
   else
+    # lightXDM 1.9.0 reads the rest of the line as the name of a shell, and --undo-update can bring that version back. So
+    # nothing follows a dash.
+    [[ "$ready" == - ]] || ready+=" ${launcher##*/}"
     replace_logins "good $((now - lived)) $boot $ready"
   fi
 }

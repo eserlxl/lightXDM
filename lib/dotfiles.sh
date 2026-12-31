@@ -195,6 +195,15 @@ remember_state_home() {
   fi
 }
 
+# Both pacman hooks run without the account's environment. A damaged record does not say where the state is.
+read_state_home() {
+  local record="${HOME%/}/.lightxdm-state-home"
+  if [[ -f "$record" && ! -L "$record" && -O "$record" ]]; then
+    XDG_STATE_HOME="$(<"$record")" || return 1
+    [[ -n "$XDG_STATE_HOME" && "$(install_choices_file)" == "$XDG_STATE_HOME/"* ]]
+  fi
+}
+
 # Create the user's lightxdm state directory mode 0700 regardless of umask. Close an existing one, which v1.1.0
 # left open: the login file locks this directory, and whoever can open it can hold that lock, so the desktop
 # would not start.
@@ -530,13 +539,7 @@ package_update_renews() {
 # shell with 64, plus 1 when it renewed something, plus 2 when something is left for the user's own --update.
 renew_after_package_update() {
   local UPDATE_RUN=1 package_update_due=0 package_update_left=0 renewed=0 de template record entry=""
-  local state_record="${HOME%/}/.lightxdm-state-home"
-  # The account's environment is not here, so its folders come from the records of the install.
-  if [[ -f "$state_record" && ! -L "$state_record" && -O "$state_record" ]]; then
-    XDG_STATE_HOME="$(<"$state_record")"
-    # A damaged record does not say where the state is.
-    [[ -n "$XDG_STATE_HOME" && "$(install_choices_file)" == "$XDG_STATE_HOME/"* ]] || exit 66
-  fi
+  read_state_home || exit 66
   # Nothing is set up here, or another account that shares this home folder did it.
   [[ -O "$(install_choices_file)" ]] || exit 64
   check_home_dir_safe || exit 66

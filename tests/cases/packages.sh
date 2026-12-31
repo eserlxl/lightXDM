@@ -4352,6 +4352,13 @@ STUB
       expect_login_check gone-with-good-login "$desktop$back" || return 1
       printf 'exec /usr/bin/startplasma-wayland\n' >"$home/.wayland-session"
       expect_login_check good-login "$missing$back" || return 1
+      mv "$home/.local/state" "$home/own state"
+      echo "$home/own state" >"$home/.lightxdm-state-home"
+      expect_login_check custom-state "$missing$back" || return 1
+      mv "$home/own state" "$home/.local/state"
+      printf '# a note\n/elsewhere\n' >"$home/.lightxdm-state-home"
+      expect_login_check damaged-state "$missing" || return 1
+      rm "$home/.lightxdm-state-home"
       printf 'auth required pam_tally2.so\n' >"$login"
       touch "$bin"/{short-home,slow-plasmashell}
       expect_login_check good-login-time-limit "$login $absent" || return 1
