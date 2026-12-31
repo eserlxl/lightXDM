@@ -695,6 +695,8 @@ For either account the helper warns if `getent passwd` returns status `2`, a dif
 
 If no desktop starts, switch to a console with a login prompt. Try Ctrl+Alt+F2, or Ctrl+Alt+F3 if Ly occupies TTY2. Log in and run `lightxdm-install --doctor` or `bash install.sh --doctor` in your clone. Check [logs and repairs](#automated-diagnostics-and-repair) before resuming.
 
+You can end a desktop that hangs from there without a restart: `loginctl` lists the logins, and `loginctl terminate-session <number>` ends the one on `tty1`. Programs that Plasma leaves running after that would block its next start on TTY1, so that start ends them first.
+
 ### When the desktop did not come up
 
 With the package, the next login on TTY1 says what is known about the last start. It asks before it starts the desktop again:

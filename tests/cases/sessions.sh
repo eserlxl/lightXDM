@@ -1233,6 +1233,27 @@ printf 'dbus-run:%s|pid=%s|DESKTOP_SESSION=%s|XDG_CURRENT_DESKTOP=%s|XDG_SESSION
   "${SSH_AUTH_SOCK-<unset>}" >>"$XINITRC_LOG"
 EOF
 chmod +x "$wl_tmpl_stub"
+# The process WL_KWIN is the running KWin. WL_STATE is what logind knows of its login: nothing when it is gone, and "silent"
+# when logind does not answer.
+mkdir -p "$wl_tmpl_test_dir/bin"
+cat >"$wl_tmpl_test_dir/bin/systemctl" <<'EOF'
+#!/bin/bash
+case "$*" in
+  "--user show -p MainPID --value plasma-kwin_wayland.service") echo "$WL_KWIN" ;;
+  *) echo "systemctl $*" >>"$XINITRC_LOG" ;;
+esac
+EOF
+cat >"$wl_tmpl_test_dir/bin/loginctl" <<'EOF'
+#!/bin/bash
+case "$WL_STATE $*" in
+  silent*) exit 1 ;;
+  " show-user $UID -p Sessions --value") echo "141 2" ;;
+  *" show-user $UID -p Sessions --value") echo "2 14 1" ;;
+  ?*" show-session 14 -p State --value") echo "$WL_STATE" ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$wl_tmpl_test_dir/bin"/*
 wl_tmpl_copy="$wl_tmpl_test_dir/.wayland-session-plasma"
 sed "s|^exec /usr/lib/plasma-dbus-run-session-if-needed /usr/bin/startplasma-wayland\$|exec $wl_tmpl_stub /usr/bin/startplasma-wayland|" "$wl_tmpl" >"$wl_tmpl_copy"
 chmod 755 "$wl_tmpl_copy"
@@ -1251,7 +1272,7 @@ set +e
   echo "$BASHPID" >"$xinit_pid_file"
   [[ $wl_tmpl_swapped -eq 1 ]] || exit 1
   export HOME="$xinit_home"
-  export XINITRC_LOG="$xinit_log"
+  export XINITRC_LOG="$xinit_log" PATH="$wl_tmpl_test_dir/bin:$PATH" WL_KWIN=0
   unset DESKTOP_SESSION XDG_CURRENT_DESKTOP XDG_SESSION_TYPE SSH_AUTH_SOCK
   exec bash "$wl_tmpl_copy"
 )
@@ -1268,7 +1289,7 @@ wl_with_kw_err="$(cat "$xinit_err")"
   echo "$BASHPID" >"$xinit_pid_file"
   [[ $wl_tmpl_swapped -eq 1 ]] || exit 1
   export HOME="$xinit_empty_home"
-  export XINITRC_LOG="$xinit_log"
+  export XINITRC_LOG="$xinit_log" PATH="$wl_tmpl_test_dir/bin:$PATH" WL_KWIN=0
   unset DESKTOP_SESSION XDG_CURRENT_DESKTOP XDG_SESSION_TYPE SSH_AUTH_SOCK
   exec bash "$wl_tmpl_copy"
 )
@@ -1293,6 +1314,31 @@ elif [[ $wl_tmpl_swapped -eq 0 ]]; then
   fail ".wayland-session-plasma: the test's sed did not swap the exec line; not running the copy (last=$wl_last_line)"
 else
   fail ".wayland-session-plasma behavior (kw=$wl_with_kw_status:$wl_with_kw_err:$wl_with_kw_log | empty=$wl_empty_status:$wl_empty_err:$wl_empty_log | last=$wl_last_line)"
+fi
+
+# While another login of the account lasts, the programs of a Plasma login that was cut off go on without a screen, and the
+# next start would wait for them. Those of a login that is still there, on another console, are left alone.
+wl_cut_report=""
+XDG_SESSION_ID=14 /usr/bin/sleep 300 &
+wl_cut_kwin=$!
+env -u XDG_SESSION_ID /usr/bin/sleep 300 &
+wl_cut_other=$!
+for wl_cut_row in "0:gone:" "$wl_cut_kwin:active:" "$wl_cut_kwin:online:" "$wl_cut_kwin:silent:" "$wl_cut_kwin:closing:stop" "$wl_cut_kwin:gone:stop" "$wl_cut_other:gone:"; do
+  IFS=: read -r wl_cut_pid wl_cut_state wl_cut_want <<<"$wl_cut_row"
+  : >"$xinit_log"
+  if [[ $wl_tmpl_swapped -eq 1 ]]; then
+    HOME="$xinit_empty_home" XINITRC_LOG="$xinit_log" PATH="$wl_tmpl_test_dir/bin:$PATH" WL_KWIN="$wl_cut_pid" \
+      WL_STATE="${wl_cut_state#gone}" bash "$wl_tmpl_copy" >/dev/null 2>"$xinit_err" || :
+  fi
+  [[ "$(sed 's/|.*//' "$xinit_log")" == "${wl_cut_want:+systemctl --user stop graphical-session.target plasma-*$'\n'}dbus-run:/usr/bin/startplasma-wayland" &&
+    ! -s "$xinit_err" ]] || wl_cut_report+=" [$wl_cut_row $(cat "$xinit_log" "$xinit_err")]"
+done
+kill "$wl_cut_kwin" "$wl_cut_other"
+wait "$wl_cut_kwin" "$wl_cut_other" 2>/dev/null || :
+if [[ -z "$wl_cut_report" ]]; then
+  pass ".wayland-session-plasma ends what a login that was cut off left behind, and no desktop of a login that lasts"
+else
+  fail ".wayland-session-plasma after a cut-off login:$wl_cut_report"
 fi
 
 # Case 57c: GNOME and Budgie templates set Wayland env, source the optional keyring helper, and exec the packaged session command

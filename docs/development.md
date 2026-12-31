@@ -1138,6 +1138,14 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
   `list_desktop_sessions` prints prose or a `--json` report (`mode`, `count`, `ready_count`,
   `directories`, `sessions`, `warnings`) using `json_str`/`json_str_or_null` (`lib/common.sh`) and
   `print_json_string_array` (`install.sh`).
+- **A Plasma login that was cut off:** Plasma's programs are units of the user's service manager, which lives as long as any
+  login of the account. After `loginctl terminate-session` or a restart of `getty@tty1` they go on without a screen, and
+  `startplasma-wayland` waits for units that are already active. So `dotfiles/.wayland-session-plasma` looks up which
+  login started the running KWin (`XDG_SESSION_ID` in the environment of the process), and stops all of them when logind no
+  longer has that login. Without an answer from logind it stops nothing, because the desktop may be in use on another
+  console. The environment of the service manager would not do: each later start puts its own login there. The command names
+  `plasma-*` too, because `systemctl stop` waits only for the units on its command line, and `startplasma-wayland` fails
+  while stop jobs wait.
 - **environment.d boundary:** the launchers rendered by `render_xinitrc` (`lib/x11-startup.sh`), the
   custom Wayland template and `dotfiles/.wayland-session-budgie` save `IFS` in `_lightxdm_ifs` before
   the generator's `eval` and restore it right after `set +a`, so an `IFS` from environment.d never

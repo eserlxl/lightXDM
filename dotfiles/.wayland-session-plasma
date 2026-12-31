@@ -11,4 +11,17 @@ if [[ -f ~/.gpg-agent-kwallet ]]; then
   source ~/.gpg-agent-kwallet
 fi
 
+# Plasma's programs belong to the service manager of the user. When a login is cut off while another one of the account
+# lasts, they go on without a screen, and the next start waits for them for good.
+kwin_pid="$(timeout 3 systemctl --user show -p MainPID --value plasma-kwin_wayland.service 2>/dev/null)"
+if [[ -r "/proc/$kwin_pid/environ" ]]; then
+  kwin_login="$(tr '\0' '\n' <"/proc/$kwin_pid/environ" | sed -n 's/^XDG_SESSION_ID=//p')"
+  # Only an answer of logind tells that this login is gone. Without one the desktop may be in use on another console.
+  if [[ -n "$kwin_login" ]] && logins="$(timeout 3 loginctl show-user "$UID" -p Sessions --value 2>/dev/null)" &&
+    [[ " $logins " != *" $kwin_login "* || "$(timeout 3 loginctl show-session "$kwin_login" -p State --value 2>/dev/null)" == closing ]]; then
+    echo "Ending what is left of a Plasma login that was cut off..."
+    systemctl --user stop graphical-session.target 'plasma-*'
+  fi
+fi
+
 exec /usr/lib/plasma-dbus-run-session-if-needed /usr/bin/startplasma-wayland
