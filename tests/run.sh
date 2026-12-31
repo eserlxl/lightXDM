@@ -514,6 +514,8 @@ fi
 
 source tests/cases/login.sh
 
+source tests/cases/start-guard.sh
+
 source tests/cases/disk-initramfs.sh
 
 if ! command -v python3 >/dev/null 2>&1; then

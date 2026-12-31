@@ -2988,19 +2988,40 @@ EOF
 printf '#!/usr/bin/env bash\n' | tee "$doctor_root/usr/bin/login" >"$doctor_bin/gnome-shell"
 chmod +x "$doctor_bin/"{ldd,gnome-shell} "$doctor_root/usr/bin/login"
 doc_programs_ok=1
-for doc_programs_case in broken healthy; do
+# --undo-update helps only when a good login is on record and a package changed since then.
+mkdir -p "$doctor_dir/updated-bin"
+cat >"$doctor_dir/updated-bin/pacman" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  -Q) echo 'mesa 2-1' ;;
+  -Sl) echo 'extra mesa 2-1 [installed]' ;;
+  *) exec "${0%/*/*}/bin/pacman" "$@" ;;
+esac
+EOF
+chmod +x "$doctor_dir/updated-bin/pacman"
+printf '%s\n' '[2026-12-29T12:00:00+0000] [ALPM] transaction completed' \
+  '[2026-12-30T12:00:00+0000] [ALPM] upgraded mesa (1-1 -> 2-1)' >"$doctor_dir/updated.log"
+for doc_programs_case in broken unchanged updated healthy; do
   doc_programs_want=$'fail\tlogin, bash and gnome-shell need libgone.so.5, which is not installed.'
-  if [[ "$doc_programs_case" == healthy ]]; then
+  doc_programs_good='2026-12-30 11:00Z'
+  [[ "$doc_programs_case" != unchanged ]] || doc_programs_good='2026-12-30 13:00Z'
+  [[ "$doc_programs_case" == broken ]] ||
+    date -d "$doc_programs_good" '+good %s 0f7c0b3e-8a57-4d0e-9a55-0d6b3f2f0c11 gnome-shell' >"$doctor_state/lightxdm/logins"
+  if [[ "$doc_programs_case" == updated ]]; then
+    doc_programs_want+=" — take the packages back to the last good login with: $CMD_INSTALL --undo-update"
+  elif [[ "$doc_programs_case" == healthy ]]; then
     touch "$doctor_bin/ldd-healthy"
     doc_programs_want=$'ok\tsyntax and command verified for '"$doctor_home/.wayland-session"
   fi
   doc_rc=0 doc_json_rc=0
-  doc_out="$(run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
-  doc_json="$(run_doctor_cmd --doctor --json 2>/dev/null)" || doc_json_rc=$?
+  doc_out="$(PACMAN_LOG_FILE="$doctor_dir/updated.log" DOCTOR_PATH="$doctor_dir/updated-bin:$doctor_bin:/usr/bin:/bin" \
+    run_doctor_cmd --doctor 2>&1)" || doc_rc=$?
+  doc_json="$(PACMAN_LOG_FILE="$doctor_dir/updated.log" DOCTOR_PATH="$doctor_dir/updated-bin:$doctor_bin:/usr/bin:/bin" \
+    run_doctor_cmd --doctor --json 2>/dev/null)" || doc_json_rc=$?
   doc_programs_row="Session checks: ok (${doc_programs_want#*$'\t'})"
   [[ "$doc_programs_case" == healthy ]] || doc_programs_row="Session checks: FAIL (${doc_programs_want#*$'\t'})"
   doc_programs_rc=1
-  [[ "$doc_programs_case" == broken ]] || doc_programs_rc=0
+  [[ "$doc_programs_case" != healthy ]] || doc_programs_rc=0
   if [[ $doc_rc -ne $doc_programs_rc || $doc_json_rc -ne $doc_programs_rc || "$doc_out" != *"$doc_programs_row"* ]] ||
     ! JSON_OUT="$doc_json" WANT="$doc_programs_want" python3 -B - <<'PY'
 import json, os
@@ -3015,7 +3036,7 @@ PY
   fi
 done
 rm "$doctor_bin/"{ldd,ldd-healthy,gnome-shell} "$doctor_root/usr/bin/login"
-[[ $doc_programs_ok -eq 0 ]] || pass "--doctor names a program of the start file that cannot open, in prose and JSON"
+[[ $doc_programs_ok -eq 0 ]] || pass "--doctor names a program of the start file that cannot open, and --undo-update when it can help, in prose and JSON"
 
 # Password-less PAM auth rules (sufficient or bracketed success=done/jump) before the keyring rule warn in --doctor
 # (a) sufficient pam_fprintd.so in included system-local-login warns in both text and --json without failing --doctor
@@ -4841,6 +4862,7 @@ chmod 644 "$doctor_home/.wayland-session"
 : >"$doctor_home/.wayland-session.lightxdm-new"
 : >"$doctor_home/.config/lightxdm/no-autostart"
 printf '100\n101\n102\n' >"$doctor_state/lightxdm/startx-attempts"
+printf 'start 1700000200 0f7c0b3e-8a57-4d0e-9a55-0d6b3f2f0c11 2\n' >"$doctor_state/lightxdm/logins"
 before_wl_sum="$(sha256sum <"$doctor_home/.wayland-session")"
 rec_rc=0
 rec_out="$(run_doctor_cmd --recover --dry-run 2>&1)" || rec_rc=$?
@@ -4851,7 +4873,8 @@ if [[ $rec_rc -ne 0 || "$before_wl_sum" != "$after_wl_sum" ||
   "$(grep -Fxc -- "Remove pending update: $doctor_home/.bash_profile.lightxdm-new" <<<"$rec_out")" != 1 ||
   "$(grep -Fxc -- "Remove pending update: $doctor_home/.wayland-session.lightxdm-new" <<<"$rec_out")" != 1 ||
   "$rec_out" != *"Remove auto-start pause marker:"* ||
-  "$rec_out" != *"Clear crash-loop attempt counter:"* ]]; then
+  "$rec_out" != *"Clear crash-loop attempt counter:"* || ! -e "$doctor_state/lightxdm/logins" ||
+  "$rec_out" != *"Forget the starts after the last good login: $doctor_state/lightxdm/logins"* ]]; then
   recover_ok=0
   recover_report+=" dry-run rc=$rec_rc out=[$rec_out];"
 fi
@@ -4866,7 +4889,7 @@ if [[ $rec_rc -ne 0 || -e "$doctor_dir/sudo.log" ||
   ! -e "$doctor_home/.wayland-session.lightxdm-edited" ||
   -e "$doctor_home/.wayland-session.lightxdm-new" ||
   -e "$doctor_home/.config/lightxdm/no-autostart" ||
-  -e "$doctor_state/lightxdm/startx-attempts" ]]; then
+  -e "$doctor_state/lightxdm/logins" || -e "$doctor_state/lightxdm/startx-attempts" ]]; then
   recover_ok=0
   recover_report+=" live-gnome rc=$rec_rc out=[$rec_out];"
 fi

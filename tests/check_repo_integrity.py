@@ -127,6 +127,8 @@ SOURCED_LIB_RE = re.compile(
 )
 # Unindented only: a source line inside a function or a condition may never run.
 CASE_SOURCE_RE = re.compile(r"source[ \t]+(tests/cases/[^\s;]+\.sh)(?=[\s;]|$)")
+# The script that the login files run themselves, by its path in the package.
+LOGIN_SCRIPT_RE = re.compile(r"\bguard=(/usr/share/\S+\.sh)")
 MODULE_DOCS_PATH = "docs/development.md"
 # lib/x11-startup.sh renders the bundled X11 launchers rather than holding functions extracted from
 # install.sh, so the "Script modules" text describes it instead of a heading of its own.
@@ -580,6 +582,7 @@ def check_installed_paths(
 
     # Installed path -> repo-relative source, as the PKGBUILD's copy_tree and post_package lay them out.
     installs: dict[str, str] = {}
+    executables: set[str] = set()
     for src_rel, (dest_rel, excludes) in copy_rules.items():
         for path in package_files:
             if not path.is_relative_to(src_rel):
@@ -613,8 +616,14 @@ def check_installed_paths(
             path = Path(src_file)
             if path in package_files:
                 installs[installed_path(target_dir, path.name)] = path.as_posix()
+                if any(tok.startswith("-") and tok.endswith("m755") for tok in tokens):
+                    executables.add(installed_path(target_dir, path.name))
 
     check_launcher_paths(root, installs, errors)
+    profile = root / "dotfiles" / ".bash_profile"
+    for script in LOGIN_SCRIPT_RE.findall(profile.read_text(encoding="utf-8")) if profile.is_file() else ():
+        if script not in executables:
+            errors.append(f"dotfiles/.bash_profile runs {script}, which aur/aurgen.install.yaml does not install as 0755")
     anchors = {
         inst: _heading_anchors((root / rel).read_text(encoding="utf-8"))
         for inst, rel in installs.items()

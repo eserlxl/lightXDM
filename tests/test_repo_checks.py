@@ -655,6 +655,30 @@ class RepoIntegrityTests(unittest.TestCase):
             clean = _run_integrity(root)
             self.assertEqual(clean.returncode, 0, clean.stderr)
 
+    def test_script_of_the_login_files_is_installed_executable(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            _create_valid_fixture(root)
+            _write_lib_module(root, "start-guard.sh")
+            (root / "dotfiles" / ".bash_profile").write_text(
+                "local guard=/usr/share/lightxdm/lib/start-guard.sh asked=1\n", encoding="utf-8"
+            )
+            yaml_path = root / "aur" / "aurgen.install.yaml"
+            line = """    - 'install -Dm{} -t "$pkgdir/usr/share/$pkgname/lib" lib/start-guard.sh'\n"""
+            # The copy rule of lib/ alone installs it as 0644.
+            for mode, passes in (("755", True), ("644", False), (None, False)):
+                with self.subTest(mode=mode):
+                    extra = line.format(mode) if mode else ""
+                    yaml_path.write_text(BASE_YAML.replace("\nexecutables:", extra + "\nexecutables:"), encoding="utf-8")
+                    proc = _run_integrity(root)
+                    self.assertEqual(proc.returncode == 0, passes, proc.stderr)
+                    if not passes:
+                        self.assertIn(
+                            "runs /usr/share/lightxdm/lib/start-guard.sh, which aur/aurgen.install.yaml does not "
+                            "install as 0755",
+                            proc.stderr,
+                        )
+
     def test_excluding_sourced_lib_module_in_copy_rules_fails(self):
         lib_block = "lib:\n  source: lib\n  destination: usr/share/$pkgname/lib\n"
         self.assertIn(lib_block, BASE_YAML)

@@ -261,7 +261,7 @@ The rules the privilege audit checked, each with what pins it:
 lightXDM/
 ├── README.md
 ├── install.sh
-├── lib/                     # modules sourced beside the scripts (common.sh, x11-startup.sh, status.sh, doctor.sh, repair.sh, shell-hooks.sh, gpg.sh, sessions.sh, login-programs.sh, checks.sh, preflight.sh, guided.sh, login-mode.sh, desktops.sh, pam.sh, choices.sh, package-changes.sh, dotfiles.sh, paths.sh, display-managers.sh, owner.sh, verify-session.sh, uninstall-home.sh, uninstall-pam.sh, uninstall-display-managers.sh, uninstall-preview.sh, disk-initramfs.sh, disk-password.sh, start-locked.sh) and standalone scripts tty1-login.sh, package-update.sh and login-check.sh
+├── lib/                     # modules sourced beside the scripts (common.sh, x11-startup.sh, status.sh, doctor.sh, repair.sh, shell-hooks.sh, gpg.sh, sessions.sh, login-programs.sh, checks.sh, preflight.sh, guided.sh, login-mode.sh, desktops.sh, pam.sh, choices.sh, package-changes.sh, dotfiles.sh, paths.sh, display-managers.sh, owner.sh, verify-session.sh, uninstall-home.sh, uninstall-pam.sh, uninstall-display-managers.sh, uninstall-preview.sh, disk-initramfs.sh, disk-password.sh, start-locked.sh) and standalone scripts tty1-login.sh, package-update.sh, login-check.sh and start-guard.sh
 ├── enable-autologin.sh
 ├── uninstall.sh
 ├── lint.sh
@@ -372,7 +372,8 @@ the bundled X11 launchers (`dotfiles/.xinitrc-*`), has no section of its own.
     its name in the source point of the `lib/uninstall-home.sh` section.
 - **Package paths:** `aur/aurgen.install.yaml`'s `lib:` section (`source: lib`,
   `destination: usr/share/$pkgname/lib`, `permissions: read-only`) installs every tracked file under
-  `lib/` as `0644` to `/usr/share/lightxdm/lib/<area>.sh`. `uninstall.sh` and the modules it sources
+  `lib/` as `0644` to `/usr/share/lightxdm/lib/<area>.sh`. Only `lib/start-guard.sh` becomes `0755` afterwards, by a line
+  of `post_package`, because the login files run it themselves. `uninstall.sh` and the modules it sources
   (`lib/common.sh`, `lib/disk-initramfs.sh`, `lib/disk-password.sh`, `lib/uninstall-home.sh`,
   `lib/uninstall-pam.sh`, `lib/uninstall-display-managers.sh` and `lib/uninstall-preview.sh`) must stay world-readable,
   tracked as `100644` and installed `0644`: `uninstall_home` and root `preview_home_dotfiles` re-source
@@ -382,7 +383,8 @@ the bundled X11 launchers (`dotfiles/.xinitrc-*`), has no section of its own.
   `/usr/bin/lightxdm-*` launchers (`bin/`), the entry script each one runs under
   `/usr/share/lightxdm/`, every `lib/` module those scripts source and the preset-user template
   `lib/tty1-login.sh` are packaged at their runtime paths. `check_installed_paths` checks relative
-  links to Markdown pages, `LICENSE` and local images in the installed guides and README.
+  links to Markdown pages, `LICENSE` and local images in the installed guides and README, and that the script which
+  `dotfiles/.bash_profile` runs is installed as `0755`.
   `check_alpm_hook` verifies that each hook in `alpm/` is packaged to `/usr/share/libalpm/hooks/`, has the
   `[Trigger]` that its table names (`Operation`, `Type`, `Target`) and `When = PostTransaction`, and that its
   `Exec =` script exists and is packaged: under `pam/` for `lightxdm-login-pacnew.hook`, under `lib/` for
@@ -419,7 +421,10 @@ the bundled X11 launchers (`dotfiles/.xinitrc-*`), has no section of its own.
   After status 0 the output of the same child counts: the lines of `login_program_faults` (`lib/login-programs.sh`).
   Root never runs `ldd` on these programs. It takes at most 16 KiB and eight lines, drops each one with a field that
   holds anything but letters, digits or `/._+:@~$-`, and builds the sentences with `program_fault_texts`. Any other
-  status, the one of the time limit included, says nothing. The script makes no changes and always exits 0.
+  status, the one of the time limit included, says nothing.
+  The last line of the child is `good-login` when `last_good_login` (`lib/package-changes.sh`) finds one, so it is there only
+  when the child came to its end. Root compares that line with this one word and then names `--undo-update` as its own last
+  line. The script makes no changes and always exits 0.
   `tests/cases/packages.sh` supplies a PAM tree, security modules, a passwd entry and stand-ins for `setpriv` and `ldd`.
 - **Completions:** three sections of `aur/aurgen.install.yaml` install them as `0644`, and
   `CONDITIONAL_MAPPINGS` in `tests/check_repo_integrity.py` pins their destinations:
@@ -440,7 +445,7 @@ the bundled X11 launchers (`dotfiles/.xinitrc-*`), has no section of its own.
   `lib/choices.sh`, `lib/package-changes.sh`, `lib/dotfiles.sh`, `lib/paths.sh`, `lib/display-managers.sh`, `lib/owner.sh`,
   `lib/verify-session.sh`, `lib/uninstall-home.sh`, `lib/uninstall-pam.sh`,
   `lib/uninstall-display-managers.sh`, `lib/uninstall-preview.sh`, `lib/tty1-login.sh`, `lib/package-update.sh`,
-  `lib/login-check.sh`, `lib/disk-initramfs.sh`, `lib/disk-password.sh` and `lib/start-locked.sh` are listed in `scripts=()` in
+  `lib/login-check.sh`, `lib/disk-initramfs.sh`, `lib/disk-password.sh`, `lib/start-locked.sh` and `lib/start-guard.sh` are listed in `scripts=()` in
   `lint.sh` (checked by its `git ls-files` completeness check, along with `initcpio/hooks/lightxdm`
   and `initcpio/install/lightxdm`). `lint.sh` checks
   each `lib/*.sh` standalone and also checks `install.sh`, `uninstall.sh`, `enable-autologin.sh`
@@ -684,7 +689,7 @@ locals through dynamic scope; the function table above says what each one reads 
 | `doctor_check_login_hooks` | `run_doctor` | Reads `HOME`, `ZDOTDIR`, `XDG_CONFIG_HOME`, `PERM_OWNER`, `PERM_ADVICE`, and `run_doctor` locals (`json_mode`, `LC_ALL`, `install_cmd`, `recover_cmd`, `home_wait`, `dm_wait`, `de`, `expected_mode`, `fix_de_arg`, `installed_any`); updates `run_doctor`'s `issues`, `warnings` and scratch `diag_msg`; scopes `SHELL_HOOK_STATUS_*` local; carries three `SC2088` directives; calls `diag_record_check`, `perm_fix` (`lib/paths.sh`), `doc_path` (`lib/common.sh`), `inspect_shell_hook_status`, `managed_shell_hook_is_current`, `own_start_block_note` and `shell_hook_link_remedy` (`lib/status.sh`), and `validate_setup_shell`, `shell_has_tty1_hook` and `unseen_zdotdir_note` (`lib/shell-hooks.sh`); runs `zsh -f -n` or `fish --no-config -n` on the login file of the user's own zsh or fish, when that shell is installed, and joins its message to the one "Shell syntax" row |
 | `doctor_check_dotfiles` | `run_doctor` | Reads `HOME`, `SCRIPT_DIR`, `PATH_ISSUE_AT`, `PERM_OWNER`, `PERM_FIX`, `PERM_ADVICE`, and `run_doctor` locals (`json_mode`, `LC_ALL`, `install_cmd`, `recover_cmd`, `refresh_cmd`, `home_wait`, `dm_wait`, `de`, `fix_de_arg`, `installed_any`, `template`, `active_launcher`); updates `run_doctor`'s `issues`, `warnings` and scratch `diag_msg`; scopes `DOTFILE_STATUS_*` and `GPG_SETUP_STATUS_*` local; carries five `SC2034` directives; calls `diag_record_check`, `gpg_autostart_file`, `dotfile_update_targets`, `gpg_helper_file` and `dotfile_record_file` (`lib/dotfiles.sh`), `home_target_parent_is_safe`, `check_dotfile_dir_writable`, `perm_fix` and `state_path_is_safe` (`lib/paths.sh`), `inspect_dotfile_status` and `inspect_gpg_setup_status` (`lib/status.sh`), and `symlinked_state_remedy` (`lib/choices.sh`) |
 | `doctor_check_choices` | `run_doctor` | Reads `HOME`, `PATH_ISSUE_AT`, `PERM_OWNER`, `PERM_FIX`, `PERM_ADVICE`, and `run_doctor` locals (`json_mode`, `LC_ALL`, `install_cmd`, `update_cmd`, `home_wait`, `dm_wait`); updates `run_doctor`'s `issues`, `warnings`, `diag_msg`, `de`, `saved_keyring`, `choices_no_keyring`, `installed_any` and `DIAG_UNFINISHED_DE`; scopes `SAVED_CHOICES_*` and `INSTALL_PENDING_*` local; carries two `SC2034` directives; calls `diag_record_check`, `install_choices_file`, `read_install_choices`, `symlinked_state_remedy`, `install_pending_file`, `read_install_pending`, `install_de_command` and `saved_install_command` (`lib/choices.sh`), and `state_path_is_safe`, `check_dotfile_dir_writable` and `perm_fix` (`lib/paths.sh`) |
-| `doctor_check_session` | `run_doctor` | Reads `HOME`, `PERM_OWNER`, `PERM_ADVICE`, and `run_doctor` locals (`json_mode`, `LC_ALL`, `install_cmd`, `recover_cmd`, `refresh_cmd`, `home_wait`, `dm_wait`, `de`, `installed_any`, `wl`, `xi`); updates `run_doctor`'s `issues`, `warnings`, `template`, `expected_mode`, `active_launcher` and scratch `diag_msg`; calls `diag_record_check`, `xinitrc_template`, `session_command_exists`, `x_server_exists`, `is_builtin_de_id`, `check_template_syntax`, `check_template_not_self` and `check_session_commands` (`lib/sessions.sh`), `login_program_problems` (`lib/login-programs.sh`; its first sentence makes `Session checks` a failure), `validate_repair_target_de` (`lib/repair.sh`; a syntax error names `recover_cmd` only when `--recover` would not stop), `dotfile_unchanged` (`lib/dotfiles.sh`), and `perm_fix` and `move_aside_cmd` (`lib/paths.sh`) |
+| `doctor_check_session` | `run_doctor` | Reads `HOME`, `PERM_OWNER`, `PERM_ADVICE`, and `run_doctor` locals (`json_mode`, `LC_ALL`, `install_cmd`, `recover_cmd`, `refresh_cmd`, `home_wait`, `dm_wait`, `de`, `installed_any`, `wl`, `xi`); updates `run_doctor`'s `issues`, `warnings`, `template`, `expected_mode`, `active_launcher` and scratch `diag_msg`; calls `diag_record_check`, `xinitrc_template`, `session_command_exists`, `x_server_exists`, `is_builtin_de_id`, `check_template_syntax`, `check_template_not_self` and `check_session_commands` (`lib/sessions.sh`), `login_program_problems` (`lib/login-programs.sh`; its first sentence makes `Session checks` a failure), `last_good_login` and `package_changes_since` (`lib/package-changes.sh`; the row names `--undo-update` when a package changed since a good login), `validate_repair_target_de` (`lib/repair.sh`; a syntax error names `recover_cmd` only when `--recover` would not stop), `dotfile_unchanged` (`lib/dotfiles.sh`), and `perm_fix` and `move_aside_cmd` (`lib/paths.sh`) |
 | `keyring_off_remedy` | `doctor_check_pam` | Reads `doctor_check_pam`'s `login_content` and `lines_no_keyring`; calls `pam_lines_to_remove` (`lib/pam.sh`), `pam_has_keyring_rule` and `script_cmd` (`lib/common.sh`) |
 | `doctor_check_pam` | `run_doctor` | Reads `HOME`, `LOGIN_FILE`, `PAM_KEYRING_STATE`, `GNOME_SESSION_TYPE_DEST`, `GNOME_PAM_MARKER`, `GNOME_PAM_TTY_GATE`, `GNOME_PAM_ENV_LINE`, `PAM_GNOME_KEYRING_*`, `PAM_KWALLET_*`, `LIGHTXDM_KEYRING_LINES`, `SESSION_ROOT`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `MACHINE_OWNER_STATUS_CALLER` (a `secondary` caller's own `choices_no_keyring` does not judge lines that are there, nor does the saved one in an unfinished switch judged by its new desktop: `lines_no_keyring`; for a `secondary` caller the record alone names the expected lines, healthy lines of another keyring than its own desktop uses are an `info` row, its own keyring files are checked for the keyring the lines unlock, and `saved_keyring`, `home_wait`, `fix_de_arg` and `DIAG_UNFINISHED_DE` are scoped empty), and `run_doctor` locals (`json_mode`, `LC_ALL`, `install_cmd`, `update_cmd`, `real_user`, `home_wait`, `dm_wait`, `de`, `saved_de`, `DIAG_UNFINISHED_DE`, `fix_de_arg`, `saved_keyring`, `choices_no_keyring`); updates `run_doctor`'s `issues`, `warnings`, `pam_expected`, `keyring_configured` and scratch `diag_msg`; scopes `LOGIN_PATH_*`, `GNOME_PAM_*` local; fails "PAM login" for an empty file or a missing active authentication rule, a missing include or a module that cannot load and would refuse login; warns about the GNOME Keyring auth line of an older release beside any other keyring row; last records "PAM rollback copy" (`info` for a regular copy, `fail` for a symlink or non-regular one, `warn` when it cannot be inspected) and one `warn` "PAM earlier rollback copy" row per earlier copy; calls `diag_record_check`, `keyring_predates_password_change`, `pam_rules_awk`, `pam_has_keyring_rule`, `pam_auth_stack_problem`, `pacnew_rollback_copy_state` and `pacnew_rollback_prev_copies` (`lib/common.sh`), `move_aside_cmd` (`lib/paths.sh`), `login_file_replaced_by_package` and `login_pacnew_logged` (`lib/choices.sh`), `inspect_gnome_pam_status`, `gnome_pam_transfer_steps` (`lib/status.sh`), and `inspect_login_pam_path`, `read_pam_file`, `pam_passwordless_auth_before_keyring`, `read_pam_state_file`, `pam_path_needs_sudo`, `pam_lines_to_add`, `legacy_pam_backup_candidate`, `builtin_de_keyring_backend`, `pam_restore_hint`, `gnome_pam_restore_cmd`, `take_pacnew_preview_opts` and `keyring_unlock_removed` (`lib/pam.sh`), `keyring_off_remedy` |
 | `run_doctor` | `run_install_mode` (`install.sh`, `--doctor [--json]`), `run_fix` and `fix_print_plan` (`lib/repair.sh`, passes `"" "$target_de"` for repair's selected desktop), `check_after_update`, `tests/cases/diagnostics.sh`, `tests/cases/diagnostics-cases.sh` | Resets and reads `_DIAG_CHECKS`; reads `HOME`, `DM_STATE_FILE` and `MACHINE_OWNER_FILE`; declares the locals the groups share; right before `doctor_check_pam` scopes `MACHINE_OWNER_UID`, `OWNER_NOTE`, `MACHINE_OWNER_STATUS_*` and `DIAG_OWNER_SCOPE` local, calls `inspect_machine_owner_status` (`lib/status.sh`) and records `Machine login owner` (info with `DIAG_OWNER_SCOPE` set for a secondary user; warn, also with it set, when no owner is recorded and either `machine_login_is_fresh 0` (`lib/owner.sh`) finds shared state or a desktop is saved; with it set too, warn when the record needs root to inspect and fail for an unsafe directory or record or an invalid record; no row for the owner), using `saved_install_command` (`lib/choices.sh`) for a saved desktop without visible shared state; calls `login_actor_uid` (`lib/common.sh`); calls its prelude and summary helpers and `doctor_check_choices`, `doctor_check_session`, `doctor_check_login_hooks`, `doctor_check_autostart`, `doctor_check_dotfiles`, `doctor_check_pam`, `doctor_check_boot` and `doctor_check_environment` (check names per group: the table in [`run_doctor` check groups](#run_doctor-check-groups); `doctor_check_environment` is warn-only, checking wrapper and crash-window only below a real, searchable `~/.config/lightxdm` and also warning on a present `autostart-delay` under a symlinked `~/.config` or `~/.config/lightxdm`) |
@@ -805,8 +810,8 @@ second account.
   - `run_resume_autostart` (`lib/repair.sh`) never runs `sudo` (`run_install_mode` (`install.sh`)
     refuses `EUID -eq 0` on live runs). In preview (`$1 == 1`), it prints `TTY1 auto-start is not paused (...)`
     when no pause marker exists, or `Remove auto-start pause marker:`
-    and the `Clear crash-loop attempt counter:` lines from its `clear_autostart_pause 1` call; it
-    changes no dotfile.
+    and the `Clear crash-loop attempt counter:` and `Forget the starts after the last good login:` lines from its
+    `clear_autostart_pause 1` call; it changes no dotfile.
   - `run_fix` preview (`$2 == 1`) never prompts for `sudo`: it prints `Nothing to fix ...` or
     `Fix plan for de=... (dry run; no files changed):` covering Xauthority, `run_recover ... 1` /
     `copy_gpg_dotfiles 1` / `clear_autostart_pause 1` / `apply_shell_hook ... 1`, `PAM probe:` or
@@ -826,7 +831,7 @@ second account.
 | `pause_marker_remedy` | `check_pause_marker_removable`, `doctor_check_autostart` (`lib/doctor.sh`), `print_install_summary` (`install.sh`) | Reads `HOME`, `PERM_FIX` (leaves `PERM_OWNER` via `perm_fix`); writes caller-local `PAUSE_RESUME`, `PAUSE_FIRST` (`PAUSE_FIRST` read outside `lib/repair.sh`, SC2034 standalone) |
 | `check_pause_marker_removable` | `run_recover`, `run_resume_autostart`, `fix_inspect_home_dotfiles` | Reads `HOME`; scopes `PAUSE_RESUME`, `PAUSE_FIRST` local |
 | `clear_autostart_pause` | `run_recover`, `run_resume_autostart`, `fix_apply_home`, `fix_print_plan` | Reads `HOME`; removes the pause marker (unlinking a marker symlink), unless it lies in a symlinked config directory, and calls `clear_launch_attempt_counters`; rewrites no dotfile |
-| `clear_launch_attempt_counters` | `clear_autostart_pause` | Uses `user_state_file`, `runtime_attempts_file` (`lib/dotfiles.sh`) and `state_path_is_safe` (`lib/paths.sh`), reading `HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` |
+| `clear_launch_attempt_counters` | `clear_autostart_pause` | Also removes the starts after the last good login from `logins`. Uses `user_state_file`, `runtime_attempts_file` (`lib/dotfiles.sh`), `install_choices_readable` (`lib/choices.sh`) and `state_path_is_safe` (`lib/paths.sh`), reading `HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` |
 | `run_recover` | `run_install_mode` (`install.sh`, `--recover`), `fix_apply_home`, `fix_print_plan`, `tests/cases/diagnostics.sh` | Reads `HOME`, `PATH_ISSUE_AT`; scopes `UPDATE_RUN=0` (for `copy_dotfile`), `REPAIR_*`, `SHELL_HOOK_STATUS_*` local; stops on a state directory it cannot write before it copies a dotfile |
 | `active_launcher_fails` | `run_resume_autostart`, `fix_inspect_launch_triggers`, `start_locked_problem` (`lib/start-locked.sh`) | Reads `HOME`; calls `check_template_syntax`, `check_session_commands` (`lib/sessions.sh`) |
 | `run_resume_autostart` | `run_install_mode` (`install.sh`, `--resume-autostart`) | Reads `HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`; scopes `REPAIR_TARGET_DE`, `REPAIR_TEMPLATE` local. Calls `move_aside_cmd` (`lib/paths.sh`) and never runs `sudo` |
@@ -1216,7 +1221,7 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
 | `login_program_faults` | `login_program_problems`, `lib/login-check.sh` (indirect, child) | Prints program, kind (`library`, `version`, `symbol`), library, what is missing and the file that asks for it, with tabs between and `-` for a field without a value |
 | `_login_file_package` | `program_fault_texts` | Reads `pam_probe_home`; prints the package and version of a file, nothing for a file that no package owns or that is below that home |
 | `program_fault_texts` | `login_program_problems`, `lib/login-check.sh` (indirect, outside a function) | Reads the lines of `login_program_faults` from standard input; prints one sentence for each cause, with every program that it keeps from opening |
-| `login_program_problems` | `doctor_check_session` (`lib/doctor.sh`) | None; prints a sentence for each cause that keeps a program from opening |
+| `login_program_problems` | `doctor_check_session` (`lib/doctor.sh`), `run_undo_update` (`lib/package-changes.sh`), `ask_after_failed_start` (`lib/start-guard.sh`) | None; prints a sentence for each cause that keeps a program from opening |
 
 ### `lib/checks.sh` (environment, desktop-target and Xauthority checks)
 
@@ -1669,7 +1674,7 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
 | --- | --- | --- |
 | `install_choices_file` | `read_install_choices`, `save_install_choices`, `update_install_choices_keyring`, `saved_install_de`, `saved_install_args` (`lib/choices.sh`), `preview_install`, `run_install_mode` and `install_main` (`install.sh`), `update_package_plan` and `update_packages` (`lib/desktops.sh`), `status_collect_choices` (`lib/status.sh`), `run_preflight_checks` (`lib/preflight.sh`), `doctor_check_choices` (`lib/doctor.sh`), `run_fix` (`lib/repair.sh`), `run_login_mode` (`lib/login-mode.sh`), `renew_after_package_update` (`lib/dotfiles.sh`) | None directly (wraps `user_state_file` in `lib/dotfiles.sh`, reading `XDG_STATE_HOME`, `HOME`) |
 | `install_pending_file` | `read_install_pending`, `write_install_pending` (`lib/choices.sh`), `apply_install` (`install.sh`), `status_collect_choices` (`lib/status.sh`), `doctor_check_choices` (`lib/doctor.sh`), `renew_after_package_update` (`lib/dotfiles.sh`) | None directly (wraps `user_state_file` in `lib/dotfiles.sh`, reading `XDG_STATE_HOME`, `HOME`) |
-| `install_choices_readable` | `read_install_pending`, `read_install_choices`, `update_package_plan` and `update_packages` (`lib/desktops.sh`), `last_good_login` (`lib/package-changes.sh`) | None directly (calls `state_path_is_safe` in `lib/paths.sh`) |
+| `install_choices_readable` | `read_install_pending`, `read_install_choices`, `update_package_plan` and `update_packages` (`lib/desktops.sh`), `last_good_login` (`lib/package-changes.sh`), `clear_launch_attempt_counters` (`lib/repair.sh`) | None directly (calls `state_path_is_safe` in `lib/paths.sh`) |
 | `read_install_pending` | `run_install_mode` (`install.sh`, `--update`), `init_template_command` (`lib/sessions.sh`), `status_collect_choices` (`lib/status.sh`), `doctor_check_choices` (`lib/doctor.sh`), `validate_repair_target_de` (`lib/repair.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`) | Writes caller-local `INSTALL_PENDING_DE`, `INSTALL_PENDING_UPDATE`, `INSTALL_PENDING_STARTED` (`SC2034` standalone on `read_install_pending`); calls `install_pending_file`, `install_choices_readable`, `is_valid_de_id` (`lib/sessions.sh`) |
 | `install_de_command` | `saved_install_command` (`lib/choices.sh`), `run_install_mode` (`install.sh`, `--update`), `doctor_check_choices` and `diag_record_check` (`lib/doctor.sh`), `validate_repair_target_de` (`lib/repair.sh`), `init_xinitrc_template` (`lib/sessions.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`) | None (prints `<cmd> --de <id>` for a built-in desktop or `<cmd> --no-packages --de <id>` otherwise; calls `is_builtin_de_id` in `lib/sessions.sh`); messages about an unfinished install put the `PENDING_OPTIONS_NOTE` text of `install.sh` behind it |
 | `saved_install_command` | `run_install_mode` (`install.sh`, `--update`), `note_fresh_machine_login` and `ask_update_owner` (`lib/owner.sh`), `doctor_check_choices` and `run_doctor` (`lib/doctor.sh`), `init_xinitrc_template` (`lib/sessions.sh`), `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`) | None directly (runs `shared_login=0 saved_install_args 1` in a subshell with stderr dropped, joins lines with `printf %q` after `<install_cmd>`, adds `--no-packages` for custom ids when absent via `is_builtin_de_id` in `lib/sessions.sh`, and falls back to `install_de_command`) |
@@ -1678,8 +1683,8 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
 | `save_install_choices` | `update_install_choices_keyring` (`lib/choices.sh`), `apply_install` (`install.sh`), `tests/cases/home-files.sh`, `tests/cases/update-and-pam-only.sh`, `tests/cases/state-and-owner.sh` (`tests/cases/login.sh` overrides after sourcing `install.sh`) | None directly (calls `install_choices_file`, and `state_path_is_safe` in `lib/paths.sh`, `ensure_user_state_dir` and `remember_state_home` in `lib/dotfiles.sh`, `is_builtin_de_id` in `lib/sessions.sh`, `needs_gnome_session_type` in `lib/pam.sh`, `log` in `lib/common.sh`) |
 | `update_install_choices_keyring` | `install_main` (`install.sh`, `--pam-only`), `run_login_mode` (`lib/login-mode.sh`), `tests/cases/update-and-pam-only.sh` | Scopes `SAVED_CHOICES_*` local; calls `install_choices_file`, `read_install_choices`, `save_install_choices`, `log` (`lib/common.sh`) |
 | `login_file_replaced_by_package` | `capture_replaced_login_sum`, `status_collect_pam` (`lib/status.sh`), `doctor_check_pam` (`lib/doctor.sh`), `tests/cases/home-files.sh` | Reads `LOGIN_FILE`, `PAM_LOGIN_BASE_STATE`; calls `read_pam_file`, `read_pam_backup_file`, `read_pam_state_file` (`lib/pam.sh`) |
-| `pacman_log_file` | `login_pacnew_logged`, `package_changes_since` and `run_undo_update` (`lib/package-changes.sh`) | Reads `PACMAN_LOG_FILE` |
-| `pacman_log_times` | `login_pacnew_logged`, `package_changes_since` (`lib/package-changes.sh`) | None |
+| `pacman_log_file` | `login_pacnew_logged`, `package_changes_since`, `unfinished_update` and `run_undo_update` (`lib/package-changes.sh`) | Reads `PACMAN_LOG_FILE` |
+| `pacman_log_times` | `login_pacnew_logged`, `package_changes_since` and `unfinished_update` (`lib/package-changes.sh`) | None |
 | `login_pacnew_logged` | `start_update_run`, `status_collect_pam` (`lib/status.sh`), `doctor_check_pam` (`lib/doctor.sh`), `tests/cases/update-and-pam-only.sh` | Reads `LOGIN_FILE`, `PAM_LOGIN_BASE_STATE`; calls `pacman_log_file`, `pacman_log_times`, `pam_path_needs_sudo` (`lib/pam.sh`) |
 | `capture_replaced_login_sum` | `start_update_run`, `prepare_login_base_record` | Reads `LOGIN_FILE`; writes `UPDATE_LOGIN_SUM`; calls `login_file_replaced_by_package`, `read_pam_file` (`lib/pam.sh`) |
 | `start_update_run` | `install_main` (`install.sh`, `--update`), `tests/cases/update-and-pam-only.sh` (`tests/cases/login.sh` overrides after sourcing `install.sh`) | Writes `UPDATE_RUN`, `UPDATE_RESTORE_PAM`, `UPDATE_LOGIN_SUM` (reads `UPDATE_LOGIN_SUM`); calls `capture_replaced_login_sum`, `login_pacnew_logged` |
@@ -1694,11 +1699,13 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
 
 - **Source point:** `install.sh`, after `lib/choices.sh`.
 - **Record of the last good login:** the file `logins` in the state directory of the account. Its first line is
-  `good <seconds since 1970> <boot id> <program>`. This module only reads it.
+  `good <seconds since 1970> <boot id> <program>`. This module only reads it; `lib/start-guard.sh` writes it.
 - **`package_changes_since`** needs no root and prints only its lines, `name<TAB>old<TAB>new<TAB>repo|foreign`,
   sorted by name, with `-` for "not installed". It returns 1 without a readable log, 2 when a time in the log
   or an answer of pacman cannot be read, and 3 when the log begins after that time, as it does after a rotation. One pass of `awk` picks the lines from the day before that time on, and
   only their stamps are converted.
+- **`unfinished_update`** says nothing when it cannot tell: while a package manager runs, or when `hidepid` hides the
+  processes of root.
 - **Names and versions** come from a log, so only what looks like a name and a version of pacman gets through.
   They reach pacman as arguments behind `--`.
 - **The cache comes first,** for packages of no repository as well: one that has left the repositories since then
@@ -1710,10 +1717,50 @@ guard) and passes `main`'s `plan_install_owner` locals (`install_uid`, `claim_ow
 
 | Function | Callers | Globals read / written |
 | --- | --- | --- |
-| `last_good_login` | `run_undo_update` | None directly (calls `user_state_file` in `lib/dotfiles.sh` and `install_choices_readable` in `lib/choices.sh`) |
+| `last_good_login` | `run_undo_update`, `doctor_check_session` (`lib/doctor.sh`), `ask_after_failed_start` (`lib/start-guard.sh`), `lib/login-check.sh` (indirect, child) | None directly (calls `user_state_file` in `lib/dotfiles.sh` and `install_choices_readable` in `lib/choices.sh`) |
 | `_cached_package` | `run_undo_update` | Reads caller-local `cache_dirs`; prints the file of a package version in them |
-| `package_changes_since` | `run_undo_update`, `tests/cases/update-and-pam-only.sh` | None directly (calls `pacman_log_file` and `pacman_log_times` in `lib/choices.sh`) |
-| `run_undo_update` | `run_install_mode` (`install.sh`, `--undo-update`) | Calls `last_good_login`, `package_changes_since`, `pacman_log_file` (`lib/choices.sh`), `check_root`, `script_cmd` and `log` (`lib/common.sh`), `desktop_user` (`lib/owner.sh`) and `authenticate_sudo` (`install.sh`) |
+| `package_changes_since` | `run_undo_update`, `doctor_check_session` (`lib/doctor.sh`), `ask_after_failed_start` (`lib/start-guard.sh`), `tests/cases/update-and-pam-only.sh` | None directly (calls `pacman_log_file` and `pacman_log_times` in `lib/choices.sh`) |
+| `unfinished_update` | `ask_after_failed_start` (`lib/start-guard.sh`), `tests/cases/start-guard.sh` | Reads `PACMAN_DB_DIR`; prints one line for a lock file that pacman left behind and one for a transaction that did not end, each with its command (calls `pacman_log_file` and `pacman_log_times` in `lib/choices.sh`) |
+| `run_undo_update` | `run_install_mode` (`install.sh`, `--undo-update`) | Calls `last_good_login`, `package_changes_since`, `login_program_problems` (`lib/login-programs.sh`; a program that still cannot open makes the status 1), `pacman_log_file` (`lib/choices.sh`), `check_root`, `script_cmd` and `log` (`lib/common.sh`), `desktop_user` (`lib/owner.sh`) and `authenticate_sudo` (`install.sh`) |
+
+### `lib/start-guard.sh` (the record of logins, and the question after a start that did not become a desktop)
+
+- **Who runs it:** `_lightxdm_record_attempt` in `dotfiles/.bash_profile`, which the start blocks of zsh and fish embed, by
+  its path in the package. No script sources it, and a clone has no such screen. `ask <file>` answers 0 to start the
+  desktop and 3 for the shell; after any other status the login goes on as if nobody had asked. `watch <file> <pid>` runs in
+  the background, with the process that the desktop replaces.
+- **Record:** `logins` in the state directory. Its first line is the last good login, `good <seconds since 1970>
+  <boot id> <program>`, with `-` for a desktop without a known shell. Below it is a line for each start since then:
+  `start <seconds> <boot id> [<seconds it lived>]`, or `empty <seconds> <boot id>` for one with empty settings that worked.
+- **Limits:** a shell of the list in `watch_start` has to live for ten seconds, a desktop without one for 30, and the
+  script ends after 90. Lifetimes come from `/proc/uptime`, because the network can set the clock by hours during a login.
+  The 30 and the 90 count turns of the loop, because that time goes on while the computer sleeps.
+- **Which shell has to come:** none after a login that had none. Otherwise the one that belongs to the start command in the
+  start file, because an update writes that file anew without changing the desktop. When the file names none of these
+  commands, or several, the shell of the last good login counts as long as the file is older than that login.
+- **It never holds up a login.** The watcher closes the lock of the login file that it inherits. Every surprise ends the
+  script, and the desktop starts.
+- **Empty settings:** `write_empty_start` writes `$XDG_RUNTIME_DIR/lightxdm-empty/start`. The start blocks put it before
+  the start file when it is there. It removes itself first, so it serves one start. `dconf.service` and `xfconfd.service`
+  belong to the service manager of the user and can outlive a login. They would show the user's own settings in that
+  session and write its changes there, so the script names the two folders to the service manager and ends both. `tidy`
+  undoes that after the desktop, and before the next start when the session was cut off.
+- **The size of the console:** what leaves a text console at the top cannot be read any more, so `ask_after_failed_start`
+  takes the longest of three lengths of `failure_text` that fits.
+- **The key `b`:** pacman runs in the foreground with a terminal on which only Ctrl+C is a signal.
+- **Package & lint:** `/usr/share/lightxdm/lib/start-guard.sh` (`aur/aurgen.install.yaml`, `0755`); listed in `lint.sh`
+  `scripts=()`. Tested by `tests/cases/start-guard.sh`. `copy_without_host_cmdline` (`tests/fixtures.sh`) keeps the
+  script of an installed package out of the other rows.
+
+| Function | Callers | Globals read / written |
+| --- | --- | --- |
+| `replace_logins` | `watch_start`, `ask_after_failed_start` | Reads `logins` and `mine`, the last line that the caller knows; writes the caller's `lines`; replaces the file only while its last line is still that one |
+| `desktop_runs` | `watch_start` | Reads `HOME`; with `return-to-shell` the login shell needs a child |
+| `watch_start` | `lib/start-guard.sh` (outside a function) | Reads `HOME`, `UID`, `boot`, `empty`; writes `mine` |
+| `write_empty_start` | `ask_after_failed_start` | Reads `XDG_RUNTIME_DIR`, `empty`, `logins` |
+| `end_empty_start` | `ask_after_failed_start`, `lib/start-guard.sh` (outside a function) | Reads `empty`; ends each process whose environment names that folder |
+| `failure_text` | `ask_after_failed_start` | Reads the caller's `problems`, `unfinished`, `since`, `told`, `changes` and `word` |
+| `ask_after_failed_start` | `lib/start-guard.sh` (indirect, outside a function) | Reads `UID`, `BASH`, `XDG_RUNTIME_DIR`, `logins`, `boot`, `empty`; writes `saved` and `mine`; sources `install.sh` for `login_program_problems` (`lib/login-programs.sh`), `last_good_login`, `package_changes_since` and `unfinished_update` (`lib/package-changes.sh`) |
 
 ### `lib/paths.sh` (shared home/state path and permission guards)
 

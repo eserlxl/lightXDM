@@ -241,6 +241,9 @@ if [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == 
     elif [[ -e $_lightxdm_wrapper || -L $_lightxdm_wrapper ]]; then
       printf "%s\n" "TTY1 session wrapper ignored: $_lightxdm_wrapper must be a regular executable file you own." >&2
     fi
+    _lightxdm_empty=${XDG_RUNTIME_DIR:-}/lightxdm-empty/start
+    [[ ! -f $_lightxdm_empty || ! -x $_lightxdm_empty || ! -O $_lightxdm_empty ]] ||
+      _lightxdm_command=("$_lightxdm_empty" "${_lightxdm_command[@]}")
     if [[ -e $HOME/.config/lightxdm/return-to-shell ]]; then
       if [[ -e $HOME/.config/lightxdm/session-journal ]] && command -v systemd-cat >/dev/null 2>&1; then
         systemd-cat -t lightxdm "${_lightxdm_command[@]}"
@@ -255,7 +258,7 @@ if [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == 
       exec "${_lightxdm_command[@]}"
     fi
   fi
-  unset _lightxdm_launcher _lightxdm_wrapper _lightxdm_command _lightxdm_cmd _lightxdm_note
+  unset _lightxdm_launcher _lightxdm_wrapper _lightxdm_empty _lightxdm_command _lightxdm_cmd _lightxdm_note
 elif [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == /dev/tty1 && -e $HOME/.config/lightxdm/no-autostart ]]; then
   _lightxdm_cmd="bash install.sh" _lightxdm_note=" (type install.sh commands in the lightXDM folder)"
   if command -v lightxdm-install >/dev/null 2>&1; then
@@ -291,6 +294,10 @@ if status is-login; and status is-interactive; and test -z "$DISPLAY"; and test 
       set _lightxdm_command $_lightxdm_wrapper $_lightxdm_launcher
     else if test -e "$_lightxdm_wrapper"; or test -L "$_lightxdm_wrapper"
       printf "%s\n" "TTY1 session wrapper ignored: $_lightxdm_wrapper must be a regular executable file you own." >&2
+    end
+    set -l _lightxdm_empty "$XDG_RUNTIME_DIR/lightxdm-empty/start"
+    if test -f "$_lightxdm_empty"; and test -x "$_lightxdm_empty"; and test -O "$_lightxdm_empty"
+      set _lightxdm_command $_lightxdm_empty $_lightxdm_command
     end
     if test -e "$HOME/.config/lightxdm/return-to-shell"
       if test -e "$HOME/.config/lightxdm/session-journal"; and command -q systemd-cat

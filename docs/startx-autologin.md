@@ -190,11 +190,25 @@ if [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == 
         return 1
     fi
 
+    # The package keeps a record of the starts. After one that did not become a desktop its script says why and asks what
+    # to do: 0 starts the desktop, 3 opens the shell, anything else goes on as if nobody had asked.
+    local logins="$root/lightxdm/logins" guard=/usr/share/lightxdm/lib/start-guard.sh asked=1
+    local empty="${XDG_RUNTIME_DIR:-}/lightxdm-empty"
+    local -a starts=()
+    [[ ! -f $logins ]] || mapfile -t starts 2>/dev/null <"$logins" || :
+    if [[ -z ${LIGHTXDM_START_LOCKED:-} && ${#starts[@]} -gt 0 && ${starts[-1]} != "good "* && -x $guard ]]; then
+        asked=0
+        "$guard" ask "$logins" || asked=$?
+        (( asked != 3 )) || return 1
+    fi
+    # Empty settings that an earlier login asked for are not for this start.
+    (( asked == 0 )) || [[ ! -e $empty ]] || { "$guard" tidy "$logins" || rm -rf -- "$empty"; } 2>/dev/null
+
     # An opt-in keypress window opens the TTY1 shell for this login only. It waits before taking any
     # lock or recording an attempt, so a skipped launch leaves no trace. --start-locked sets
     # LIGHTXDM_START_LOCKED=1 to skip it because nobody sits at the keyboard to press a key.
     local delay_file="$HOME/.config/lightxdm/autostart-delay" delay="" saved=""
-    if [[ -z ${LIGHTXDM_START_LOCKED:-} && ( -e $delay_file || -L $delay_file ) ]]; then
+    if (( asked != 0 )) && [[ -z ${LIGHTXDM_START_LOCKED:-} && ( -e $delay_file || -L $delay_file ) ]]; then
         if [[ ! -L $HOME/.config && ! -L ${delay_file%/*} ]]; then
             if [[ -f $delay_file && ! -L $delay_file ]]; then
                 { IFS= read -r delay <"$delay_file"; } 2>/dev/null || :
@@ -283,8 +297,9 @@ if [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == 
         recent=""
         if [[ -e $file ]]; then
             [[ -f $file && -r $file ]] || continue
+            # Somebody who answered the question knows of the starts before: the count begins anew.
             while IFS= read -r ts || [[ -n $ts ]]; do
-                if [[ -n $ts && ${#ts} -le 18 && $ts != *[!0123456789]* ]] &&
+                if (( asked != 0 )) && [[ -n $ts && ${#ts} -le 18 && $ts != *[!0123456789]* ]] &&
                     (( now - 10#$ts >= 0 && now - 10#$ts <= window )); then
                     recent+="$ts"$'\''\n'\''
                     if (( ++count >= 3 )); then break; fi
@@ -318,6 +333,10 @@ if [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == 
         tmp=$(mktemp -- "${file%/*}/.startx-attempts.XXXXXX" 2>/dev/null) || continue
         if printf "%s%s\n" "${histories[i]}" "$now" 2>/dev/null >| "$tmp" &&
             mv -Tf -- "$tmp" "$file" 2>/dev/null; then
+            # The desktop takes the place of the login shell, which is the parent of this function in zsh and fish.
+            parent=$$
+            [[ $- == *i* ]] || parent=$PPID
+            [[ $file != "$persistent" || ! -x $guard ]] || setsid -f "$guard" watch "$logins" "$parent" </dev/null >/dev/null 2>&1
             return 0
         fi
         rm -f -- "$tmp"
@@ -333,6 +352,9 @@ _lightxdm_record_attempt'; then
     elif [[ -e $_lightxdm_wrapper || -L $_lightxdm_wrapper ]]; then
       printf "%s\n" "TTY1 session wrapper ignored: $_lightxdm_wrapper must be a regular executable file you own." >&2
     fi
+    _lightxdm_empty=${XDG_RUNTIME_DIR:-}/lightxdm-empty/start
+    [[ ! -f $_lightxdm_empty || ! -x $_lightxdm_empty || ! -O $_lightxdm_empty ]] ||
+      _lightxdm_command=("$_lightxdm_empty" "${_lightxdm_command[@]}")
     if [[ -e $HOME/.config/lightxdm/return-to-shell ]]; then
       if [[ -e $HOME/.config/lightxdm/session-journal ]] && command -v systemd-cat >/dev/null 2>&1; then
         systemd-cat -t lightxdm "${_lightxdm_command[@]}"
@@ -347,7 +369,7 @@ _lightxdm_record_attempt'; then
       exec "${_lightxdm_command[@]}"
     fi
   fi
-  unset _lightxdm_launcher _lightxdm_wrapper _lightxdm_command _lightxdm_cmd _lightxdm_note
+  unset _lightxdm_launcher _lightxdm_wrapper _lightxdm_empty _lightxdm_command _lightxdm_cmd _lightxdm_note
 elif [[ -o interactive && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == /dev/tty1 && -e $HOME/.config/lightxdm/no-autostart ]]; then
   _lightxdm_cmd="bash install.sh" _lightxdm_note=" (type install.sh commands in the lightXDM folder)"
   if command -v lightxdm-install >/dev/null 2>&1; then
@@ -396,11 +418,25 @@ if status is-login; and status is-interactive; and test -z "$DISPLAY"; and test 
         return 1
     fi
 
+    # The package keeps a record of the starts. After one that did not become a desktop its script says why and asks what
+    # to do: 0 starts the desktop, 3 opens the shell, anything else goes on as if nobody had asked.
+    local logins="$root/lightxdm/logins" guard=/usr/share/lightxdm/lib/start-guard.sh asked=1
+    local empty="${XDG_RUNTIME_DIR:-}/lightxdm-empty"
+    local -a starts=()
+    [[ ! -f $logins ]] || mapfile -t starts 2>/dev/null <"$logins" || :
+    if [[ -z ${LIGHTXDM_START_LOCKED:-} && ${#starts[@]} -gt 0 && ${starts[-1]} != "good "* && -x $guard ]]; then
+        asked=0
+        "$guard" ask "$logins" || asked=$?
+        (( asked != 3 )) || return 1
+    fi
+    # Empty settings that an earlier login asked for are not for this start.
+    (( asked == 0 )) || [[ ! -e $empty ]] || { "$guard" tidy "$logins" || rm -rf -- "$empty"; } 2>/dev/null
+
     # An opt-in keypress window opens the TTY1 shell for this login only. It waits before taking any
     # lock or recording an attempt, so a skipped launch leaves no trace. --start-locked sets
     # LIGHTXDM_START_LOCKED=1 to skip it because nobody sits at the keyboard to press a key.
     local delay_file="$HOME/.config/lightxdm/autostart-delay" delay="" saved=""
-    if [[ -z ${LIGHTXDM_START_LOCKED:-} && ( -e $delay_file || -L $delay_file ) ]]; then
+    if (( asked != 0 )) && [[ -z ${LIGHTXDM_START_LOCKED:-} && ( -e $delay_file || -L $delay_file ) ]]; then
         if [[ ! -L $HOME/.config && ! -L ${delay_file%/*} ]]; then
             if [[ -f $delay_file && ! -L $delay_file ]]; then
                 { IFS= read -r delay <"$delay_file"; } 2>/dev/null || :
@@ -489,8 +525,9 @@ if status is-login; and status is-interactive; and test -z "$DISPLAY"; and test 
         recent=""
         if [[ -e $file ]]; then
             [[ -f $file && -r $file ]] || continue
+            # Somebody who answered the question knows of the starts before: the count begins anew.
             while IFS= read -r ts || [[ -n $ts ]]; do
-                if [[ -n $ts && ${#ts} -le 18 && $ts != *[!0123456789]* ]] &&
+                if (( asked != 0 )) && [[ -n $ts && ${#ts} -le 18 && $ts != *[!0123456789]* ]] &&
                     (( now - 10#$ts >= 0 && now - 10#$ts <= window )); then
                     recent+="$ts"$'\''\\n'\''
                     if (( ++count >= 3 )); then break; fi
@@ -524,6 +561,10 @@ if status is-login; and status is-interactive; and test -z "$DISPLAY"; and test 
         tmp=$(mktemp -- "${file%/*}/.startx-attempts.XXXXXX" 2>/dev/null) || continue
         if printf "%s%s\\n" "${histories[i]}" "$now" 2>/dev/null >| "$tmp" &&
             mv -Tf -- "$tmp" "$file" 2>/dev/null; then
+            # The desktop takes the place of the login shell, which is the parent of this function in zsh and fish.
+            parent=$$
+            [[ $- == *i* ]] || parent=$PPID
+            [[ $file != "$persistent" || ! -x $guard ]] || setsid -f "$guard" watch "$logins" "$parent" </dev/null >/dev/null 2>&1
             return 0
         fi
         rm -f -- "$tmp"
@@ -538,6 +579,10 @@ _lightxdm_record_attempt'
       set _lightxdm_command $_lightxdm_wrapper $_lightxdm_launcher
     else if test -e "$_lightxdm_wrapper"; or test -L "$_lightxdm_wrapper"
       printf "%s\n" "TTY1 session wrapper ignored: $_lightxdm_wrapper must be a regular executable file you own." >&2
+    end
+    set -l _lightxdm_empty "$XDG_RUNTIME_DIR/lightxdm-empty/start"
+    if test -f "$_lightxdm_empty"; and test -x "$_lightxdm_empty"; and test -O "$_lightxdm_empty"
+      set _lightxdm_command $_lightxdm_empty $_lightxdm_command
     end
     if test -e "$HOME/.config/lightxdm/return-to-shell"
       if test -e "$HOME/.config/lightxdm/session-journal"; and command -q systemd-cat
@@ -650,25 +695,65 @@ For either account the helper warns if `getent passwd` returns status `2`, a dif
 
 If no desktop starts, switch to a console with a login prompt. Try Ctrl+Alt+F2, or Ctrl+Alt+F3 if Ly occupies TTY2. Log in and run `lightxdm-install --doctor` or `bash install.sh --doctor` in your clone. Check [logs and repairs](#automated-diagnostics-and-repair) before resuming.
 
+### When the desktop did not come up
+
+With the package, the next login on TTY1 says what is known about the last start. It asks before it starts the desktop again:
+
+```
+  The desktop ended 2 s after its start at 14:02.
+
+  These programs cannot open:
+    kwin_wayland (kwin 6.8.4-3) and plasmashell (plasma-workspace 6.8.4-1) need Qt_6.12 of libQt6Qml.so.6, which qt6-declarative 6.11.1-1 does not have.
+
+  Packages changed since the last good login (2026-12-30 09:12): 148
+    linux 6.17.1.arch1-1 -> 6.17.2.arch1-1
+    ...
+    ... and 142 more
+
+  Enter  start the desktop
+  e      start it once with empty settings; your own stay as they are
+  b      take the packages back to the versions of the last good login
+  s      open a shell
+  w      it did work: start the desktop, and count that start as a good login
+```
+
+The first line can also say that the desktop never became ready, or that the computer went down before it was ready. The screen names an update that pacman did not finish. It lists at most four causes and six changed packages, those of the kernel, the graphics and the desktop first. On a console with few lines it shortens these lists, so that nothing scrolls away. The packages changed since the last good login. That does not make them the cause.
+
+- **Enter** starts the desktop as usual.
+- **e** starts it once with empty folders below `$XDG_RUNTIME_DIR` in the place of `~/.config` and `~/.cache`. Your own settings and your wallet stay where they are. The services that keep the settings of GNOME, Xfce and others start anew for that session. What you set there is gone when it ends, and a program that it leaves running ends too. Those services are the same for all logins of the account, so do not change settings in another one meanwhile. If this start works, the next login says so: look for the fault in your own settings.
+- **b** is there when a package of a repository changed. It runs [`--undo-update`](#take-the-packages-back) and then asks again.
+- **s** or Ctrl+C opens a shell. The next login asks again.
+- **w** is for a desktop that worked although lightXDM could not see it, for example because you use another panel. It counts as good from then on.
+
+**What counts as a good login.** The panel or shell of Plasma, GNOME, Cinnamon, Budgie, Xfce, LXQt, LXDE or MATE has run for ten seconds. A desktop without one of them, such as i3 or Sway, has to run for 30 seconds. That is enough when the last good login had none either. Otherwise the panel of the desktop that your start file names has to come, because a desktop that lost its panel would count as good. When you changed that file since then and it names none of these desktops, 30 seconds are enough. If you log out sooner, the next login asks too. A normal shutdown while the desktop is there is no failure.
+
+**What is written down.** The file `logins` in the [state directory](installation.md#uninstall) holds the last good login in its first line and the starts since then below it. A small script watches each start until it counts as good, for 90 seconds at most. After that nothing stays in memory.
+
+**With autologin** the desktop starts by itself after 20 seconds without a key, and any other key stops that. After three failed starts in a row it waits for a key. It also waits when the computer was restarted since the failed start, because the desktop may have frozen it. **So an unattended computer that loses power in the first seconds of a start waits for a key.**
+
+A [pause](#why-automatic-startup-pauses) and `lightxdm.autostart=0` come first, and then nothing is asked. An answer takes the place of the [wait for a key](#wait-for-a-key-on-tty1), and the count of starts that leads to a pause begins anew. `--start-locked` never asks. `--recover`, `--fix` and `--resume-autostart` forget the failed starts when they lift a pause, and keep the last good login.
+
+**A clone has no such screen and records no logins.** The start blocks look for the script only where the package installs it, in `/usr/share/lightxdm/lib/start-guard.sh`.
+
 ### Why automatic startup pauses
 
 Before starting the desktop, the Bash, zsh and fish blocks record an attempt in `startx-attempts` in the [state directory](installation.md#uninstall), normally `~/.local/state/lightxdm`. They rename a temporary file into place. If necessary they can use `$XDG_RUNTIME_DIR/lightxdm-startx-attempts` when you own that directory and its mode is `700`. **If neither location works, you get a diagnostic and an interactive shell on TTY1.** A busy counter lock also skips startup for that login.
 
 While `loginctl show-seat seat0 -p CanGraphical --value` says `no`, the start block prints `TTY1 auto-start waits up to 5 s for a graphics device.` It checks the counters after waiting. After the full five seconds it adds 25 seconds to the window for that check. It can still try the desktop without a graphics device.
 
-**The fourth attempt pauses if the previous three starts are still in the window.** The block counts starts across both files in the past 30 seconds by default. It creates `~/.config/lightxdm/no-autostart`, clears the counters and prints how to resume. If it cannot create the marker, it skips the desktop for that login and keeps the counters.
+**The fourth attempt pauses if the previous three starts are still in the window.** The block counts starts across both files in the past 30 seconds by default. It creates `~/.config/lightxdm/no-autostart`, clears the counters and prints how to resume. If it cannot create the marker, it skips the desktop for that login and keeps the counters. Starts before an answer to [the question after a failed start](#when-the-desktop-did-not-come-up) do not count.
 
 Use [`bash install.sh --crash-window <seconds|default>`](cli-reference.md#tty1-start-block-and-settings) or `lightxdm-install --crash-window <seconds|default>` to allow for slower crashes. For example, with starts at 0, 11 and 22 seconds, a check at 33 seconds sees only two starts in the default window.
 
 The start block reads the first line of `~/.config/lightxdm/crash-window`. Use 30 to 300 seconds in a regular file under real `~/.config` and `~/.config/lightxdm` directories. A link, unsafe path or invalid value gives `TTY1 crash window ignored: ...` on standard error and restores the 30-second default.
 
-`--status` and `--doctor` count recent attempts in both files, ignoring unsafe runtime directories and links. `--recover` clears both counters. `--resume-autostart` clears them only with a pause. `--fix` clears them during recovery or when a pause or recent starts need clearing.
+`--status` and `--doctor` count recent attempts in both files, ignoring unsafe runtime directories and links. `--recover` clears both counters and forgets the starts after the [last good login](#when-the-desktop-did-not-come-up). `--resume-autostart` does so only with a pause. `--fix` does so during recovery or when a pause or recent starts need clearing.
 
 - `--status` shows `Recent TTY1 launch attempts (<window>s): <n>` for a nonzero count. A configured window shows `Crash window: <n> s (<file>)`, `ignored` or `unknown`.
 - `--status --json` reports `tty1.launch_attempt_window_seconds` and `tty1.recent_launch_attempts`. The field `tty1.recent_launch_attempts_30s` always covers 30 seconds.
 - `--doctor` uses the configured window in its `Auto-start status` warning. It adds a `Crash window` warning with a remedy for an ignored file. A symlinked `~/.config` or `~/.config/lightxdm` causes an `Auto-start pause` failure.
 
-[Uninstall](installation.md#uninstall) removes the persistent counter, the state directory if empty and `~/.lightxdm-state-home` once cleanup succeeds.
+[Uninstall](installation.md#uninstall) removes the persistent counter, the record of logins, the state directory if empty and `~/.lightxdm-state-home` once cleanup succeeds.
 
 ### Skip the desktop
 
@@ -680,7 +765,7 @@ touch ~/.config/lightxdm/no-autostart
 ```
 While the marker exists, the installed `.bash_profile` (and `zsh`/`fish` TTY1 snippets) skips the desktop launch and opens your interactive shell on the next TTY1 login. Other TTYs are unchanged, and no edit to `~/.bash_profile` is needed.
 
-**A session that hangs without exiting never triggers the crash pause.** With autologin you may have no other TTY or SSH access. To skip the desktop for one boot, press `e` on the boot entry in systemd-boot or GRUB. Append `lightxdm.autostart=0` to the kernel options.
+**A session that hangs without exiting never triggers the crash pause.** With the package, restart the computer: if the desktop never became ready, the next login [asks before it starts it again](#when-the-desktop-did-not-come-up) and waits for a key, with autologin too. A desktop that hangs later counts as a good login, and a clone never asks. With autologin you may then have no other TTY or SSH access. To skip the desktop for one boot, press `e` on the boot entry in systemd-boot or GRUB. Append `lightxdm.autostart=0` to the kernel options.
 
 The hooks print `TTY1 auto-start skipped for this boot: lightxdm.autostart=0 is on the kernel command line.` and open an interactive shell without recording an attempt. Only that exact option works. With `lightxdm.autostart=1` the desktop starts as usual. The boot loader discards the temporary edit. Create the marker to keep the pause for the next boot.
 
@@ -730,13 +815,15 @@ lightxdm-install --undo-update --dry-run    # in a clone: bash install.sh --undo
 lightxdm-install --undo-update
 ```
 
-lightXDM records each login on TTY1 that becomes a working desktop. The command [compares the packages with that time](cli-reference.md#update) and gives pacman the old versions of all that changed. pacman shows its table and asks before it changes anything. Old versions that are no longer in the package cache need a network connection.
+The package records each login on TTY1 that [becomes a working desktop](#when-the-desktop-did-not-come-up). A clone alone does not, and then the command has no state to go back to. It [compares the packages with that time](cli-reference.md#update) and gives pacman the old versions of all that changed. pacman shows its table and asks before it changes anything. Old versions that are no longer in the package cache need a network connection.
 
 It does not cover:
 
 - packages that are in no repository, such as those from the AUR, unless pacman's package cache still has the old file. They stay as they are, and the output names their old version. Build that one again if the desktop needs it.
 - packages installed since then. They stay.
 - configuration files, your own files and changes that pacman's log does not show.
+
+When a program of the next login still cannot open afterwards, the command says which one and why, and exits `1`.
 
 The next `sudo pacman -Syu` brings the newer versions again. Wait with it until the fault is repaired. To keep one package back and update the rest, use pacman's own setting: `IgnorePkg = <package>` in `/etc/pacman.conf`.
 

@@ -25,11 +25,25 @@ _lightxdm_record_attempt() (
         return 1
     fi
 
+    # The package keeps a record of the starts. After one that did not become a desktop its script says why and asks what
+    # to do: 0 starts the desktop, 3 opens the shell, anything else goes on as if nobody had asked.
+    local logins="$root/lightxdm/logins" guard=/usr/share/lightxdm/lib/start-guard.sh asked=1
+    local empty="${XDG_RUNTIME_DIR:-}/lightxdm-empty"
+    local -a starts=()
+    [[ ! -f $logins ]] || mapfile -t starts 2>/dev/null <"$logins" || :
+    if [[ -z ${LIGHTXDM_START_LOCKED:-} && ${#starts[@]} -gt 0 && ${starts[-1]} != "good "* && -x $guard ]]; then
+        asked=0
+        "$guard" ask "$logins" || asked=$?
+        (( asked != 3 )) || return 1
+    fi
+    # Empty settings that an earlier login asked for are not for this start.
+    (( asked == 0 )) || [[ ! -e $empty ]] || { "$guard" tidy "$logins" || rm -rf -- "$empty"; } 2>/dev/null
+
     # An opt-in keypress window opens the TTY1 shell for this login only. It waits before taking any
     # lock or recording an attempt, so a skipped launch leaves no trace. --start-locked sets
     # LIGHTXDM_START_LOCKED=1 to skip it because nobody sits at the keyboard to press a key.
     local delay_file="$HOME/.config/lightxdm/autostart-delay" delay="" saved=""
-    if [[ -z ${LIGHTXDM_START_LOCKED:-} && ( -e $delay_file || -L $delay_file ) ]]; then
+    if (( asked != 0 )) && [[ -z ${LIGHTXDM_START_LOCKED:-} && ( -e $delay_file || -L $delay_file ) ]]; then
         if [[ ! -L $HOME/.config && ! -L ${delay_file%/*} ]]; then
             if [[ -f $delay_file && ! -L $delay_file ]]; then
                 { IFS= read -r delay <"$delay_file"; } 2>/dev/null || :
@@ -118,8 +132,9 @@ _lightxdm_record_attempt() (
         recent=""
         if [[ -e $file ]]; then
             [[ -f $file && -r $file ]] || continue
+            # Somebody who answered the question knows of the starts before: the count begins anew.
             while IFS= read -r ts || [[ -n $ts ]]; do
-                if [[ -n $ts && ${#ts} -le 18 && $ts != *[!0123456789]* ]] &&
+                if (( asked != 0 )) && [[ -n $ts && ${#ts} -le 18 && $ts != *[!0123456789]* ]] &&
                     (( now - 10#$ts >= 0 && now - 10#$ts <= window )); then
                     recent+="$ts"$'\n'
                     if (( ++count >= 3 )); then break; fi
@@ -153,6 +168,10 @@ _lightxdm_record_attempt() (
         tmp=$(mktemp -- "${file%/*}/.startx-attempts.XXXXXX" 2>/dev/null) || continue
         if printf "%s%s\n" "${histories[i]}" "$now" 2>/dev/null >| "$tmp" &&
             mv -Tf -- "$tmp" "$file" 2>/dev/null; then
+            # The desktop takes the place of the login shell, which is the parent of this function in zsh and fish.
+            parent=$$
+            [[ $- == *i* ]] || parent=$PPID
+            [[ $file != "$persistent" || ! -x $guard ]] || setsid -f "$guard" watch "$logins" "$parent" </dev/null >/dev/null 2>&1
             return 0
         fi
         rm -f -- "$tmp"
@@ -185,6 +204,10 @@ if [[ $- == *i* && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == /dev/
         elif [[ -e $_lightxdm_wrapper || -L $_lightxdm_wrapper ]]; then
             printf "%s\n" "TTY1 session wrapper ignored: $_lightxdm_wrapper must be a regular executable file you own." >&2
         fi
+        # Somebody chose one start with empty settings after a start that failed.
+        _lightxdm_empty=${XDG_RUNTIME_DIR:-}/lightxdm-empty/start
+        [[ ! -f $_lightxdm_empty || ! -x $_lightxdm_empty || ! -O $_lightxdm_empty ]] ||
+            _lightxdm_command=("$_lightxdm_empty" "${_lightxdm_command[@]}")
         if [[ -e $HOME/.config/lightxdm/return-to-shell ]]; then
             # Run the session as a child, so this login shell stays on TTY1 after the desktop exits.
             if [[ -e $HOME/.config/lightxdm/session-journal ]] && command -v systemd-cat >/dev/null 2>&1; then
@@ -200,7 +223,7 @@ if [[ $- == *i* && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == /dev/
             exec "${_lightxdm_command[@]}"
         fi
     fi
-    unset _lightxdm_launcher _lightxdm_wrapper _lightxdm_command _lightxdm_cmd _lightxdm_note
+    unset _lightxdm_launcher _lightxdm_wrapper _lightxdm_empty _lightxdm_command _lightxdm_cmd _lightxdm_note
 elif [[ $- == *i* && -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && $(tty) == /dev/tty1 && -e $HOME/.config/lightxdm/no-autostart ]]; then
     _lightxdm_cmd="bash install.sh" _lightxdm_note=" (type install.sh commands in the lightXDM folder)"
     if command -v lightxdm-install >/dev/null 2>&1; then

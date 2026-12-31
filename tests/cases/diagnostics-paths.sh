@@ -18,6 +18,7 @@ resume_autostart_case() (
   local ra_marker="$doctor_home/.config/lightxdm/no-autostart"
   local ra_empty_cmdline="$ra_dir/empty-cmdline"
   local ra_skip_cmdline="$ra_dir/skip-cmdline"
+  local ra_good="good 1700000100 0f7c0b3e-8a57-4d0e-9a55-0d6b3f2f0c11 plasmashell"
   local rc=0 out="" js_out="" before_bp="" before_xi="" before_gpg="" before_desk=""
   local ra_dir_want="" dry_flag="" help_out="" comp_out="" snap_before="" snap_after=""
   local -a edited_files=()
@@ -49,6 +50,7 @@ EOF
     touch -d '@1700000000' "$ra_marker"
     printf '100\n101\n102\n' >"$doctor_state/lightxdm/startx-attempts"
     printf '100\n101\n102\n' >"$ra_runtime/lightxdm-startx-attempts"
+    printf '%s\n' "$ra_good" 'start 1700000200 0f7c0b3e-8a57-4d0e-9a55-0d6b3f2f0c11 2' >"$doctor_state/lightxdm/logins"
   }
 
   if [[ $EUID -ne 0 ]]; then
@@ -66,6 +68,7 @@ EOF
     shopt -u dotglob nullglob
     if [[ $rc -ne 0 || -e "$doctor_dir/sudo.log" || -e "$ra_marker" || -L "$ra_marker" ||
       -e "$doctor_state/lightxdm/startx-attempts" || -e "$ra_runtime/lightxdm-startx-attempts" ||
+      "$(<"$doctor_state/lightxdm/logins")" != "$ra_good" ||
       "$(sha256sum <"$doctor_home/.bash_profile")" != "$before_bp" ||
       "$(sha256sum <"$doctor_home/.xinitrc")" != "$before_xi" ||
       "$(sha256sum <"$doctor_home/.gpg-agent-gnome")" != "$before_gpg" ||
@@ -136,7 +139,8 @@ EOF
     "$snap_before" != "$snap_after" ||
     "$out" != *"Remove auto-start pause marker: $ra_marker"* ||
     "$out" != *"Clear crash-loop attempt counter: $doctor_state/lightxdm/startx-attempts"* ||
-    "$out" != *"Clear crash-loop attempt counter: $ra_runtime/lightxdm-startx-attempts"* ]]; then
+    "$out" != *"Clear crash-loop attempt counter: $ra_runtime/lightxdm-startx-attempts"* ||
+    "$out" != *"Forget the starts after the last good login: $doctor_state/lightxdm/logins"* ]]; then
     echo "(c) dry-run failed: rc=$rc out=[$out]"
     return 1
   fi

@@ -40,6 +40,7 @@ scripts=(
   lib/disk-initramfs.sh
   lib/disk-password.sh
   lib/start-locked.sh
+  lib/start-guard.sh
   enable-autologin.sh
   uninstall.sh
   bin/lightxdm-install
@@ -74,6 +75,7 @@ scripts=(
   tests/cases/json-contracts.sh
   tests/cases/home-files.sh
   tests/cases/login.sh
+  tests/cases/start-guard.sh
   tests/cases/disk-initramfs.sh
   tests/render-xinitrc.sh
   tests/docker-arch.sh

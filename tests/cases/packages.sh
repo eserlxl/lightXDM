@@ -3755,10 +3755,13 @@ package_update_case() (
   local etc="$files/etc" amy="$files/amy" bob="$files/bob" templates="$REPO_ROOT/dotfiles"
   local tty="$etc/lightxdm/tty1-login" dropin="$etc/getty.d/lightxdm-autologin.conf"
   local desktop=lightxdm-gpg-agent-tty.desktop
-  # The start blocks of v1.2.0 to v1.6.2 are this version's without the wait for a graphics device. Their checksums in
+  # These turn the start block of this version into the one of v1.7.1 and that of v1.6.2. Their checksums in
   # lib/shell-hooks.sh prove these copies, so whoever changes the blocks again takes that change out here as well.
-  # These turn the start block back into the one of v1.7.1 and of v1.6.2.
-  local block_171='s/ --start-locked sets$//; /# LIGHTXDM_START_LOCKED=1 to skip it/d; s/-z .{LIGHTXDM_START_LOCKED:-} && ( \(.*\) ) /\1 /'
+  local block_171='s/ --start-locked sets$//; /# LIGHTXDM_START_LOCKED=1 to skip it/d
+    s/if (( asked != 0 )) && \[\[ -z .*_LOCKED:-} && ( \(.*\) ) \]\]/if [[ \1 ]]/
+    /# The package keeps a record of the starts/,/^$/d; /# The desktop takes the place of the login shell/,/setsid -f /d
+    /# Somebody who answered/d; s/if (( asked != 0 )) && \[\[ -n /if [[ -n /
+    /_lightxdm_empty=/,+2d; /set -l _lightxdm_empty/,/end/d; s/ _lightxdm_empty / /'
   local block_162="$block_171; /# The graphics driver can load later/,/^\$/d"
   mkdir -p "$bin" "$REPO_ROOT" "$etc/lightxdm" "$etc/getty.d" "$files"/{home,runtime}
   chmod 700 "$files/runtime"
@@ -4131,7 +4134,7 @@ STUB
 case "$4" in
   getent) [[ "$1 $2 $3" == '-k 1 3' ]] || exit 1; export LOOKUP_BOUNDED=yes ;;
   readlink) [[ "$1 $2 $3" == '-k 1 3' ]] || exit 1; set -- -k 1 0.3 "${@:4}" ;;
-  setpriv) [[ "$1 $2 $3" == '-k 1 10' ]] || exit 1; [[ ! -e "${0%/*}/short" ]] || set -- -k 1 1 "${@:4}" ;;
+  setpriv) [[ "$1 $2 $3" == '-k 1 10' ]] || exit 1; [[ ! -e "${0%/*}/short" && ! -e "${0%/*}/short-home" ]] || set -- -k 1 1 "${@:4}" ;;
   */bash) [[ "$1 $2 $3" == '-k 1 20' ]] || exit 1; [[ ! -e "${0%/*}/short" ]] || set -- -k 1 1 "${@:4}" ;;
 esac
 exec /usr/bin/timeout "$@"
@@ -4307,6 +4310,7 @@ STUB
       ;;
     programs)
       local field missing="plasmashell needs libgone.so.5, which is not installed."
+      local back=$'\nTo take the packages back to the last good login of amy, run as that account: lightxdm-install --undo-update'
       local kwin="kwin_wayland (kwin 6.8.4-3) needs Qt_6.12 of libQt6Qml.so.6, which qt6-declarative 6.11.1-1 does not have."
       mkdir -p "$root/usr/bin"
       printf '\177ELF' | tee "$root/usr/bin/startplasma-wayland" "$bin/kwin_wayland" >"$bin/plasmashell"
@@ -4336,6 +4340,22 @@ STUB
       # A program that is gone keeps its own message.
       printf 'exec /opt/lightxdm-removed/start\n' >"$home/.wayland-session"
       expect_login_check gone-first "$desktop" || return 1
+      # With a good login on record the last line names the way back, also when a program is gone, but not when the check
+      # of the home did not end.
+      mkdir -p "$home/.local/state/lightxdm"
+      printf 'good 1700000100 0f7c0b3e-8a57-4d0e-9a55-0d6b3f2f0c11 plasmashell\n' >"$home/.local/state/lightxdm/logins"
+      expect_login_check gone-with-good-login "$desktop$back" || return 1
+      printf 'exec /usr/bin/startplasma-wayland\n' >"$home/.wayland-session"
+      expect_login_check good-login "$missing$back" || return 1
+      printf 'auth required pam_tally2.so\n' >"$login"
+      touch "$bin"/{short-home,slow-plasmashell}
+      expect_login_check good-login-time-limit "$login $absent" || return 1
+      rm "$bin"/{short-home,slow-plasmashell}
+      printf 'auth required pam_unix.so\n' >"$login"
+      rm "$dir/loader/plasmashell"
+      expect_login_check good-login-healthy || return 1
+      printf '\tlibgone.so.5 => not found\n' >"$dir/loader/plasmashell"
+      rm -r "$home/.local/state/lightxdm"
       # Root shows eight lines at most and gives pacman no path below the home, whose real path is another one here.
       ln -s home "$root/link"
       printf 'amy:x:2101:2102::%s:%s\n' "$root/link" "$root/shell" >"$root/passwd"

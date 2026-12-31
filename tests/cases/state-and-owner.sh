@@ -369,7 +369,7 @@ for state_case in relative remembered remembered-no-newline supplied back-to-def
     [[ "$state_case" != back-to-default || ! -e "$HOME/.lightxdm-state-home" ]] || exit 1
     record_dotfile "$HOME/.bash_profile" && apply_shell_hook zsh >/dev/null || exit 1
     [[ ! -e relative && -f "$state/installed-dotfiles" && -f "$state/installed-shell-hooks" ]] || exit 1
-    printf '1\n' >"$state/startx-attempts"
+    printf '1\n' | tee "$state/logins" >"$state/startx-attempts"
     cd "$state_fixture/read" || exit 1
     read_install_choices && [[ "$SAVED_CHOICES_DE" == i3 ]] || exit 1
     unset SAVED_CHOICES_GNOME_SESSION_TYPE
@@ -398,7 +398,7 @@ with open(sys.argv[1]) as stream:
 state = plan["state_files"]
 assert state["dir"] == sys.argv[2], state
 removed = {f["path"] for f in state["files"] if f["status"] == "remove"}
-for name in ("installed-dotfiles", "install-choices", "startx-attempts", "installed-shell-hooks"):
+for name in ("installed-dotfiles", "install-choices", "startx-attempts", "logins", "installed-shell-hooks"):
     assert f"{sys.argv[2]}/{name}" in removed, removed
 PY
     [[ -f "$state/startx-attempts" && -f "$HOME/.bash_profile" ]] || exit 1
@@ -409,7 +409,7 @@ PY
       "$(<"$HOME/custom zsh/.zprofile")" == '# keep my profile' && ! -e relative ]] || exit 1
     if [[ "$state_case" == remembered* ]]; then
       [[ "$(<"$state/unrelated/file")" == keep && ! -e "$state/installed-dotfiles" && ! -e "$state/install-choices" &&
-        ! -e "$state/startx-attempts" && ! -e "$state/installed-shell-hooks" ]]
+        ! -e "$state/startx-attempts" && ! -e "$state/logins" && ! -e "$state/installed-shell-hooks" ]]
     else
       [[ ! -e "$state" ]]
     fi

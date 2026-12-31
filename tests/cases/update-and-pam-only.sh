@@ -661,8 +661,16 @@ EOF
 printf '%s\n' "$@" >>"${0%/bin/*}/sudo.calls"
 [[ "$1" == -v ]] || exec "$@"
 EOF
-  chmod +x "$bin"/*
+  # Every program opens, until the row says otherwise.
+  cat >"$bin/ldd" <<'EOF'
+#!/usr/bin/env bash
+[[ ! -e "${0%/bin/*}/broken" || "$3" != */login ]] || printf '\tlibgone.so.5 => not found\n'
+EOF
+  mkdir -p "$dir/machine/usr/bin"
+  : >"$dir/machine/usr/bin/login"
+  chmod +x "$bin"/* "$dir/machine/usr/bin/login"
   unset PACMAN_LOG_FILE
+  export SESSION_ROOT="$dir/machine"
   export HOME="$dir/home" TZ=UTC PATH="$bin:$PATH"
   undo() {
     rc=0
@@ -773,6 +781,15 @@ $dir/cache one/foo-1.4-2-any.pkg.tar.xz"
       expect stopped 1 "$asks"$'\n'"=> pacman stopped before the end, and some packages changed; see what is left with: $CMD_INSTALL --undo-update --dry-run" "$transaction"
       rm "$dir/stops"
       cp "$dir/installed.before" "$dir/installed"
+      # All packages are back, and a program still cannot open.
+      : >"$dir/broken"
+      undo
+      expect "still broken" 1 "$asks"$'\n''Restart the computer: the kernel changed.
+=> The packages are back, but programs of the next login on TTY1 still cannot open:
+  login needs libgone.so.5, which is not installed.
+These changed too and are from no repository, so they stayed: paru removed (was 2.0-1), yay 12.5.2-1 (was 12.5.1-1)' "$transaction"
+      rm "$dir/broken"
+      cp "$dir/installed.before" "$dir/installed"
       undo
       expect live 0 "$asks"$'\n''Restart the computer: the kernel changed.' "$transaction"
       undo
@@ -859,7 +876,7 @@ $dir/cache-two/paru-2.0-1-x86_64.pkg.tar.zst" ]] ||
 )
 for undo_row in \
   "changes|finds the first change of each package after the good login, whatever the offset, style and length of the log" \
-  "transaction|takes all packages back in one pacman -U from the cache or the archive, and says what pacman left when it fails" \
+  "transaction|takes all packages back in one pacman -U from the cache or the archive, and says what pacman left when it fails and what still cannot open" \
   "refusals|refuses without a record, a log, an old version or as root, and asks for no password then or when nothing changed"; do
   if undo_report="$(undo_update_case "${undo_row%%|*}" 2>&1)"; then
     pass "--undo-update ${undo_row#*|}"

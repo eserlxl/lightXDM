@@ -819,7 +819,7 @@ assert not any("Would release machine login ownership" in a for a in d["actions"
       inacc_report+=" [$inacc_case-json: rc=$inacc_json_rc err=$(cat "$inacc_dir/${inacc_case}.json.err") out=$inacc_json_out]"
     fi
 
-    if [[ "$inacc_case" == state-dir && "$inacc_helper_out" != "1|true|unknown-needs-root|false|4" ]]; then
+    if [[ "$inacc_case" == state-dir && "$inacc_helper_out" != "1|true|unknown-needs-root|false|5" ]]; then
       inacc_report+=" [state-dir-helper: out=$inacc_helper_out]"
     fi
 

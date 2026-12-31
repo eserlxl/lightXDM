@@ -79,9 +79,10 @@ check_pause_marker_removable() {
   fi
 }
 
-# Preview ($1=1) or clear ($1=0) both persistent and safe runtime crash-loop attempt counters.
+# Preview ($1=1) or clear ($1=0) both persistent and safe runtime crash-loop attempt counters, and the starts in the
+# record of logins that did not become a desktop. The last good login stays: --undo-update goes back to it.
 clear_launch_attempt_counters() {
-  local preview="${1:-0}" attempts_file attempts_parent_rc=0 runtime_file=""
+  local preview="${1:-0}" attempts_file attempts_parent_rc=0 runtime_file="" logins_file logins=() tmp=""
   attempts_file="$(user_state_file startx-attempts)"
   if [[ -e "$attempts_file" || -L "$attempts_file" ]]; then
     state_path_is_safe "$attempts_file" || attempts_parent_rc=$?
@@ -102,10 +103,23 @@ clear_launch_attempt_counters() {
       rm -f -- "$runtime_file" || log "WARNING: could not clear the crash-loop attempt counter $runtime_file; remove it by hand."
     fi
   fi
+  logins_file="$(user_state_file logins)"
+  ! install_choices_readable "$logins_file" || mapfile -t logins <"$logins_file"
+  if [[ ${#logins[@]} -eq 0 || "${logins[-1]}" == "good "* ]]; then
+    return 0
+  elif [[ $preview -eq 1 ]]; then
+    printf 'Forget the starts after the last good login: %s\n' "$logins_file"
+  elif [[ "${logins[0]}" != "good "* ]]; then
+    rm -f -- "$logins_file" || log "WARNING: could not remove $logins_file; remove it by hand."
+  elif ! { tmp="$(mktemp -- "$logins_file.XXXXXX")" && printf '%s\n' "${logins[0]}" >"$tmp" &&
+    mv -Tf -- "$tmp" "$logins_file"; } 2>/dev/null; then
+    [[ -z "$tmp" ]] || rm -f -- "$tmp"
+    log "WARNING: could not write $logins_file, so the next login on TTY1 asks about the last start."
+  fi
 }
 
 # Preview ($1=1) or lift ($1=0) a TTY1 auto-start pause: remove its marker, unless that lies in a symlinked config
-# directory, and clear the attempt counters. rm unlinks a marker symlink without modifying its target.
+# directory, and clear the attempt counters and failed starts. rm unlinks a marker symlink without modifying its target.
 clear_autostart_pause() {
   local preview="$1" marker="$HOME/.config/lightxdm/no-autostart"
   if [[ -e "$marker" || -L "$marker" ]]; then

@@ -58,6 +58,7 @@ Bash reads `~/.bash_profile`. [zsh and fish](startx-autologin.md#zsh-and-fish-us
 The [package hook](installation.md#package-updates) renews older unedited bundled files. [Manual updates](cli-reference.md#update) offer new template text beside edited launchers and remember that text after dismissal. **[Reinstallation](installation.md#configuration-lifecycle) replaces launchers.** Unrecognized originals and distinct edits get backups. Recognized shipped copies can be removed without one.
 
 - **One way back after a bad update.** [`--undo-update`](startx-autologin.md#take-the-packages-back) takes the packages of the repositories back to the versions of your last good login on TTY1, all in one pacman transaction or none.
+- **A question instead of the same failure again.** When the desktop did not come up, the next login on TTY1 [says what is known](startx-autologin.md#when-the-desktop-did-not-come-up): programs that cannot open, an update that did not finish and the packages that changed since the last good login. Then you choose: start it, start it once with empty settings, take the packages back or open a shell. This needs the package.
 
 By default, if the previous 30 seconds include three launches, the next login pauses startup and gives you a shell. See [Recovery](startx-autologin.md#recovery) for slow crashes and hangs. **With `return-to-shell`, a crash can expose an authenticated shell to anyone at the keyboard.**
 

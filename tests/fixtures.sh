@@ -498,27 +498,15 @@ EMPTY_CMDLINE="$TMP_DIR/empty-cmdline"
 : >"$EMPTY_CMDLINE"
 # --status and --doctor read the kernel command line too; keep every run off the host's /proc/cmdline.
 export KERNEL_CMDLINE_FILE="$EMPTY_CMDLINE"
-# copy_without_host_cmdline SRC DEST [FIXTURE]: copy SRC with /proc/cmdline replaced by FIXTURE ($EMPTY_CMDLINE by
-# default). Fails unless exactly one line changed, and only by that replacement.
+# copy_without_host_cmdline SRC DEST [FIXTURE] [GUARD]: copy SRC with /proc/cmdline replaced by FIXTURE ($EMPTY_CMDLINE
+# by default), and the script of an installed package by GUARD (a file that is not there by default), so that no row
+# asks or watches with the one of the host. Fails unless exactly one line named each of them.
 copy_without_host_cmdline() {
-  local src="$1" dest="$2" fixture="${3:-$EMPTY_CMDLINE}" changes old_line
-  local -a lines
-  sed "s|/proc/cmdline|$fixture|g" -- "$src" >"$dest" || return 1
-  if grep -Fq /proc/cmdline "$dest"; then
-    echo "copy_without_host_cmdline: $dest still names /proc/cmdline" >&2
-    return 1
-  fi
-  changes="$(diff -- "$src" "$dest")" && {
-    echo "copy_without_host_cmdline: $src does not name /proc/cmdline" >&2
-    return 1
-  }
-  mapfile -t lines <<<"$changes"
-  old_line="${lines[1]-}"
-  old_line="${old_line#< }"
-  if [[ ${#lines[@]} -ne 4 || ! "${lines[0]}" =~ ^[0-9]+c[0-9]+$ || "${lines[1]}" != "< $old_line" ||
-    "$old_line" != *"/proc/cmdline"* || "${lines[2]}" != --- ||
-    "${lines[3]}" != "> ${old_line//\/proc\/cmdline/"$fixture"}" ]]; then
-    echo "copy_without_host_cmdline: $dest differs from $src beyond the /proc/cmdline line: $changes" >&2
+  local src="$1" dest="$2" fixture="${3:-$EMPTY_CMDLINE}" guard="${4:-$TMP_DIR/no-start-guard.sh}" host=/usr/share/lightxdm/lib/start-guard.sh
+  sed -e "s|/proc/cmdline|$fixture|" -e "s|$host|$guard|" -- "$src" >"$dest" || return 1
+  if [[ "$(grep -Fc /proc/cmdline "$src") $(grep -Fc "$host" "$src")" != "1 1" ]] || grep -Fq -e /proc/cmdline -e "$host" "$dest" ||
+    ! sed -e "s|$fixture|/proc/cmdline|" -e "s|$guard|$host|" -- "$dest" | cmp -s - "$src"; then
+    echo "copy_without_host_cmdline: $src does not name /proc/cmdline and $host once each" >&2
     return 1
   fi
 }

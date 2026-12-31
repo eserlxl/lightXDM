@@ -4612,11 +4612,13 @@ for fx_case in pause pause-and-missing-helper; do
   [[ "$fx_case" == pause ]] || rm -- "$fix_home/.gpg-agent-gnome"
   : >"$fix_home/.config/lightxdm/no-autostart"
   printf '1700000000\n' >"$fix_state/lightxdm/startx-attempts"
+  printf '%s\n' 'good 1700000100 0f7c0b3e-8a57-4d0e-9a55-0d6b3f2f0c11 -' 'start 1700000200 0f7c0b3e-8a57-4d0e-9a55-0d6b3f2f0c11 2' >"$fix_state/lightxdm/logins"
   fx_rc=0
   fx_out="$(run_fix_cmd --fix --dry-run 2>&1)" || fx_rc=$?
   if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || "$fx_out" != *"Fix plan for de=i3"* ||
     "$fx_out" != *"Remove auto-start pause marker: $fix_home/.config/lightxdm/no-autostart"* ||
     "$fx_out" != *"Clear crash-loop attempt counter: $fix_state/lightxdm/startx-attempts"* ||
+    "$fx_out" != *"Forget the starts after the last good login: $fix_state/lightxdm/logins"* ||
     "$fx_out" == *"$fix_home/.xinitrc"* || "$fx_out" == *"$fix_home/.bash_profile"* ||
     ! -e "$fix_home/.config/lightxdm/no-autostart" || ! -e "$fix_state/lightxdm/startx-attempts" ]]; then
     fix_ok=0
@@ -4626,6 +4628,7 @@ for fx_case in pause pause-and-missing-helper; do
   fx_out="$(run_fix_cmd --fix 2>&1)" || fx_rc=$?
   if [[ $fx_rc -ne 0 || -s "$fix_sudo_log" || "$(fix_home_sums)" != "$fx_sums" ||
     -e "$fix_home/.config/lightxdm/no-autostart" || -e "$fix_state/lightxdm/startx-attempts" ||
+    "$(<"$fix_state/lightxdm/logins")" != "good 1700000100 0f7c0b3e-8a57-4d0e-9a55-0d6b3f2f0c11 -" ||
     "$fx_out" != *"Removed auto-start pause marker"* || "$fx_out" != *"Doctor: PASS"* ]]; then
     fix_ok=0
     fix_report+=" $fx_case-live rc=$fx_rc sums=[$(diff <(printf '%s\n' "$fx_sums") <(fix_home_sums) || true)] out=[$fx_out];"

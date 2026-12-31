@@ -74,11 +74,29 @@ _cached_package() {
   return 1
 }
 
+# Say in a line each, with the command for it, that pacman left its lock file behind and that its last transaction did
+# not end. Prints nothing while a package manager may be running, nor when that, the log or the time in it is unknown.
+unfinished_update() {
+  local log_file line time lock="${PACMAN_DB_DIR:-/var/lib/pacman}/db.lck" rc=0
+  # With hidepid the processes of root cannot be seen.
+  { read -r _ </proc/1/comm; } 2>/dev/null || return 0
+  pgrep -x 'pacman|packagekitd|pamac-daemon' >/dev/null 2>&1 || rc=$?
+  [[ $rc -eq 1 ]] || return 0
+  [[ ! -e "$lock" ]] ||
+    printf 'The lock file of pacman is there, but no pacman runs. Remove it in the shell first: sudo rm -- %q\n' "$lock"
+  log_file="$(pacman_log_file)"
+  [[ -f "$log_file" && -r "$log_file" ]] || return 0
+  line="$(LC_ALL=C grep -aE '^\[[^]]+\] \[ALPM\] transaction (started|completed)$' -- "$log_file" | tail -n 1)"
+  if [[ "$line" == *started ]] && time="$(pacman_log_times "$line")"; then
+    printf 'pacman did not finish what it started on %(%F at %H:%M)T. Repeat it in the shell; an update is: sudo pacman -Syu\n' "$time"
+  fi
+}
+
 # lightxdm-install --undo-update: take every package of a repository back to its version at the last good login, all of
 # them in one transaction or none. $1 is 1 for a preview.
 run_undo_update() {
   local preview="$1" since when changes="" rc=0 name old new origin arch file from_cache=0
-  local staying="" foreign="" missing="" changed=() removed=() cache_dirs=() files=()
+  local staying="" foreign="" missing="" problems="" changed=() removed=() cache_dirs=() files=()
   local -A old_version=() cached=() architecture=() in_archive=()
   if ! since="$(last_good_login)"; then
     log "No good login is recorded yet, so there is no state to go back to; lightXDM records one at each login on TTY1 that becomes a working desktop."
@@ -178,4 +196,10 @@ run_undo_update() {
     awk '/^\/usr\/lib\/modules\/[^\/]+\/vmlinuz$/ { found = 1 } END { exit !found }'; then
     printf 'Restart the computer: the kernel changed.\n'
   fi
+  problems="$(login_program_problems)"
+  [[ -n "$problems" ]] || return 0
+  log "The packages are back, but programs of the next login on TTY1 still cannot open:"
+  printf '  %s\n' "${problems//$'\n'/$'\n'  }"
+  [[ -z "$foreign" ]] || printf 'These changed too and are from no repository, so they stayed: %s\n' "${foreign#, }"
+  return 1
 }

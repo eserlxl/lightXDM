@@ -31,15 +31,16 @@ done
 
 # Only the child inspects the home files and runs the loader check. After status 0 its output names the programs that
 # cannot open, and 64 stands for a missing program. After any other status, such as that of the time limit, nothing counts.
-# The ten seconds are for a cold disk after a large update.
+# The ten seconds are for a cold disk after a large update. A last line good-login says that --undo-update has a goal.
 # shellcheck disable=SC2016  # Expand the arguments in the account's shell.
 out="$(set -o pipefail
   setsid -w timeout -k 1 10 setpriv --reuid "$uid" --regid "$gid" --init-groups --reset-env -- \
     env PATH="$PATH" HOME="$home" bash -c 'source "$1/install.sh" || exit 0
       rc=0
       check_login_session_programs "${@:2}" >/dev/null || rc=$?
-      [[ $rc -ne 64 ]] || exit 64
-      login_program_faults' bash "$SCRIPT_DIR" "${gone[@]}" </dev/null 2>/dev/null | head -c 16384)"
+      [[ $rc -eq 64 ]] || login_program_faults
+      ! last_good_login >/dev/null || echo good-login
+      [[ $rc -ne 64 ]] || exit 64' bash "$SCRIPT_DIR" "${gone[@]}" </dev/null 2>/dev/null | head -c 16384)"
 case $? in
   0)
     # The account can write anything here, so only fields of ordinary characters reach the terminal.
@@ -62,5 +63,8 @@ esac
 if (( ${#problems[@]} )); then
   printf '%s\n' 'lightXDM: the next login on TTY1 would fail. Repair this before you log out or restart:'
   printf '  %s\n' "${problems[@]}"
+  if [[ "${out##*$'\n'}" == good-login ]]; then
+    LC_ALL=C printf 'To take the packages back to the last good login of %q, run as that account: lightxdm-install --undo-update\n' "$name"
+  fi
 fi
 exit 0
