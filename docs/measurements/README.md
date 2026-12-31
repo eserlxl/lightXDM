@@ -83,7 +83,7 @@ All timestamps use the guest's `CLOCK_MONOTONIC`. The recorder sets `EVIOCSCLOCK
 | `password_ms` | Enter after the password. Includes authentication. Blank for `tty1` because the user still has to type `startx` |
 | `xfce_ms` | First execution of `/usr/bin/startxfce4` after the last Enter. Ly uses `/usr/sbin/startxfce4` because Arch links `/usr/sbin` to `/usr/bin` |
 
-Launcher times describe each login but cannot rank them because the clock starts at different stages. `startx` still has to write the X authority file and start the X server. Ly has already run `xauth` and SDDM already has an X server for its greeter. The clock leaves out what lightXDM's login file does before `startx`. Only `xfce_ms` covers the same stage in all four. Xfce starts its own `gpg-agent` within this stage in all four. lightXDM's `~/.xinitrc` has started one just before, which Xfce replaces, and lightXDM's autostart entry contacts the agent once more during the stage. The run fails if the trace lacks the launcher or `startxfce4` between the last Enter and ready.
+Launcher times describe each login but cannot rank them because the clock starts at different stages. `startx` still has to write the X authority file and start the X server. Ly has already run `xauth` and SDDM already has an X server for its greeter. The clock leaves out what lightXDM's login file does before `startx`. Only `xfce_ms` covers the same stage in all four. Xfce starts its own `gpg-agent` within this stage in all four. Two parts of lightXDM also run in this stage: the script that watches the start, which wakes once a second, and an autostart entry that asks `gpgconf` whether the agent serves SSH keys. Here it does not, so the entry ends there. The run fails if the trace lacks the launcher or `startxfce4` between the last Enter and ready.
 
 The client checks every 10 ms. **Ready** is the first check that finds the windows viewable, confirms the window manager and matches at least 98% of the sampled pixels at the reference screen size. The client reads each row with `XGetImage` once and reuses its buffer with `XGetSubImage` on later checks. It expects 24-bit colour in little-endian 32-bit pixels. All three colour channels must match. The padding byte does not count.
 
@@ -140,38 +140,40 @@ These measurements describe one computer, one virtual machine setup with a softw
 
 ## Results
 
-The 40 logins of 30 December 2026 used lightXDM at commit `6330aa8`, 13 commits after version 1.7.0. The virtual machine had 4 CPUs and 4 GiB of memory and was pinned to CPUs 0 to 3 of a computer with an Intel Core Ultra 9 386H and 31 GiB. Every login completed at the first attempt. No time is an upper limit. The host's one-minute load before an attempt stayed below 1.31.
+The 40 logins of 31 December 2026 used lightXDM at commit `d386338`, 26 commits after version 1.7.1. The virtual machine had 4 CPUs and 4 GiB of memory and was pinned to CPUs 0 to 3 of a computer with an Intel Core Ultra 9 386H and 31 GiB. Every login completed at the first attempt. No time is an upper limit. The host's one-minute load before an attempt stayed below 1.23.
 
 Each cell gives the median of ten logins, with the smallest and the largest value in parentheses.
 
 | Time (s) | `tty1` | `lightxdm` | `ly` | `sddm` |
 |---|---:|---:|---:|---:|
-| Password to ready | — | 1.76 (1.67–1.88) | 1.79 (1.67–1.95) | 1.24 (1.16–1.48) |
-| Start of Xfce to ready | 1.26 (1.18–1.34) | 1.22 (1.16–1.30) | 1.26 (1.18–1.35) | 1.09 (1.02–1.22) |
-| Launcher to ready, different starting points | 1.70 (1.59–1.81) | 1.65 (1.55–1.76) | 1.63 (1.53–1.81) | 1.10 (1.03–1.23) |
+| Password to ready | — | 2.04 (1.95–2.10) | 2.06 (1.89–2.22) | 1.37 (1.25–1.48) |
+| Start of Xfce to ready | 1.40 (1.25–1.51) | 1.39 (1.30–1.45) | 1.40 (1.36–1.56) | 1.17 (1.10–1.27) |
+| Launcher to ready, different starting points | 1.91 (1.79–2.06) | 1.93 (1.85–1.99) | 1.93 (1.78–2.07) | 1.18 (1.11–1.28) |
 
 | At the prompt (MiB) | `tty1` | `lightxdm` | `ly` | `sddm` |
 |---|---:|---:|---:|---:|
-| Used memory | 304 (287–307) | 307 (291–308) | 305 (296–310) | 471 (459–474) |
-| PSS of all processes | 33.3 (32.8–33.9) | 33.1 (32.6–33.7) | 35.4 (34.9–36.1) | 273.4 (271.4–274.6) |
-| PSS of the login processes | 0.5 | 0.5 | 2.7 | 169.3 (167.6–170.1) |
-| PSS of the X server | 0.0 | 0.0 | 0.0 | 62.2 (62.0–62.6) |
+| Used memory | 303 (295–307) | 303 (295–308) | 308 (294–310) | 472 (457–475) |
+| PSS of all processes | 33.2 (32.8–33.7) | 33.3 (33.1–33.8) | 35.3 (34.9–36.0) | 273.8 (268.0–274.9) |
+| PSS of the login processes | 0.5 (0.5–0.6) | 0.5 (0.5–0.6) | 2.7 | 169.3 (163.7–170.7) |
+| PSS of the X server | 0.0 | 0.0 | 0.0 | 62.6 (62.2–62.7) |
 | Number of processes | 14 | 14 | 14 | 21 |
 
 | On the idle desktop (MiB) | `tty1` | `lightxdm` | `ly` | `sddm` |
 |---|---:|---:|---:|---:|
-| Used memory | 522 (515–530) | 529 (518–532) | 530 (519–533) | 535 (529–542) |
-| PSS of all processes | 305.5 (305.3–306.5) | 307.9 (307.3–309.5) | 309.5 (308.9–311.2) | 343.8 (342.8–347.1) |
-| PSS of the login processes | 6.1 (6.0–6.1) | 4.9 (4.8–5.0) | 6.6 (6.5–6.7) | 22.1 (21.9–22.3) |
-| PSS of the X server | 68.4 (68.3–68.4) | 68.4 (68.3–68.6) | 68.4 (68.4–68.6) | 65.7 (65.5–66.1) |
+| Used memory | 526 (517–535) | 528 (521–538) | 530 (518–536) | 533 (526–537) |
+| PSS of all processes | 306.1 (305.0–308.0) | 308.1 (307.6–310.3) | 309.3 (305.5–311.0) | 344.4 (343.3–346.4) |
+| PSS of the login processes | 6.1 (6.0–6.1) | 4.9 (4.9–5.1) | 6.6 (6.5–6.7) | 22.1 (21.9–22.2) |
+| PSS of the X server | 68.5 (68.3–68.5) | 68.4 (68.3–68.6) | 68.4 (64.7–68.6) | 66.1 (65.6–66.2) |
 | Number of processes | 52 | 52 | 52 | 51 |
 
-- **SDDM shows the desktop first.** After the password it needs about half a second less than lightXDM and Ly. Its slowest login beat the fastest one of both. Most of the lead is the X server, which already runs for SDDM's greeter. lightXDM and Ly start it after the password. From the start of the X server it takes a median of 0.38 s until `~/.xinitrc` begins with lightXDM and 0.37 s until `/etc/ly/setup.sh` begins with Ly. The rest arises after `startxfce4`: 0.13 s compared with lightXDM and 0.17 s compared with Ly. Its cause was not examined.
-- **SDDM needs more memory at the prompt.** Used memory was 164 MiB higher than with lightXDM, and 7 more processes were running. The greeter ends at login. On the desktop a small but consistent difference of 6 MiB is left. PSS, which also counts pages of program files that the kernel can drop, was 36 MiB higher there. The login processes account for 17 MiB of that and the window manager `xfwm4` for 19 MiB. The cause of the second part was not examined.
-- **lightXDM and Ly show no clear difference in time.** Their medians differ by 23 ms, far less than the spread of either. Ten logins each cannot rule out a real difference of up to 0.09 s (Hodges-Lehmann interval at 95.7%: Ly 61 ms faster to 87 ms slower). Ly's login processes use about 2 MiB more PSS.
-- **lightXDM adds little to a TTY1 login by hand.** Its lines in the login file take a median of 0.01 s before `startx`. Its `~/.xinitrc` takes 0.02 s, as does the short one of `tty1`. At the prompt both run the same 14 processes. Used memory on the desktop was 529 MiB against 522, a difference that ten logins cannot confirm. PSS is 2.4 MiB higher. GNOME Keyring adds 3.5 MiB, and `startx` replaces the login shell, which saves 1.2 MiB. With `tty1` the user also has to type `startx`, which none of these times includes.
+- **SDDM shows the desktop first.** After the password it needs about 0.7 s less than lightXDM and Ly. Its slowest login beat the fastest one of both. Most of the lead is the X server, which already runs for SDDM's greeter. lightXDM and Ly start it after the password. From the start of the X server it takes a median of 0.50 s until `~/.xinitrc` begins with lightXDM, and the same until `/etc/ly/setup.sh` begins with Ly. The rest arises after `startxfce4`: 0.22 s compared with lightXDM and 0.23 s compared with Ly. Its cause was not examined.
+- **SDDM needs more memory at the prompt.** Used memory was 169 MiB higher than with lightXDM, and 7 more processes were running. The greeter ends at login. On the desktop SDDM's median was 5 MiB higher, a difference that ten logins cannot confirm. PSS, which also counts pages of program files that the kernel can drop, was 36 MiB higher there. The login processes account for 17 MiB of that and the window manager `xfwm4` for 19 MiB. The cause of the second part was not examined.
+- **lightXDM and Ly show no clear difference in time.** Their medians differ by 16 ms, far less than the spread of either. Ten logins each cannot rule out a real difference of up to 0.11 s (Hodges-Lehmann interval at 95.7%: Ly 81 ms faster to 108 ms slower). Ly's login processes use about 2 MiB more PSS. The 5 MiB more of used memory at its prompt did not show in the earlier round described below.
+- **lightXDM adds little to a TTY1 login by hand.** Its lines in the login file take a median of 0.01 s before `startx`, the start of the watching script included. Its `~/.xinitrc` takes 0.01 s and the short one of `tty1` 0.02 s. At the prompt both run the same 14 processes. On the idle desktop the watching script had ended in all ten logins. Used memory there was 528 MiB against 526, a difference that ten logins cannot confirm. PSS is 2.0 MiB higher. GNOME Keyring adds 3.5 MiB, and `startx` replaces the login shell, which saves 1.2 MiB. With `tty1` the user also has to type `startx`, which none of these times includes.
 - **The time from the password to the desktop starts at Enter.** It leaves out the typing before. lightXDM's default login also asks for the user name, which Ly and SDDM remember. A [preset user](../startx-autologin.md#preset-user-type-only-your-password) saves that step in lightXDM. `tty1` has no such time, because the user still types `startx`. Ly also lets you choose a session at the prompt. The time from power-on to the prompt was not measured, and SDDM starts its X server and greeter there. Neither was a Wayland desktop, which does not use that X server.
 
-Steal time between Enter and ready stayed at or below 40 ms for lightXDM and Ly. Three logins with SDDM had 90 to 270 ms, among them its two slowest, and three with `tty1` had 170 to 310 ms. Both may therefore look slightly slower than they are.
+Steal time between Enter and ready stayed at or below 50 ms in every login.
+
+Compare the logins of one round with each other, not the seconds of two rounds. The [earlier round](https://github.com/eserlxl/lightXDM/tree/v1.7.1/docs/measurements) of 30 December 2026, 13 commits after version 1.7.0, gave the same memory: the medians of used memory differ by less than 4 MiB, those of PSS by less than 1 MiB. Every login was quicker then: Xfce needed 0.07 to 0.17 s less to be ready, also with `tty1`, which contains nothing of lightXDM. In the virtual machine only lightXDM and glibc had changed. The cause was not examined.
 
 [`runs.csv`](runs.csv) lists every login. In a clone of the repository, `python3 -B tests/qemu/measure.py summarize docs/measurements/runs.csv` prints them with the quartiles. [`raw.tar.xz`](raw.tar.xz) holds the `raw/` files, and [`environment.json`](environment.json) and [`packages.txt`](packages.txt) name the versions.

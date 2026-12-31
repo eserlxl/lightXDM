@@ -30,7 +30,7 @@ lightXDM replaces the graphical display manager on Arch Linux with Bash scripts.
 - **A desktop that did not come up says why.** The next login on TTY1 [shows what is known](docs/startx-autologin.md#when-the-desktop-did-not-come-up) before it tries again: the program that cannot open and the packages that changed since your last good login. One key takes them back together, another starts the desktop once with empty settings.
 - **You can start it from afar.** After a restart, [`--start-locked`](docs/startx-autologin.md#start-the-desktop-from-another-computer) in an SSH login starts Plasma with KWallet open and the screen locked.
 - **The prompt does not wait.** With a [preset user](docs/startx-autologin.md#preset-user-type-only-your-password) it stands as soon as the screen is ready, also while a slow service is still starting. With autologin the desktop starts then.
-- **Nothing waits in memory.** No program of lightXDM runs at the prompt. With Xfce in a [virtual machine](docs/measurements/README.md) SDDM used 164 MiB more there and Ly about the same as lightXDM.
+- **Nothing waits in memory.** No program of lightXDM runs at the prompt. With Xfce in a [virtual machine](docs/measurements/README.md) SDDM used about 170 MiB more there and Ly about the same as lightXDM.
 - **You can read it and repair it.** Your desktop starts from short shell files in your home. After [three launches in 30 seconds](docs/startx-autologin.md#why-automatic-startup-pauses) you get a shell instead of a loop, and `--doctor` names a problem with the command that repairs it.
 
 ## When to keep your display manager
@@ -38,7 +38,7 @@ lightXDM replaces the graphical display manager on Arch Linux with Bash scripts.
 - You switch between users or choose the session at login.
 - You use GNOME: it cannot lock the screen without GDM.
 - You need an on-screen keyboard or another aid at the login screen.
-- You want Xfce on the screen as soon as possible: SDDM showed it half a second sooner in the same measurement, because its X server is already running. On the desktop itself the memory use is about the same.
+- You want Xfce on the screen as soon as possible: SDDM showed it 0.7 seconds sooner in the same measurement, because its X server is already running. On the desktop itself the memory use is about the same.
 
 ## Quick start
 
