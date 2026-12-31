@@ -222,6 +222,8 @@ exec startxfce4
         rc, out, err = vm.installer_as_user("--de xfce --no-packages", timeout=600)
         if rc:
             raise RuntimeError(f"install.sh exited {rc}: {(out + err)[-500:]}")
+        # The login file runs the script that watches the start from the folder of the package.
+        guest(f"install -Dm755 -t /usr/share/lightxdm/lib /home/{vm.USER}/lightXDM/lib/start-guard.sh")
     elif config == "ly":
         settings["ly_session_index"] = int(guest(f"python3 -B {GUEST} save-ly"))
         guest("systemctl disable getty@tty1.service && systemctl enable ly@tty1.service")
