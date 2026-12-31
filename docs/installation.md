@@ -101,7 +101,7 @@ sudo mkdir -p /etc/pacman.d/hooks
 sudo ln -s /dev/null /etc/pacman.d/hooks/zzz-lightxdm-update.hook
 ```
 
-After the renewal hook, `zzzz-lightxdm-login-check.hook` checks the machine login owner's next TTY1 login when a package transaction changes PAM, shared libraries, programs or session files. If it says **the next login on TTY1 would fail**, repair the listed problem before logging out or restarting. The message names a missing PAM include, a required PAM module that cannot load, an unusable login shell, a launcher with a missing program, or a program that is there but cannot open. Run `lightxdm-install --doctor` as the owner to see which desktop program is missing.
+After the renewal hook, `zzzz-lightxdm-login-check.hook` checks the machine login owner's next TTY1 login when a package transaction changes PAM, shared libraries, programs or session files. An update of lightXDM alone does not start it. If it says **the next login on TTY1 would fail**, repair the listed problem before logging out or restarting. The message names a missing PAM include, a required PAM module that cannot load, an unusable login shell, a launcher with a missing program, or a program that is there but cannot open. Run `lightxdm-install --doctor` as the owner to see which desktop program is missing.
 
 A program cannot open when a library, or a version or function in it, is missing. This can happen when a mirror has only a part of an update. The message names the program with its package and what it lacks. When the library is there without that version, it names the package of the library too:
 

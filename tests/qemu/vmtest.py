@@ -1475,10 +1475,11 @@ def run_vm(port_lock):
                   rc == 0 and out.rstrip().endswith(hook) and "lightXDM:" not in out and "lightxdm-update" not in out,
                   (out + err)[-400:])
 
-            # The profile of v1.2.0 to v1.6.2 is this version's without the wait for a graphics device. Only a text in
-            # template-history.sha256 is renewed, so whoever changes the profile again takes that change out here as well.
+            # Only a text in template-history.sha256 is renewed, such as the profile of v1.7.1.
+            with open(os.path.join(os.path.dirname(__file__), "..", "start-block-171.sed"), encoding="utf-8") as f:
+                older = shlex.quote(f.read())
             compare = f"cmp -s /home/{USER}/.bash_profile /usr/share/lightxdm/dotfiles/.bash_profile"
-            seed = ("sed -i '/# The graphics driver can load later/,/^$/d' .bash_profile && "
+            seed = (f"sed -i {older} .bash_profile && "
                     'sed -i "s|^.*  \\.bash_profile$|$(sha256sum .bash_profile)|" .local/state/lightxdm/installed-dotfiles')
             old_rc, _, old_err = ssh(f"su - {USER} -s /bin/bash -c {shlex.quote(seed)}")
             before, _, _ = ssh(compare)
@@ -1572,12 +1573,15 @@ def run_vm(port_lock):
             rc, _, err = ssh("test ! -e /etc/lightxdm/disabled-display-managers")
             check("uninstall.sh removed the display-manager state file", rc == 0, err.strip())
         if MODE == "package" and login1_ok:
-            # lightxdm-update leaves what the user changed: an edited session file stays (the current
-            # template goes beside it as *.lightxdm-new) and a display manager enabled again stays enabled.
+            # lightxdm-update leaves what the user changed: an edited session file stays (a template that this home has
+            # not seen goes beside it as *.lightxdm-new) and a display manager enabled again stays enabled.
             session = ".wayland-session" if SESSION_TYPE == "wayland" else ".xinitrc"
             session_path = f"/home/{USER}/{session}"
             template = f"/usr/share/lightxdm/dotfiles/{session}-{TARGET}"
-            rc, before, err = ssh(f"echo '# a line the user wrote' >> {session_path} && {STAND_IN_DM} && "
+            seed = (f"echo '# a line of an older template' >> {session} && "
+                    f'sed -i "s|^.*  \\{session}$|$(sha256sum {session})|" .local/state/lightxdm/installed-dotfiles && '
+                    f"echo '# a line the user wrote' >> {session}")
+            rc, before, err = ssh(f"su - {USER} -s /bin/bash -c {shlex.quote(seed)} && {STAND_IN_DM} && "
                                   f"sha256sum < {session_path}")
             session_sum = before.strip()
             check(f"edited ~/{session} by hand and enabled a display manager again", rc == 0, (before + err).strip())

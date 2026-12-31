@@ -1,4 +1,6 @@
-# Check the next TTY1 login after the package update hook has run.
+# Check the next TTY1 login after the package update hook has run. An update of lightXDM alone does not start the check, so
+# what that hook leaves to the user stays the last thing pacman prints. Its package also names the folder usr/bin/, which
+# usr/bin/* would match and usr/bin/?* does not.
 [Trigger]
 Operation = Install
 Operation = Upgrade
@@ -9,7 +11,8 @@ Target = usr/lib/lib*.so.*
 Target = usr/lib/pam.d/*
 Target = etc/pam.d/*
 Target = etc/shells
-Target = usr/bin/*
+Target = usr/bin/?*
+Target = !usr/bin/lightxdm-*
 Target = usr/lib/Xorg
 Target = usr/share/wayland-sessions/*
 Target = usr/share/xsessions/*

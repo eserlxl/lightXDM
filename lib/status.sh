@@ -265,7 +265,8 @@ shell_file_has_trigger() {
     fi
     # --update leaves an edited ~/.bash_profile alone, and nothing ever changed a pasted zsh or fish block, so a file can still
     # hold an older start block. Each one is pinned above by its first line, last line and hash: first the block of v1.0.0 to
-    # v1.1.0, then that of v1.2.0 to v1.6.2. Whoever changes a released block pins the old one here too.
+    # v1.1.0, then that of v1.2.0 to v1.6.2, then that of v1.7.0 and v1.7.1. Whoever changes a released block pins the old one
+    # here too.
     for ((; ${#old[@]} > 0; )); do
       rest="$profile"
       while [[ "$rest" == *$'\n'"${old[0]}"*$'\n'"${old[1]}"$'\n'* ]]; do

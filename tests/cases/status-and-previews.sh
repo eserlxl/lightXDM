@@ -3394,25 +3394,15 @@ for js_own_lines in $'missing-trigger|  # startx runs from the menu\neval "$(ssh
     "/usr/bin/bash" "bash" "$js_dir/sh_bash_home/.bash_profile" ".bash_profile" "${js_own_lines%%|*}"
 done
 
-# The start blocks of v1.1.0 and v1.6.2, like the current one, still start the desktop with the user's own lines around them,
+# The start blocks of v1.1.0, v1.6.2 and v1.7.1, like the current one, still start the desktop with the user's own lines around them,
 # whatever they name, but not with a changed line inside, behind a return, or from within a function or here-document.
 write_v110_bash_profile "$js_dir/v110_profile"
 js_v110="$(<"$js_dir/v110_profile")"
 js_current="$(<"$REPO_ROOT/dotfiles/.bash_profile")"
-# The block of v1.2.0 to v1.6.2 is this version's without the wait for a graphics device, LIGHTXDM_START_LOCKED or the
-# record of the starts. Its pinned hash proves this copy, so whoever changes the block again takes that change out here as
-# well.
-v162_block() {
-  # shellcheck disable=SC2016  # literal bash variable names in the profile block
-  sed -e '/# The graphics driver can load later/,/^$/d' \
-    -e 's/so a skipped launch leaves no trace\. --start-locked sets$/so a skipped launch leaves no trace./' \
-    -e '/LIGHTXDM_START_LOCKED=1 to skip it/d' \
-    -e '/# The package keeps a record of the starts/,/^$/d; /# The desktop takes the place of the login shell/,/setsid -f /d' \
-    -e '/# Somebody who answered/d; s/if (( asked != 0 )) && \[\[ -n /if [[ -n /' \
-    -e '/# Somebody chose one start with empty settings/d; /_lightxdm_empty=/,+2d' \
-    -e '/set -l _lightxdm_empty/,/end/d; s/ _lightxdm_empty / /' \
-    -e 's/if (( asked != 0 )) && \[\[ -z \${LIGHTXDM_START_LOCKED:-} && ( -e \$delay_file || -L \$delay_file ) \]\]; then/if [[ -e $delay_file || -L $delay_file ]]; then/' <<<"$1"
-}
+# The block of v1.2.0 to v1.6.2 had no wait for a graphics device either. The pinned hashes prove these copies.
+v171_block() { sed -f "$REPO_ROOT/tests/start-block-171.sed" <<<"$1"; }
+v162_block() { v171_block "$1" | sed '/# The graphics driver can load later/,/^$/d'; }
+js_v171="$(v171_block "$js_current")"
 js_v162="$(v162_block "$js_current")"
 # shellcheck disable=SC2016  # the login file holds a literal $HOME
 js_own_path='export PATH="$HOME/go/bin:$HOME/.local/bin:$PATH"'
@@ -3426,6 +3416,7 @@ for js_own_lines in $'v110-line-before|configured|export EDITOR=vim\n'"$js_v110"
   $'current-extglob-unset|ambiguous|case $TERM in\n  @(linux|xterm)) export EDITOR=vim ;;\nesac\n'"$js_current" \
   $'current-function|configured|editor() {\n  export EDITOR=vim\n}\n'"$js_current" \
   $'current-here-document|configured|cat <<EOF\nEDITOR=vim\nEOF\n'"$js_current" \
+  $'v171-line-before|configured|export EDITOR=vim\n'"$js_v171" \
   $'v162-line-before|configured|export EDITOR=vim\n'"$js_v162" "v162-named|configured|$js_named$js_v162"$'\n'"$js_named" \
   "v162-changed|ambiguous|${js_v162/exec systemd-cat -t lightxdm/exec systemd-cat -t mine}" \
   $'v162-in-function|ambiguous|editor() {\nexport EDITOR=vim\n'"$js_v162"$'\n}' \
@@ -3446,8 +3437,8 @@ for js_own_lines in $'v110-line-before|configured|export EDITOR=vim\n'"$js_v110"
   done
 done
 
-# The same for zsh and fish: the start block that the guides of v1.0.0 to v1.1.0 showed, and the --shell-snippet of v1.6.2 and
-# of this version.
+# The same for zsh and fish: the start block that the guides of v1.0.0 to v1.1.0 showed, and the --shell-snippet of v1.6.2,
+# of v1.7.1 and of this version.
 cat >"$js_dir/v110.zsh" <<'EOF'
 if [[ -o interactive && -z $DISPLAY && -z $WAYLAND_DISPLAY && $(tty) == /dev/tty1 && ! -e ~/.config/lightxdm/no-autostart ]]; then
   export PATH="$HOME/.local/bin:$PATH"
@@ -3481,6 +3472,7 @@ for js_shell in zsh fish; do
   fi
   js_old="$(<"$js_dir/v110.$js_shell")"
   js_new="$(bash "$REPO_ROOT/install.sh" --shell-snippet "$js_shell")"
+  js_v171="$(v171_block "$js_new")"
   js_v162="$(v162_block "$js_new")"
   if [[ "$js_shell" == zsh ]]; then
     js_rel=.zprofile
@@ -3489,6 +3481,7 @@ for js_shell in zsh fish; do
       $'v110-agent|custom|eval "$(ssh-agent -s)"\n'"$js_old" "v110-function|custom|$js_zsh_function$js_old"
       "v110-named|custom|$js_named$js_old" "now-named|custom|$js_named$js_new"$'\n'"$js_named" "named-alone|ambiguous|$js_named"
       "named-return|ambiguous|$js_named"$'[[ -o interactive ]] && return\n'"$js_new" $'startx-function|ambiguous|startx() {\n  :\n}\n'"$js_new"
+      "v171|custom|$js_v171"
       "v162|custom|$js_v162" "v162-own-lines|custom|$js_zsh_own$js_v162"$'\n'"$js_zsh_own"
       "v162-changed|ambiguous|$js_zsh_function${js_v162/-t lightxdm/-t mine}"
       "v110-changed|ambiguous|$js_zsh_function${js_old/exec startx/exec  startx}"
@@ -3505,6 +3498,7 @@ for js_shell in zsh fish; do
       $'v110-agent|custom|eval (ssh-agent -c)\n'"$js_old" "v110-function|custom|$js_fish_function$js_old"
       "v110-named|custom|$js_fish_named$js_old" "now-named|custom|$js_fish_named$js_new"$'\n'"$js_fish_named"
       "named-alone|ambiguous|$js_fish_named" "named-exec|ambiguous|$js_fish_named"$'if status is-interactive\n  exec bash\nend\n'"$js_new"
+      "v171|custom|$js_v171"
       "v162|custom|$js_v162" "v162-own-lines|custom|$js_fish_own$js_v162"$'\n'"$js_fish_own"
       "v162-changed|ambiguous|${js_v162/-t lightxdm/-t mine}"
       $'own-chain|custom|test (tty) = /dev/tty1; and test -z "$DISPLAY"\nand exec startx' "own-or|custom|test -n \"\$DISPLAY\"; or exec startx"

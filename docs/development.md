@@ -90,7 +90,8 @@ matches the git history. When the edit changes `_lightxdm_record_attempt` in
 `dotfiles/.bash_profile`, also refresh both the `zsh` and `fish` snippet fences in
 `docs/startx-autologin.md` from `bash install.sh --shell-snippet zsh` and
 `bash install.sh --shell-snippet fish` (`print_shell_snippet` in `lib/shell-hooks.sh` embeds that
-function, and `tests/cases/cli.sh` checks both fences byte-for-byte).
+function, and `tests/cases/cli.sh` checks both fences byte-for-byte). Take the change out again in
+`tests/start-block-171.sed`: the tests make the older start blocks from this version's with it.
 
 The `dotfiles/.xinitrc-*` launchers are rendered files. Change `render_xinitrc`
 (`lib/x11-startup.sh`), then write each launcher with
@@ -325,6 +326,7 @@ lightXDM/
 │   │   └── vmtest.py       # boots one VM, installs, types the TTY1 login, checks the session
 │   ├── render-xinitrc.sh  # renders a bundled X11 launcher from lib/x11-startup.sh
 │   ├── run.sh             # behavior suite entry point and Python unit tests (--strict fails on skipped checks; --help)
+│   ├── start-block-171.sed  # turns this version's start block into the one of v1.7.1, for the tests of older files
 │   ├── template-history.sh  # prints or --check-verifies dotfiles/template-history.sha256 from git history
 │   ├── test_measure.py    # unit tests for the Xfce login comparison, without a VM
 │   ├── test_repo_checks.py  # unit tests for check_repo_integrity.py (run by tests/run.sh, or python3 -B -m unittest discover -s tests)
@@ -409,7 +411,8 @@ the bundled X11 launchers (`dotfiles/.xinitrc-*`), has no section of its own.
     release with such a change says in its notes that the owner runs `lightxdm-update`. It names only two old states
     of the shared login: a keyring line of 1.1.0 and older, and traces of lightXDM without an owner record.
 - **TTY1 login check (`lib/login-check.sh`).** `zzzz-lightxdm-login-check.hook` orders the check after renewal.
-  Its path triggers cover Install, Upgrade and Remove because a removed file can disappear during an upgrade.
+  Its path triggers cover Install, Upgrade and Remove because a removed file can disappear during an upgrade. lightXDM's
+  own commands are left out, so an update of lightXDM alone ends with what the renewal hook leaves to the user.
   The script starts with the same clean environment as the renewal hook. It reads the owner UID and gives the passwd lookup
   and the lookup of the home folder three seconds each, and the whole check 20 seconds, so that a server that does not
   answer cannot hold pacman. It checks the system PAM stack and the owner's login shell, escaping diagnostic paths and
@@ -583,7 +586,7 @@ the bundled X11 launchers (`dotfiles/.xinitrc-*`), has no section of its own.
 | `gnome_pam_transfer_steps` | `inspect_gnome_pam_status`, `status_collect_pam`, `doctor_check_pam` (`lib/doctor.sh`) | Reads the caller's `MACHINE_OWNER_STATUS_CALLER` and `MACHINE_OWNER_UID`; for a secondary user prints that GNOME's block serves the owner alone and how to transfer the ownership (`--set-owner`, then `--pam-only` with that user's own desktop and `--no-keyring`), else nothing, so the callers keep their `--pam-only` remedy; calls `script_cmd` (`lib/common.sh`) and `gnome_pam_restore_cmd` (`lib/pam.sh`) |
 | `inspect_gnome_pam_status` | `status_collect_pam`, `doctor_check_pam` (`lib/doctor.sh`), `inspect_fix_pam_state` (`lib/repair.sh`), `_login_mode_move_gnome_block` and `configure_password_login` (`lib/login-mode.sh`) | Reads `GNOME_SESSION_TYPE_DEST`, `LOGIN_FILE`; writes caller-local `GNOME_PAM_REQUIRED`, `GNOME_PAM_STATUS_ID`, `GNOME_PAM_STATUS_MSG`; calls `gnome_pam_transfer_steps` for a block of another account |
 | `autologin_note_needs_root` | `status_print_json`, `doctor_check_boot` (`lib/doctor.sh`), `preview_password_getty` (`lib/login-mode.sh`), `preview_start_locked` (`lib/start-locked.sh`) | Reads `AUTOLOGIN_DROPIN_DIR` |
-| `shell_file_has_trigger` | `shell_hook_file_state`, `shell_has_tty1_hook` (`lib/shell-hooks.sh`) | Reads `SCRIPT_DIR`; in `.bash_profile`, `.zprofile` and `config.fish` it accepts this version's start block, taken from the shipped file or `print_shell_snippet`, or that of v1.0.0 to v1.1.0 or of v1.2.0 to v1.6.2, both pinned by their hash, with the user's own lines around it, whatever they name; runs `bash -n`, `zsh -f -n` or `fish --no-config -n` on the text before the block (for fish on the whole file too), and without that shell it knows only this version's block |
+| `shell_file_has_trigger` | `shell_hook_file_state`, `shell_has_tty1_hook` (`lib/shell-hooks.sh`) | Reads `SCRIPT_DIR`; in `.bash_profile`, `.zprofile` and `config.fish` it accepts this version's start block, taken from the shipped file or `print_shell_snippet`, or that of v1.0.0 to v1.1.0, of v1.2.0 to v1.6.2 or of v1.7.0 and v1.7.1, each pinned by its hash, with the user's own lines around it, whatever they name; runs `bash -n`, `zsh -f -n` or `fish --no-config -n` on the text before the block (for fish on the whole file too), and without that shell it knows only this version's block |
 | `shell_hook_file_state` | `inspect_shell_hook_status`, `validate_setup_shell` and `apply_shell_hook` (`lib/shell-hooks.sh`) | None |
 | `inspect_shell_hook_status` | `show_install_status`, `missing_hook_option`, `run_preflight_checks` (`lib/preflight.sh`), `run_guided_wizard` (`lib/guided.sh`), `doctor_check_login_hooks` (`lib/doctor.sh`), `run_recover` and `fix_inspect_launch_triggers` (`lib/repair.sh`), `note_login_shell_start` and `login_file_lacks_setting` (`install.sh`), `start_locked_problem` (`lib/start-locked.sh`) | Reads `HOME` (plus `ZDOTDIR`, `XDG_CONFIG_HOME` via path helpers); writes caller-local `SHELL_HOOK_STATUS_LOGIN_SHELL`, `SHELL_HOOK_STATUS_KIND`, `SHELL_HOOK_STATUS_PATH`, `SHELL_HOOK_STATUS_DISPLAY`, `SHELL_HOOK_STATUS_STATE`, `SHELL_HOOK_STATUS_TEXT`; calls `shell_has_tty1_hook` (`lib/shell-hooks.sh`) for a login file behind a link: one that starts the desktop is `custom`, any other keeps `symlink` or `refused-symlink-dir` |
 | `shell_hook_link_remedy` | `own_start_block_note`, `login_file_lacks_setting` and `note_login_shell_start` (`install.sh`), `doctor_check_login_hooks` (`lib/doctor.sh`), `run_recover` and `fix_inspect_launch_triggers` (`lib/repair.sh`) | Reads `SHELL_HOOK_STATUS_KIND` and `SHELL_HOOK_STATUS_PATH`; prints how a zsh or fish login file behind a link gets the start block, and fails when no link stands in the path; calls `home_target_parent_is_safe` (`lib/paths.sh`) and `script_cmd` (`lib/common.sh`) |

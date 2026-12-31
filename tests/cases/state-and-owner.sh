@@ -3934,7 +3934,8 @@ EOF
   chmod 755 "$he/.wayland-session"
   local he_waits=""
   for he_waits in 1 0; do
-    [[ $he_waits -eq 1 ]] || sed -i '/^    # The graphics driver can load later/,/^$/d' "$he/.bash_profile"
+    [[ $he_waits -eq 1 ]] ||
+      sed -i -f "$REPO_ROOT/tests/start-block-171.sed" -e '/^    # The graphics driver can load later/,/^$/d' "$he/.bash_profile"
     run_uls "$he" "$he/.config" "$he/.local/state" "$with_startx" "$owner_file" /bin/bash --update
     if [[ $rc -ne 0 || "$out" == *"will auto-start on TTY1"* ||
       "$out" != *"Nothing changed."* ||

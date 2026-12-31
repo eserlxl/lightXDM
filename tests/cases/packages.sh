@@ -3756,13 +3756,10 @@ package_update_case() (
   local tty="$etc/lightxdm/tty1-login" dropin="$etc/getty.d/lightxdm-autologin.conf"
   local desktop=lightxdm-gpg-agent-tty.desktop
   # These turn the start block of this version into the one of v1.7.1 and that of v1.6.2. Their checksums in
-  # lib/shell-hooks.sh prove these copies, so whoever changes the blocks again takes that change out here as well.
-  local block_171='s/ --start-locked sets$//; /# LIGHTXDM_START_LOCKED=1 to skip it/d
-    s/if (( asked != 0 )) && \[\[ -z .*_LOCKED:-} && ( \(.*\) ) \]\]/if [[ \1 ]]/
-    /# The package keeps a record of the starts/,/^$/d; /# The desktop takes the place of the login shell/,/setsid -f /d
-    /# Somebody who answered/d; s/if (( asked != 0 )) && \[\[ -n /if [[ -n /
-    /_lightxdm_empty=/,+2d; /set -l _lightxdm_empty/,/end/d; s/ _lightxdm_empty / /'
-  local block_162="$block_171; /# The graphics driver can load later/,/^\$/d"
+  # lib/shell-hooks.sh prove these copies.
+  local block_171 block_162
+  block_171="$(<"$source_tree/tests/start-block-171.sed")"
+  block_162="$block_171"$'\n''/# The graphics driver can load later/,/^$/d'
   mkdir -p "$bin" "$REPO_ROOT" "$etc/lightxdm" "$etc/getty.d" "$files"/{home,runtime}
   chmod 700 "$files/runtime"
   cp -R "$source_tree"/{install.sh,enable-autologin.sh,lib,dotfiles} "$REPO_ROOT/"

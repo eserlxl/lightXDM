@@ -637,7 +637,7 @@ def _package_guest(desktop, answers=None):
         "pacman -U --noconfirm /root/lightxdm.pkg.tar.zst": install_package,
         "'lightxdm-install --de ": (0, "installed\n", ""),
         f"stat -c %a {session}": (0, "755\n", ""),
-        "# The graphics driver can load later": change(older=True),
+        "# The package keeps a record of the starts": change(older=True),
         "cmp -s /home/tester/.bash_profile ": lambda cmd, stdin: (int(state["older"]), "", ""),
         "echo '# a line an older util-linux shipped'": change(merged=True),
         "pacman -Q util-linux | cut -d' ' -f2": (0, "2.40.2-1\n", ""),
@@ -646,7 +646,7 @@ def _package_guest(desktop, answers=None):
         "pacman -U --noconfirm /root/util-linux.pkg.tar.zst": (
             0, ":: Running post-transaction hooks...\n(1/1) Note (lightXDM)...\n", ""),
         **_LOGIN_REPLIES,
-        f"echo '# a line the user wrote' >> {session}": (0, "deadbeef  -\n", ""),
+        "# a line the user wrote": (0, "deadbeef  -\n", ""),
         f"sha256sum < {session}": (0, "deadbeef  -\n", ""),
         f"sha256sum < {choices}": (0, "c0ffee  -\n", ""),
         "'lightxdm-update'": update,
@@ -3290,7 +3290,7 @@ class MainModeOrchestrationTests(unittest.TestCase):
             ("gnome+package", package, says(hook + "another hook\n"), [2], current),
             ("gnome+package", package, says("lightXDM: unexpected renewal\n" + hook), [2], current),
             ("gnome+package", package, says("==> Run lightxdm-update\n" + hook), [2], current),
-            ("gnome+package", "# The graphics driver can load later", failed, [], renewed),
+            ("gnome+package", "# The package keeps a record of the starts", failed, [], renewed),
             ("gnome+package", package, failed, [3], renewed),
             ("gnome+package", package, without(hook), [3], renewed),
             ("gnome+package", package, without("of tester"), [3], renewed),
@@ -3804,9 +3804,9 @@ class MainModeOrchestrationTests(unittest.TestCase):
                 steps, fails = self._run_lane(f"{desktop}+package", _package_guest(desktop))
                 self.assertEqual(fails, [])
                 compare = "cmp -s /home/tester/.bash_profile "
+                record = ".local/state/lightxdm/installed-dotfiles"
                 self._assert_order(steps, [
-                    package, f"lightxdm-install --de {desktop}", package, ".local/state/lightxdm/installed-dotfiles",
-                    compare, package, compare, "login1",
+                    package, f"lightxdm-install --de {desktop}", package, record, compare, package, compare, "login1", record,
                 ])
 
     def test_main_package_mode_exercises_install_pacnew_update_and_uninstall(self):
