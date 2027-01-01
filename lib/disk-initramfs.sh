@@ -450,28 +450,46 @@ install_initcpio_hook() {
 }
 
 # Remove the mkinitcpio hook and drop-in (root), saving edited files as <file>.lightxdm-edited.
-# Return 1 after a failed mkinitcpio -P: on a full /boot it writes over the image in place, and a cut one starts nothing.
-remove_initcpio_hook() {
-  local files=() i found=0 mk_cmd=()
+# Return 1 after a failed or interrupted mkinitcpio -P: on a full /boot it writes over the image in place, and a cut one
+# starts nothing. The hook and its install script stay then, so that the repeated command finds the work unfinished.
+remove_initcpio_hook() (
+  local files=() mk_cmd=() child_pid=""
   initcpio_hook_files files
-  # The drop-in goes first, so that an interruption cannot leave it naming a deleted hook.
-  for i in 2 0 1; do
-    [[ -e "${files[i]}" || -L "${files[i]}" ]] || continue
-    found=1
-    _save_edited_initcpio_file "${files[i]}" "$i" || return 1
-    rm -f -- "${files[i]}" || return 1
-  done
-  [[ $found -eq 1 ]] || return 0
 
-  # Without mkinitcpio another program builds the images, and it never read these files.
-  command -v mkinitcpio >/dev/null 2>&1 || return 0
-  mapfile -d '' -t mk_cmd < <(_initcpio_mkinitcpio_cmd)
-  if ! "${mk_cmd[@]}" -P; then
+  _remove_file() {
+    [[ -e "${files[$1]}" || -L "${files[$1]}" ]] || return 0
+    _save_edited_initcpio_file "${files[$1]}" "$1" && rm -f -- "${files[$1]}"
+  }
+
+  _rebuild_failed() {
+    trap '' HUP INT TERM
+    if [[ -n "$child_pid" ]]; then
+      kill -TERM "$child_pid" 2>/dev/null || true
+      wait "$child_pid" 2>/dev/null || true
+    fi
     log "ERROR: lightXDM's initramfs hook is removed, but rebuilding the initramfs images failed."
     log "ERROR: Do not restart this computer before 'sudo mkinitcpio -P' ends without an error."
-    return 1
+    exit 1
+  }
+
+  # The drop-in turns the hook on.
+  if [[ -e "${files[2]}" || -L "${files[2]}" ]]; then
+    _remove_file 2 || return 1
+  elif [[ ! -e "${files[0]}" && ! -L "${files[0]}" && ! -e "${files[1]}" && ! -L "${files[1]}" ]]; then
+    return 0
   fi
-}
+
+  # Without mkinitcpio another program builds the images, and it never read these files.
+  if command -v mkinitcpio >/dev/null 2>&1; then
+    mapfile -d '' -t mk_cmd < <(_initcpio_mkinitcpio_cmd)
+    trap _rebuild_failed HUP INT TERM
+    "${mk_cmd[@]}" -P &
+    child_pid=$!
+    wait "$child_pid" || { child_pid=""; _rebuild_failed; }
+    trap - HUP INT TERM
+  fi
+  _remove_file 0 && _remove_file 1
+)
 
 # For --update, as root: renew the files that an older lightXDM installed. With --preview only say so, on stdout, and
 # name on stderr the files with your own edits, which stay.

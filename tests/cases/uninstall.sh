@@ -5277,8 +5277,7 @@ else
   fail "non-root live uninstall unreadable owner handling (output=$output)"
 fi
 
-# Non-root live uninstall enforces --keyring-only and TARGET_HOME != HOME guards, while absent (none)
-# or corrupt ("") MACHINE_OWNER_FILE skips shared rollback and removes only the caller's own home files.
+# Without an owner, only definite evidence of shared settings stops a non-root home uninstall.
 uninstall_nonroot_guards_case() (
   local root="$TMP_DIR/uninstall_nonroot_guards"
   local owner_dir="$root/etc/lightxdm" owner_file="$root/etc/lightxdm/owner-uid"
@@ -5286,7 +5285,7 @@ uninstall_nonroot_guards_case() (
   local other_uid="$((EUID + 1))"
   local out_f="$root/stdout" err_f="$root/stderr" out="" err="" rc=0
   local home_before="" other_before="" shared_before="" owner_before=""
-  local ko_state=""
+  local ko_state="" note=""
   local -a home_files=() other_files=() shared_files=(
     "$shared_dir/login"
     "$shared_dir/login.lightxdm.bak"
@@ -5341,7 +5340,7 @@ EOF
     rc=0
     env -u SHELLOPTS -u SUDO_USER -u SUDO_UID -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
       "${target_env[@]}" \
-      HOME="$run_home" \
+      HOME="$run_home" PATH="$sudo_hard_fail_dir:$PATH" INITCPIO_ROOT="$root" \
       MACHINE_OWNER_FILE="$owner_file" \
       LOGIN_FILE="$shared_dir/login" \
       GNOME_SESSION_TYPE_DEST="$shared_dir/gnome-session-type.conf" \
@@ -5378,11 +5377,13 @@ EOF
       absent)
         rm -f -- "$owner_file"
         owner_before=""
+        note="Machine login owner: unassigned. To adopt the shared configuration, run sudo $CMD_INSTALL --set-owner <user>."
         ;;
       corrupt)
         printf 'corrupt\n' >"$owner_file" || return 1
         chmod 644 -- "$owner_file" || return 1
         owner_before="$(sha256sum -- "$owner_file")" || return 1
+        note="Cannot read a single non-root UID from $owner_file. After correcting the owner record, run sudo $CMD_INSTALL --set-owner <user>."
         ;;
     esac
     run_unr "$home" "" --keyring-only
@@ -5392,6 +5393,18 @@ EOF
       { [[ "$ko_state" == absent ]] && [[ -e "$owner_file" ]]; } ||
       { [[ "$ko_state" != absent ]] && [[ "$(sha256sum -- "$owner_file" 2>/dev/null)" != "$owner_before" ]]; }; then
       echo "non-root --keyring-only ($ko_state): rc=$rc out=$out err=$err log=$(<"$STUB_LOG")"
+      return 1
+    fi
+    [[ "$ko_state" != other ]] || continue
+    run_unr "$home" ""
+    if [[ $rc -ne 1 || -n "$out" || -s "$STUB_LOG" ||
+      "$err" != "=> Error: Shared login settings are still installed without a valid owner record at $owner_file.
+=> $note Then run the uninstall again from the owner's account." ]] ||
+      [[ "$(sha256sum -- "${home_files[@]}" 2>/dev/null)" != "$home_before" ]] ||
+      [[ "$(sha256sum -- "${shared_files[@]}" 2>/dev/null)" != "$shared_before" ]] ||
+      { [[ "$ko_state" == absent ]] && [[ -e "$owner_file" ]]; } ||
+      { [[ "$ko_state" == corrupt ]] && [[ "$(sha256sum -- "$owner_file" 2>/dev/null)" != "$owner_before" ]]; }; then
+      echo "non-root unowned ($ko_state): rc=$rc out=$out err=$err log=$(<"$STUB_LOG")"
       return 1
     fi
   done
@@ -5429,7 +5442,12 @@ EOF
     return 1
   fi
 
-  # 3a. Non-root live uninstall with absent (none) MACHINE_OWNER_FILE skips shared rollback and cleans own home.
+  # 3a. A clean machine needs no owner to remove home files.
+  shared_dir="$root/clean"
+  mkdir -p "$shared_dir" || return 1
+  write_stock_login "$shared_dir/login" || return 1
+  shared_files=("$shared_dir/login")
+  shared_before="$(sha256sum -- "${shared_files[@]}")" || return 1
   rm -f -- "$owner_file"
   home="$root/home_absent_owner"
   populate_home "$home" || return 1
@@ -5447,13 +5465,15 @@ EOF
     return 1
   fi
 
-  # 3b. Non-root live uninstall with corrupt ("") MACHINE_OWNER_FILE skips shared rollback and cleans own home.
+  # 3b. An unreadable login file gives no definite answer. Home cleanup still needs no sudo.
+  chmod 000 -- "$shared_dir/login" || return 1
   printf 'corrupt\n' >"$owner_file" || return 1
   chmod 644 -- "$owner_file" || return 1
   owner_before="$(sha256sum -- "$owner_file")" || return 1
   home="$root/home_corrupt_owner"
   populate_home "$home" || return 1
   run_unr "$home" ""
+  chmod 644 -- "$shared_dir/login" || return 1
   if [[ $rc -ne 0 || "$out" != *"Home uninstall complete."* ||
     "$err" == *"Please run as root (with sudo)."* || "$out" == *"Uninstall complete."* ||
     "$err" != *"Cannot read a single non-root UID from $owner_file."* ||
@@ -5471,7 +5491,7 @@ EOF
 if [[ $EUID -eq 0 ]]; then
   skip "non-root live uninstall guards (--keyring-only, TARGET_HOME != HOME, absent/corrupt owner-uid) (running as root)"
 elif output="$(uninstall_nonroot_guards_case 2>&1)"; then
-  pass "non-root live uninstall refuses --keyring-only and TARGET_HOME != HOME while absent or corrupt owner-uid skips shared rollback and cleans own home"
+  pass "non-root live uninstall with missing or corrupt owner-uid stops only for confirmed shared settings and keeps the keyring and target guards"
 else
   fail "non-root live uninstall guards (output=$output)"
 fi

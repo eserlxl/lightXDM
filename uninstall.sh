@@ -511,9 +511,9 @@ main() {
       machine_owner_matches "$target_uid" "$actor_uid" || shared_login=0
     fi
   fi
-  # A root uninstall without a valid owner probes all shared records for a legacy install.
+  # An unreadable owner record may still name a valid owner. Leave that check to root.
   local probe_unowned=0 state_file state_files=()
-  if [[ ( $EUID -eq 0 || ( $before_sudo -eq 1 && "$MACHINE_OWNER_UID" != unknown ) ) && ! "$MACHINE_OWNER_UID" =~ ^[1-9][0-9]*$ ]]; then
+  if [[ ( $EUID -eq 0 || "$MACHINE_OWNER_UID" != unknown ) && ! "$MACHINE_OWNER_UID" =~ ^[1-9][0-9]*$ ]]; then
     probe_unowned=1
   fi
   if [[ $shared_login -eq 1 || $probe_unowned -eq 1 ]]; then
@@ -552,7 +552,7 @@ main() {
           log "$OWNER_NOTE"
           return 1
         fi
-      elif [[ $unowned_probe_rc -eq 1 ]]; then
+      elif [[ $unowned_probe_rc -eq 1 || $EUID -ne 0 ]]; then
         OWNER_NOTE+=" Skipping shared rollback for target UID $target_uid (invoking UID $actor_uid)."
       else
         if [[ "$unowned_probe_reason" == pam ]]; then

@@ -552,8 +552,9 @@ if [[ $is_all -eq 1 ]]; then
     printf '%d\n' "$n" >"$count_file"
   fi
   if [[ -n "${STUB_MK_P_SIGNAL:-}" && "$n" == 1 ]]; then
+    echo "$$" >"$STUB_MK_LOG.pid"
     kill "-$STUB_MK_P_SIGNAL" "$PPID"
-    exec sleep 30
+    exec sleep "${STUB_MK_P_SLEEP:-30}"
   fi
   if [[ "${STUB_MK_P_FAIL_MODE:-none}" == "once" && "$n" == 1 ]]; then
     exit 1
@@ -849,8 +850,7 @@ if [[ $di_rc -ne 0 || -e "$di_rr/etc/initcpio/hooks/lightxdm" || -e "$di_rr/etc/
   di_rem_report+=" [edited rc=$di_rc out=$di_out log=$(cat "$di_rr/mk.log")]"
 fi
 
-# A failing mkinitcpio -P can leave a broken image: an error that says what to do before the next start. Without
-# mkinitcpio another program builds the images, which never read these files.
+# Without mkinitcpio another program builds the images. A failed rebuild leaves both scripts for the retry.
 for di_label in fail_build no_mkinitcpio; do
   di_rr="$di_rem_case/r_$di_label"
   di_new_inst_root "$di_rr"
@@ -859,15 +859,43 @@ for di_label in fail_build no_mkinitcpio; do
   cp "$REPO_ROOT/initcpio/install/lightxdm" "$di_rr/etc/initcpio/install/lightxdm"
   cp "$REPO_ROOT/initcpio/lightxdm.conf" "$di_rr/etc/mkinitcpio.conf.d/lightxdm.conf"
   : >"$di_rr/mk.log"
-  di_want_rc=1 di_want="=> ERROR: Do not restart this computer before 'sudo mkinitcpio -P' ends without an error."
-  di_path="$di_inst_case/bin:$PATH"
-  [[ "$di_label" == fail_build ]] || di_want_rc=0 di_want="" di_path="$disk_init_case/miss_mkinitcpio"
+  di_path="$disk_init_case/miss_mkinitcpio"
+  if [[ "$di_label" == fail_build ]]; then
+    di_path="$di_inst_case/bin:$PATH"
+    INITCPIO_ROOT="$di_rr" initcpio_hook_files di_paths
+    for di_file in "${di_paths[@]}"; do
+      echo '# user edit' >>"$di_file"
+    done
+  fi
   set +e
   di_out="$(PATH="$di_path" STUB_MK_LOG="$di_rr/mk.log" STUB_MK_P_FAIL_MODE=always \
     INITCPIO_ROOT="$di_rr" remove_initcpio_hook 2>&1)"
   di_rc=$?
   set -e
-  if [[ $di_rc -ne $di_want_rc || "${di_out##*$'\n'}" != "$di_want" || -e "$di_rr/etc/mkinitcpio.conf.d/lightxdm.conf" ||
+  if [[ "$di_label" == fail_build ]]; then
+    if [[ $di_rc -ne 1 || "$di_out" != *"Do not restart this computer before 'sudo mkinitcpio -P' ends without an error." ||
+      -e "${di_paths[2]}" || ! -f "${di_paths[2]}.lightxdm-edited" || ! -f "${di_paths[0]}" || ! -f "${di_paths[1]}" ||
+      -e "${di_paths[0]}.lightxdm-edited" || -e "${di_paths[1]}.lightxdm-edited" ]]; then
+      di_rem_ok=0
+      di_rem_report+=" [failed rebuild rc=$di_rc out=$di_out]"
+    fi
+    di_rc=0
+    di_out="$(PATH="$di_path" STUB_MK_LOG="$di_rr/mk.log" INITCPIO_ROOT="$di_rr" remove_initcpio_hook 2>&1)" || di_rc=$?
+    if [[ "$(<"$di_rr/mk.log")" != $'-P\n-P' ]]; then
+      di_rem_ok=0
+      di_rem_report+=" [retry log=$(cat "$di_rr/mk.log")]"
+    fi
+    for di_file in "${di_paths[@]}"; do
+      if ! grep -Fxq '# user edit' "$di_file.lightxdm-edited" || [[ -e "$di_file.lightxdm-edited.~1~" ]]; then
+        di_rem_ok=0
+        di_rem_report+=" [edited copy of $di_file]"
+      fi
+    done
+  elif [[ -n "$di_out" || -s "$di_rr/mk.log" ]]; then
+    di_rem_ok=0
+    di_rem_report+=" [no mkinitcpio out=$di_out]"
+  fi
+  if [[ $di_rc -ne 0 || -e "$di_rr/etc/mkinitcpio.conf.d/lightxdm.conf" ||
     -e "$di_rr/etc/initcpio/hooks/lightxdm" || -e "$di_rr/etc/initcpio/install/lightxdm" ]]; then
     di_rem_ok=0
     di_rem_report+=" [$di_label rc=$di_rc out=$di_out]"
@@ -875,9 +903,42 @@ for di_label in fail_build no_mkinitcpio; do
 done
 
 if [[ $di_rem_ok -eq 1 ]]; then
-  pass "remove_initcpio_hook saves edited files, removes all three files, and reports a failed rebuild as an error"
+  pass "remove_initcpio_hook retries a failed rebuild before removing both scripts and saves each edit once"
 else
   fail "remove_initcpio_hook checks:$di_rem_report"
+fi
+
+di_sig_report=""
+di_want="=> ERROR: lightXDM's initramfs hook is removed, but rebuilding the initramfs images failed.
+=> ERROR: Do not restart this computer before 'sudo mkinitcpio -P' ends without an error."
+for di_sig in HUP INT TERM; do
+  di_rr="$di_rem_case/r_$di_sig"
+  di_new_inst_root "$di_rr"
+  cp -a "$REPO_ROOT/initcpio" "$di_rr/etc/"
+  mv "$di_rr/etc/initcpio/lightxdm.conf" "$di_rr/etc/mkinitcpio.conf.d/"
+  di_rc=0
+  # shellcheck disable=SC2016  # The child checks its own traps.
+  di_out="$(env --default-signal=HUP,INT,TERM PATH="$di_inst_case/bin:$PATH" INITCPIO_ROOT="$di_rr" \
+    STUB_MK_LOG="$di_rr/mk.log" STUB_MK_P_SIGNAL="$di_sig" STUB_MK_P_SLEEP=2 bash -c '
+      source "$1/lib/common.sh"
+      source "$1/lib/disk-initramfs.sh"
+      trap : HUP INT TERM EXIT
+      before="$(trap -p)"
+      rc=0
+      remove_initcpio_hook || rc=$?
+      [[ "$(trap -p)" == "$before" ]] || exit 99
+      exit "$rc"
+    ' _ "$REPO_ROOT" 2>&1)" || di_rc=$?
+  if [[ $di_rc -ne 1 || "$di_out" != "$di_want" || "$(<"$di_rr/mk.log")" != -P ||
+    -e "$di_rr/etc/mkinitcpio.conf.d/lightxdm.conf" || ! -f "$di_rr/etc/initcpio/hooks/lightxdm" ||
+    ! -f "$di_rr/etc/initcpio/install/lightxdm" ]] || kill -0 "$(<"$di_rr/mk.log.pid")" 2>/dev/null; then
+    di_sig_report+=" [$di_sig rc=$di_rc out=$di_out]"
+  fi
+done
+if [[ -z "$di_sig_report" ]]; then
+  pass "remove_initcpio_hook stops the rebuild, warns and keeps the scripts and caller's traps on HUP, INT and TERM"
+else
+  fail "remove_initcpio_hook signals:$di_sig_report"
 fi
 
 # ---------------------------------------------------------------------------
@@ -1844,23 +1905,30 @@ dp_on_off_rollback_case() (
     return 1
   fi
 
-  # (e) A rebuild that fails while the setting is turned off ends with an error, and the backup, which is no copy of the
-  #     login file, stays. The next run finds nothing to do.
+  # (e) The PAM lines are gone, but the next off still has to rebuild. The unrelated login backup stays.
   env "${base_env[@]}" bash "$REPO_ROOT/install.sh" --disk-password on >/dev/null 2>&1 || { echo "bb on before a failing off"; return 1; }
+  : >"$root/mk.log"
   rc=0
   out="$(env "${base_env[@]}" STUB_MK_P_FAIL_MODE=always bash "$REPO_ROOT/install.sh" --disk-password off 2>&1)" || rc=$?
   if [[ $rc -ne 1 || "$out" != *"Do not restart this computer before 'sudo mkinitcpio -P' ends without an error."* ||
-    "$out" == *"Removed the lightXDM initramfs hook."* || -e "$root/etc/initcpio/hooks/lightxdm" ||
+    "$out" == *"Removed the lightXDM initramfs hook."* || -e "$root/etc/mkinitcpio.conf.d/lightxdm.conf" ||
     "$(cat "$root/etc/pam.d/login.lightxdm.bak")" != "pre-existing backup" ]] ||
     ! cmp -s "$root/orig-login" "$root/etc/pam.d/login"; then
     echo "off with a failing rebuild: rc=$rc out=$out"
     return 1
   fi
+  local preview
+  preview="$(env "${base_env[@]}" bash "$REPO_ROOT/install.sh" --disk-password off --dry-run 2>&1)" || return 1
   out="$(env "${base_env[@]}" bash "$REPO_ROOT/install.sh" --disk-password off 2>&1)" || { echo "off after a failing rebuild: out=$out"; return 1; }
-  [[ "$out" == *"already off"* ]] || { echo "off after a failing rebuild: out=$out"; return 1; }
+  if [[ "$preview" != *"rebuild the initramfs images"* || "$out" != *"Removed the lightXDM initramfs hook."* ||
+    "$(<"$root/mk.log")" != $'-P\n-P' || -e "$root/etc/initcpio/hooks/lightxdm" || -e "$root/etc/initcpio/install/lightxdm" ||
+    "$(<"$root/etc/pam.d/login.lightxdm.bak")" != "pre-existing backup" ]]; then
+    echo "off retry: mk=$(cat "$root/mk.log") preview=$preview out=$out"
+    return 1
+  fi
 )
 if dp_oo_out="$(dp_on_off_rollback_case 2>&1)"; then
-  pass "install.sh --disk-password on/off works live and preview twice in a row (systemd, dracut, busybox) rolls back PAM lines on hook failure, and reports a failed rebuild"
+  pass "install.sh --disk-password on/off works twice (systemd, dracut, busybox), rolls back PAM on hook failure and retries a failed rebuild"
 else
   fail "install.sh --disk-password on/off/rollback: $dp_oo_out"
 fi
@@ -1911,7 +1979,7 @@ rm -rf "$TMP_DIR/dp_first"
 dp_turnoff_ways_case() (
   local root="$TMP_DIR/dp_turnoff"
   local -a base_env=()
-  local out="" way="" rc=0
+  local out="" way="" rc=0 retry_report=""
 
   setup_busybox_on() {
     local with_keyring="${1:-1}"
@@ -1974,10 +2042,27 @@ dp_turnoff_ways_case() (
       echo "$way preview missed disk-password or mutated state: out=$out"
       return 1
     fi
-    out="$(env "${base_env[@]}" bash "$root/sim_inst/install.sh" "${cmd_args[@]}" 2>&1)" || { echo "$way live rc=$? out=$out"; return 1; }
-    if [[ "$out" != *"Turned off the disk password (removed its lines from "*"Removed the lightXDM initramfs hook."* ]] ||
-      dp_pam_cmd "$root/etc/pam.d/login" disk_password_pam_present 1 ||
-      [[ -e "$root/etc/initcpio/hooks/lightxdm" || -e "$root/etc/mkinitcpio.conf.d/lightxdm.conf" ]]; then
+    # The login switch stands even when the rebuild after it fails.
+    rc=0
+    out="$(env "${base_env[@]}" STUB_MK_P_FAIL_MODE=always bash "$root/sim_inst/install.sh" "${cmd_args[@]}" 2>&1)" || rc=$?
+    if [[ $rc -ne 1 || "$out" != *"Turned off the disk password (removed its lines from "* ||
+      "$out" != *"Do not restart this computer before 'sudo mkinitcpio -P' ends without an error."* ]]; then
+      echo "$way with a failing rebuild: rc=$rc out=$out"
+      return 1
+    fi
+    if [[ "$way" == lm-autologin ]] &&
+      { ! grep -Fq -- "--autologin testuser" "$root/etc/getty@tty1.service.d/lightxdm-autologin.conf" ||
+        ! cmp -s "$root/packaged-login" "$root/etc/pam.d/login"; }; then
+      echo "autologin rolled back after a failing rebuild: out=$out"
+      return 1
+    fi
+    : >"$root/mk.log"
+    out="$(env "${base_env[@]}" bash "$root/sim_inst/install.sh" "${cmd_args[@]}" 2>&1)" || { echo "$way retry rc=$? out=$out"; return 1; }
+    if [[ "$(<"$root/mk.log")" != -P || "$out" != *"Removed the lightXDM initramfs hook."* ]]; then
+      retry_report+=" [$way retry mk=$(cat "$root/mk.log")]"
+    fi
+    if dp_pam_cmd "$root/etc/pam.d/login" disk_password_pam_present 1 ||
+      [[ -e "$root/etc/initcpio/hooks/lightxdm" || -e "$root/etc/initcpio/install/lightxdm" || -e "$root/etc/mkinitcpio.conf.d/lightxdm.conf" ]]; then
       echo "$way live did not turn off disk-password: out=$out"
       return 1
     fi
@@ -1988,17 +2073,6 @@ dp_turnoff_ways_case() (
       return 1
     fi
   done
-
-  # The switch to autologin stands although the rebuild after it fails.
-  setup_busybox_on 1 || { echo "setup failing autologin failed"; return 1; }
-  rc=0
-  out="$(env "${base_env[@]}" STUB_MK_P_FAIL_MODE=always bash "$root/sim_inst/install.sh" --login-mode autologin 2>&1)" || rc=$?
-  if [[ $rc -ne 1 || "$out" != *"Do not restart this computer before 'sudo mkinitcpio -P' ends without an error."* ]] ||
-    ! grep -Fq -- "--autologin testuser" "$root/etc/getty@tty1.service.d/lightxdm-autologin.conf" ||
-    ! cmp -s "$root/packaged-login" "$root/etc/pam.d/login"; then
-    echo "autologin with a failing rebuild: rc=$rc out=$out"
-    return 1
-  fi
 
   # A switch that fails gives the lines back, also when nobody kept a backup of the login file.
   setup_busybox_on 1 || { echo "setup failing switch failed"; return 1; }
@@ -2022,12 +2096,18 @@ dp_turnoff_ways_case() (
   sed -e 's/\$EUID -eq 0/\$EUID -ge 0/g' -e 's/\$EUID -ne 0/\$EUID -lt 0/g' "$REPO_ROOT/lib/common.sh" >"$sim_ea/lib/common.sh"
   ln -s "$REPO_ROOT/lib/disk-initramfs.sh" "$sim_ea/lib/disk-initramfs.sh"
   ln -s "$REPO_ROOT/lib/disk-password.sh" "$sim_ea/lib/disk-password.sh"
-  out="$(env "${base_env[@]}" bash "$sim_ea/enable-autologin.sh" --disable 2>&1)" || { echo "ea --disable failed: $out"; return 1; }
-  if [[ "$out" != *"Turned off the disk password (removed its lines from "* ]] ||
-    dp_pam_cmd "$root/etc/pam.d/login" disk_password_pam_present 1 ||
-    [[ -e "$root/etc/initcpio/hooks/lightxdm" ]]; then
-    echo "ea --disable left disk-password: out=$out"
+  rc=0
+  out="$(env "${base_env[@]}" STUB_MK_P_FAIL_MODE=always bash "$sim_ea/enable-autologin.sh" --disable 2>&1)" || rc=$?
+  if [[ $rc -ne 1 || "$out" != *"Turned off the disk password (removed its lines from "* ||
+    "$out" != *"Do not restart this computer before 'sudo mkinitcpio -P' ends without an error."* ]] ||
+    dp_pam_cmd "$root/etc/pam.d/login" disk_password_pam_present 1; then
+    echo "ea --disable with a failing rebuild: rc=$rc out=$out"
     return 1
+  fi
+  : >"$root/mk.log"
+  out="$(env "${base_env[@]}" bash "$sim_ea/enable-autologin.sh" --disable 2>&1)" || { echo "ea --disable failed: $out"; return 1; }
+  if [[ "$(<"$root/mk.log")" != -P || -e "$root/etc/initcpio/hooks/lightxdm" ]]; then
+    retry_report+=" [--disable retry mk=$(cat "$root/mk.log")]"
   fi
 
   # (d) Full uninstall preview + live: byte-for-byte back to packaged file, WITH and WITHOUT keyring lines!
@@ -2063,12 +2143,17 @@ dp_turnoff_ways_case() (
       # A failing rebuild stops the uninstaller with an error, and its next run does the rest.
       rc=0
       out="$(env "${base_env[@]}" TARGET_HOME="$root/home" STUB_MK_P_FAIL_MODE=always bash "$sim_un/uninstall.sh" 2>&1)" || rc=$?
-      if [[ $rc -ne 1 || "$out" != *"Do not restart this computer before 'sudo mkinitcpio -P' ends without an error."* ]]; then
+      if [[ $rc -ne 1 || "$out" != *"Do not restart this computer before 'sudo mkinitcpio -P' ends without an error."* ||
+        "$out" == *"Uninstall complete."* || ! -f "$root/etc/lightxdm/owner-uid" || ! -f "$root/state/lightxdm/install-choices" ]]; then
         echo "uninstall with a failing rebuild: rc=$rc out=$out"
         return 1
       fi
     fi
+    : >"$root/mk.log"
     out="$(env "${base_env[@]}" TARGET_HOME="$root/home" bash "$sim_un/uninstall.sh" 2>&1)" || { echo "uninstall live kr=$kr_mode rc=$? out=$out"; return 1; }
+    if [[ "$(<"$root/mk.log")" != -P || -e "$root/etc/lightxdm/owner-uid" || "$out" != *"Uninstall complete."* ]]; then
+      retry_report+=" [uninstall kr=$kr_mode mk=$(cat "$root/mk.log") out=$out]"
+    fi
     if [[ ( $kr_mode -eq 1 && "$out" != *"Turned off the disk password (removed its lines from "* ) ||
       -e "$root/etc/pam.d/login.lightxdm.bak" || -e "$root/etc/initcpio/hooks/lightxdm" ||
       -e "$root/etc/mkinitcpio.conf.d/lightxdm.conf" ]] ||
@@ -2077,9 +2162,10 @@ dp_turnoff_ways_case() (
       return 1
     fi
   done
+  [[ -z "$retry_report" ]] || { echo "$retry_report"; return 1; }
 )
 if dp_off_out="$(dp_turnoff_ways_case 2>&1)"; then
-  pass "all login-mode switches, --disable and full uninstall turn disk-password off (and preview it), preset-user keeps it, and uninstall restores byte-for-byte with and without keyring lines"
+  pass "login switches, --disable and full uninstall retry failed rebuilds and preset-user keeps the disk password"
 else
   fail "disk-password turn-off & uninstall: $dp_off_out"
 fi

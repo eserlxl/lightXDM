@@ -749,6 +749,7 @@ tmp="\$(mktemp)"
 trap 'rm -f -- "\$tmp"' EXIT
 cat >"\$tmp"
 if cmp -s -- "\$tmp" "$POLKIT_RULE_SRC"; then
+  echo probe >>"$fail_bin/probes"
   echo "sha256sum: simulated polkit comparison failure" >&2
   exit 1
 fi
@@ -1238,12 +1239,13 @@ assert all("Skipping shared rollback" not in n for n in d["notes"]), d["notes"]
     return 1
   fi
 
-  # 5) Non-root unowned run keeps the legacy Polkit probe scoped to root and still cleans up home files.
+  # 5) Without root, an inconclusive Polkit check still allows home cleanup.
   if [[ $EUID -ne 0 ]]; then
     nr_case="$root/unowned_nonroot"
     uod_setup_case "$nr_case"
     cp -- "$POLKIT_RULE_SRC" "$nr_case/shared/49-nopasswd.rules"
     uo_rule_before="$(sha256sum -- "$nr_case/shared/49-nopasswd.rules")"
+    : >"$fail_bin/probes"
     nr_json_rc=0
     nr_json="$(
       env -u SUDO_USER -u SUDO_UID -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
@@ -1276,6 +1278,10 @@ assert all("Skipping shared rollback" not in n for n in d["notes"]), d["notes"]
         POLKIT_RULE="$nr_case/shared/49-nopasswd.rules" \
         bash "$REPO_ROOT/uninstall.sh" 2>"$nr_case/live.err"
     )" || nr_live_rc=$?
+    if [[ "$(<"$fail_bin/probes")" != $'probe\nprobe' ]]; then
+      echo "non-root Polkit checks in preview and live uninstall: $(wc -l <"$fail_bin/probes")"
+      return 1
+    fi
     if [[ $nr_json_rc -ne 0 || -s "$nr_case/json.err" || $nr_live_rc -ne 0 ]] ||
       ! PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
 import json, sys

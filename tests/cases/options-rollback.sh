@@ -884,9 +884,7 @@ else
   fail "uninstall --dry-run inaccessible home path handling:$inacc_report"
 fi
 
-# Case 59: Root --dry-run [--json] stops before home cleanup when shared login state is present
-# without a valid owner record, matching live root uninstall while preserving non-root and
-# clean-machine root previews.
+# Case 59: Both previews stop before home cleanup for confirmed shared state without a valid owner.
 uop_dir="$TMP_DIR/root_unowned_preview"
 rm -rf -- "$uop_dir"
 mkdir -p "$uop_dir/home/.local/state/lightxdm" "$uop_dir/owner" "$uop_dir/shared/getty.d" "$uop_dir/empty/getty.d"
@@ -944,7 +942,7 @@ else
   uop_root_runner=(bash)
   uop_root_script="$uop_sim/uninstall.sh"
 fi
-printf -v uop_cmd_install 'bash %q' "${uop_root_script%/*}/install.sh"
+printf -v uop_root_cmd_install 'bash %q' "${uop_root_script%/*}/install.sh"
 
 uop_run() {
   local mode="$1" state_root="$2" owner_file="$3" err_file="$4" target_home="$5"
@@ -958,7 +956,7 @@ uop_run() {
   env -u SUDO_USER -u SUDO_UID -u ZDOTDIR -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
     HOME="$uop_dir/home" TARGET_HOME="$target_home" \
     MACHINE_OWNER_FILE="$owner_file" \
-    PATH="$STUB_BIN:$PATH" \
+    PATH="$sudo_hard_fail_dir:$STUB_BIN:$PATH" INITCPIO_ROOT="$state_root" \
     LOGIN_FILE="$state_root/login" \
     GNOME_SESSION_TYPE_DEST="$state_root/missing-gnome" \
     PAM_KEYRING_STATE="$state_root/pam-keyring" \
@@ -984,10 +982,17 @@ uop_tracked_files=(
 uop_hashes_before="$(sha256sum -- "${uop_tracked_files[@]}")"
 uop_owner_file="$uop_dir/owner/owner-uid"
 uop_report=""
+: >"$STUB_LOG"
 
-for uop_case in missing corrupt unsafe-mode symlink; do
+uop_cases=(missing corrupt unsafe-mode symlink)
+[[ $EUID -eq 0 ]] || uop_cases+=(nonroot-missing nonroot-corrupt nonroot-unsafe-mode nonroot-symlink)
+for uop_case in "${uop_cases[@]}"; do
+  uop_mode=root uop_cmd_install="$uop_root_cmd_install"
+  if [[ "$uop_case" == nonroot-* ]]; then
+    uop_mode=nonroot uop_cmd_install="$CMD_INSTALL"
+  fi
   rm -f -- "$uop_owner_file" "$uop_dir/owner/target"
-  case "$uop_case" in
+  case "${uop_case#nonroot-}" in
     missing)
       uop_want_note="Machine login owner: unassigned."
       uop_want_guidance="sudo $uop_cmd_install --set-owner <user>."
@@ -1014,9 +1019,9 @@ for uop_case in missing corrupt unsafe-mode symlink; do
   esac
 
   set +e
-  uop_dry_out="$(uop_run root "$uop_dir/shared" "$uop_owner_file" "$uop_dir/${uop_case}.dry.err" "$uop_dir/home" --dry-run)"
+  uop_dry_out="$(uop_run "$uop_mode" "$uop_dir/shared" "$uop_owner_file" "$uop_dir/${uop_case}.dry.err" "$uop_dir/home" --dry-run)"
   uop_dry_rc=$?
-  uop_json_out="$(uop_run root "$uop_dir/shared" "$uop_owner_file" "$uop_dir/${uop_case}.json.err" "$uop_dir/home" --dry-run --json)"
+  uop_json_out="$(uop_run "$uop_mode" "$uop_dir/shared" "$uop_owner_file" "$uop_dir/${uop_case}.json.err" "$uop_dir/home" --dry-run --json)"
   uop_json_rc=$?
   set -e
   uop_dry_err="$(cat "$uop_dir/${uop_case}.dry.err")"
@@ -1029,7 +1034,7 @@ for uop_case in missing corrupt unsafe-mode symlink; do
     [[ "$uop_dry_out" == *"Would remove"* || "$uop_dry_out" == *"Skipping shared rollback"* ||
       "$uop_dry_out" == *".bash_profile"* || "$uop_dry_out" == *".zprofile"* ||
       "$uop_dry_out" == *"install-choices"* ]]; then
-    uop_report+=" [root-$uop_case-dry: rc=$uop_dry_rc err=$uop_dry_err out=$uop_dry_out]"
+    uop_report+=" [$uop_case-dry: rc=$uop_dry_rc err=$uop_dry_err out=$uop_dry_out]"
   fi
 
   if [[ $uop_json_rc -ne 0 || -s "$uop_dir/${uop_case}.json.err" ]] ||
@@ -1053,7 +1058,7 @@ assert want_note in note and want_guidance in note and "--set-owner <user>" in n
 assert "Then run the uninstall again from the owner\x27s account." in note, note
 assert "Skipping shared rollback" not in note, note
 ' "$uop_json_out" "$uop_dir/home" "$uop_want_warn" "$uop_want_note" "$uop_want_guidance"; }; then
-    uop_report+=" [root-$uop_case-json: rc=$uop_json_rc err=$(cat "$uop_dir/${uop_case}.json.err") out=$uop_json_out]"
+    uop_report+=" [$uop_case-json: rc=$uop_json_rc err=$(cat "$uop_dir/${uop_case}.json.err") out=$uop_json_out]"
   fi
 
   if [[ "$uop_case" == missing ]]; then
@@ -1109,20 +1114,22 @@ assert d["state_files"]["status"] == "remove" and d["state_files"]["remove_dir_i
   uop_report+=" [root-no-shared-json: rc=$uop_empty_json_rc err=$(cat "$uop_dir/empty.json.err") out=$uop_empty_json]"
 fi
 
-# Non-root control with shared login state present: home cleanup preview is preserved.
+# Without root, a clean or unreadable login file still permits home cleanup.
 if [[ $EUID -ne 0 ]]; then
   for uop_nr_case in missing corrupt; do
     rm -f -- "$uop_owner_file"
     if [[ "$uop_nr_case" == corrupt ]]; then
       printf 'not-a-uid\n' >"$uop_owner_file"
       chmod 644 -- "$uop_owner_file"
+      chmod 000 -- "$uop_dir/empty/login"
     fi
     set +e
-    uop_nr_dry="$(uop_run nonroot "$uop_dir/shared" "$uop_owner_file" "$uop_dir/nr-${uop_nr_case}.dry.err" "$uop_dir/home" --dry-run)"
+    uop_nr_dry="$(uop_run nonroot "$uop_dir/empty" "$uop_owner_file" "$uop_dir/nr-${uop_nr_case}.dry.err" "$uop_dir/home" --dry-run)"
     uop_nr_dry_rc=$?
-    uop_nr_json="$(uop_run nonroot "$uop_dir/shared" "$uop_owner_file" "$uop_dir/nr-${uop_nr_case}.json.err" "$uop_dir/home" --dry-run --json)"
+    uop_nr_json="$(uop_run nonroot "$uop_dir/empty" "$uop_owner_file" "$uop_dir/nr-${uop_nr_case}.json.err" "$uop_dir/home" --dry-run --json)"
     uop_nr_json_rc=$?
     set -e
+    chmod 644 -- "$uop_dir/empty/login"
     if [[ $uop_nr_dry_rc -ne 0 || -s "$uop_dir/nr-${uop_nr_case}.dry.err" ]] ||
       [[ "$uop_nr_dry" != *"Skipping shared rollback"* ]] ||
       [[ "$uop_nr_dry" != *"Would remove $uop_dir/home/.bash_profile."* ]] ||
@@ -1148,14 +1155,17 @@ assert d["state_files"]["status"] == "remove" and d["state_files"]["remove_dir_i
   done
 fi
 
+if [[ -s "$STUB_LOG" ]]; then
+  uop_report+=" [unexpected calls: $(cat "$STUB_LOG")]"
+fi
 if [[ "$(sha256sum -- "${uop_tracked_files[@]}")" != "$uop_hashes_before" ]]; then
   uop_report+=" [files-modified]"
 fi
 
 if [[ -z "$uop_report" ]]; then
-  pass "root uninstall --dry-run stops before home cleanup when shared login lacks a valid owner while preserving non-root and clean-machine previews"
+  pass "uninstall --dry-run with and without root stops before home cleanup for confirmed shared settings without a valid owner"
 else
-  fail "root uninstall --dry-run unowned shared login handling:$uop_report"
+  fail "uninstall --dry-run unowned shared login handling:$uop_report"
 fi
 
 # Case 60: Root uninstall (preview and live) stops before home cleanup when legacy override.conf,

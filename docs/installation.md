@@ -176,7 +176,7 @@ Confirm only if this account set up the login. The update accepts `y`, `Y`, `yes
 Until an owner is recorded, the following restrictions apply.
 
 - `lightxdm-update` refreshes only your home files. It skips PAM and other shared settings and warns about an old GNOME Keyring line that can accept a wrong password.
-- **If shared login settings remain, `lightxdm-uninstall` stops before changing anything.** Use `--set-owner` first. With no shared settings it can remove your home configuration.
+- **If `lightxdm-uninstall` finds shared login settings, it stops before changing anything.** Use `--set-owner` first. Without root, if it finds none or cannot tell, it removes only your home configuration without asking for `sudo`.
 - lightXDM refuses `--pam-only`, `--login-mode`, and requests to enable or disable autologin with standalone `lightxdm-autologin`.
 
 You can also assign the owner explicitly. From the account that set up lightXDM, replace `<user>` with its login name and preview first. In a clone substitute `bash install.sh` for `lightxdm-install`.
@@ -458,14 +458,14 @@ On uninstall, lightXDM removes only the PAM lines it can identify as its own. It
 
 **Uninstall in every configured account before `sudo pacman -R lightxdm`.** Removing the package alone leaves the setup in place. If you already removed it, reinstall it to get `lightxdm-uninstall` back.
 
-From an older installation without an owner record, [set the machine login owner](#upgrading-an-existing-installation) first. **Shared settings without an owner stop `lightxdm-uninstall` before it changes anything.**
+From an older installation without an owner record, [set the machine login owner](#upgrading-an-existing-installation) first. **If it finds shared settings without a valid owner, `lightxdm-uninstall` stops before it changes anything.** A preview shows the same decision. Without root it can miss settings that only root can read, such as an old Polkit rule.
 
 **Move personal lines outside [zsh and fish markers](startx-autologin.md#zsh-and-fish-users).** The owner's uninstall saves [edited GNOME settings](#gnome-session-requirements) before removing them. Uninstall keeps packages and GPG settings. To remove the [GPG block](gpg-agent.md#automated-setup---setup-gpg), first run `lightxdm-install --setup-gpg remove` or `bash install.sh --setup-gpg remove` per account without `sudo`.
 
 Add `--dry-run` to an uninstall command to preview it or `--dry-run --json` for [JSON on standard output](cli-reference.md#json-output).
 
 1. In each account other than the machine login owner's, run `lightxdm-uninstall` or `bash uninstall.sh` without `sudo` to restore that user's home files.
-2. As the machine login owner, run `lightxdm-uninstall` or `bash uninstall.sh` in a terminal. It asks for the `sudo` password. In a script, start it with `sudo`. This also rolls back shared settings, including turning off [`--disk-password`](startx-autologin.md#one-password-for-the-disk-and-the-desktop) (removing its PAM lines before comparing `/etc/pam.d/login` with its backup and removing any initramfs hook), both PAM records and any [old Polkit rule](polkit-support.md#the-rule-older-versions-installed).
+2. As the machine login owner, run `lightxdm-uninstall` or `bash uninstall.sh` in a terminal. It asks for the `sudo` password. In a script, start it with `sudo`. This also rolls back shared settings, including turning off [`--disk-password`](startx-autologin.md#one-password-for-the-disk-and-the-desktop) (removing its PAM lines before comparing `/etc/pam.d/login` with its backup and removing any initramfs hook), both PAM records and any [old Polkit rule](polkit-support.md#the-rule-older-versions-installed). If the initramfs rebuild fails or is interrupted, the owner record stays. **Do not restart until `sudo mkinitcpio -P` succeeds.** Fix the cause and repeat the uninstall to retry the rebuild and finish cleanup.
 3. Check warnings and retry any failed rollback. With the AUR package you can now run `sudo pacman -R lightxdm`.
 
 **To remove keyring unlock separately**, run `bash uninstall.sh --keyring-only` or `lightxdm-uninstall --keyring-only` as the owner. It removes proven additions and `/etc/lightxdm/pam-keyring`. Restoring the original consumes its backup. **Check warnings for lines left active.** GNOME's block and settings, disk password PAM lines, `pam-login-base`, TTY1 login mode, Polkit, home files and display managers stay in place.
