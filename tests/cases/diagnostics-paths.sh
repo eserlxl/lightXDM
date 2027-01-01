@@ -1496,6 +1496,8 @@ for anc_pf_args in "--preflight" "--preflight --json"; do
     anc_trust_report+=" [preflight $anc_pf_args: out=$anc_pf_out want=$anc_pf_want]"
   fi
 done
+# Without an owner, a backup of the login file stops an uninstall of the home files.
+rm -- "$anc_home_dir/etc/pam.d/login.lightxdm.bak"
 for anc_un_args in "--dry-run" "--dry-run --json"; do
   # shellcheck disable=SC2086 # intentional word splitting over literal flag combinations
   anc_un_out="$(TARGET_HOME="$anc_home_path" ZDOTDIR="$anc_home_path/.zdot" run_anc_uninstall $anc_un_args)" || true
@@ -1528,6 +1530,7 @@ fi
 if [[ $can_unshare -eq 1 ]]; then
   cp "$REPO_ROOT/dotfiles/.bash_profile" "$anc_home_real/.bash_profile"
   : >"$anc_home_real/.bash_profile.lightxdm.absent"
+  printf 'backup\n' >"$anc_home_dir/etc/pam.d/login.lightxdm.bak"
   printf '1000\n' >"$anc_home_dir/etc/lightxdm/owner-uid"
   chmod 644 "$anc_home_dir/etc/lightxdm/owner-uid"
   anc_un_root_rc=0

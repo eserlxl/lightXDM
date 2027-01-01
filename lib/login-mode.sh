@@ -624,11 +624,11 @@ unusual_tty1_login() {
       system_is_offline || SYSTEMD_RUN_DIR=/nonexistent
       # A file that only root can read stays out of this.
       file="$(show_tty1_unit_on_disk --source 2>/dev/null)" || :
-      packaged="${SYSTEMD_UNIT_DIRS:-/usr/lib/systemd/system}"
+      packaged="${SYSTEMD_UNIT_DIRS:-$2}"
       [[ -z "$file" || "$file" == "${packaged##*:}"/* ]] || reason="Note: ExecStart is set in $file"
     fi
     echo "$reason"
-  ' bash "$SCRIPT_DIR" 2>&1 || true
+  ' bash "$SCRIPT_DIR" "$SYSTEMD_DEFAULT_UNIT_DIRS" 2>&1 || true
 }
 
 # Set install_main's tty1_plan for a command that names no login. A computer that this run sets up gets the picture, or
