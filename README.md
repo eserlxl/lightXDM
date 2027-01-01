@@ -3,7 +3,9 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Platform: Arch Linux](https://img.shields.io/badge/platform-Arch%20Linux-1793d1.svg)](https://archlinux.org)
 
-<img src="docs/images/tty1-arch.png" width="560" alt="Arch Linux logo, account name, host name and password prompt on TTY1">
+<p align="center">
+  <img src="docs/images/tty1-arch.png" width="560" alt="Arch Linux logo, account name, host name and password prompt on TTY1">
+</p>
 
 *After the first install TTY1 looks like this and asks [only for your password](docs/startx-autologin.md#preset-user-type-only-your-password). You can choose Tux or a user name prompt instead, and [enlarge the console text](docs/startx-autologin.md#larger-text-on-the-console).*
 
